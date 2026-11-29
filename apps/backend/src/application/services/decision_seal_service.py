@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.application.services import ledger_service
+
 _EVIDENCE_SQL = (
     "SELECT id, evidence_type, title, source, content_json, confidence, status, metadata_json, created_at "
     "FROM governance_evidence WHERE system_id = :system_id ORDER BY created_at ASC, id ASC"
@@ -72,7 +74,7 @@ def _applicability_evidence_id(db: Session, system_id: str, entries: List[Dict[s
     return evidence_id if any(e["id"] == evidence_id and e["type"] == "applicability_decision" for e in entries) else None
 
 
-def seal_decision(db: Session, *, system_id: str, request_id: str, decision_id: str, decision: str, sealed_by: Optional[str], gate: Dict[str, Any]) -> Dict[str, Any]:
+def seal_decision(db: Session, *, system_id: str, request_id: str, decision_id: str, decision: str, sealed_by: Optional[str], gate: Dict[str, Any], actor_id: Optional[str] = None) -> Dict[str, Any]:
     entries = evidence_entries(db, system_id)
     gate_summary = {
         "verdict": gate.get("verdict"), "confidence": gate.get("confidence"),
@@ -96,6 +98,14 @@ def seal_decision(db: Session, *, system_id: str, request_id: str, decision_id: 
         ),
         row,
     )
+    # The same transaction as the seal: a decision is on the organisation's ledger exactly when it is sealed.
+    # sealed_by can be an email address, so the ledger takes the internal id instead.
+    org_id = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).scalar()
+    if org_id:
+        ledger_service.append(
+            db, org_id, f"release.{decision}", "ai_system", system_id, actor_id,
+            {"sealId": row["id"], "chainHead": row["chain_head"], "evidenceCount": row["evidence_count"], "gateVerdict": gate_summary["verdict"]},
+        )
     return _serialize(row, entries, evidence_entries(db, system_id))
 
 

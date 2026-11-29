@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from api.main import app
 from api.routes import shared_views
 from src.application.services import ledger_service
+from tests.test_applicability import GOV, _system
 from tests.test_packs_routes import PACKS, _client, _org, no_rate_limit, tmp_database  # noqa: F401  (fixtures)
 from tests.test_shared_views import BOARD, PUBLIC, _code, _share, mail  # noqa: F401  (fixtures)
 
@@ -64,6 +65,18 @@ def test_sharing_pinning_and_revoking_land_on_the_ledger(tmp_database, mail):
     sealed = got["entries"][1]["payload"]
     assert sealed["readers"] == 1 and "auditor" not in str(got)  # counts and hashes only, never an address
     assert owner.get(f"{PACKS}/ledger", params={"subject_type": "shared_view", "subject_id": view_id}).json()["entries"][0]["subjectId"] == view_id
+
+
+def test_a_release_decision_lands_on_the_ledger_with_its_seal(tmp_database):
+    _, owner = _org(tmp_database)
+    sid = _system(owner)
+    req = owner.post(f"{GOV}/approval/system/{sid}/request", json={}).json()["request"]["id"]
+    seal = owner.post(f"{GOV}/approval-requests/{req}/decision", json={"decision": "rejected", "notes": "not yet"}).json()["seal"]
+    got = owner.get(f"{PACKS}/ledger").json()
+    entry = got["entries"][-1]
+    assert (entry["kind"], entry["subjectType"], entry["subjectId"]) == ("release.rejected", "ai_system", sid)
+    assert entry["payload"] == {"sealId": seal["id"], "chainHead": seal["chainHead"], "evidenceCount": seal["evidenceCount"], "gateVerdict": seal["gate"]["verdict"]}
+    assert got["chain"]["valid"] and "@" not in str(entry)  # the person is an internal id, never an address
 
 
 def test_only_a_manager_reads_the_ledger(tmp_database):
