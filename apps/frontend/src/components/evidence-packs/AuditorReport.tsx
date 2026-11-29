@@ -167,7 +167,7 @@ export function AuditorReport({ manifest, manifestHash, expiresAt, verifyHint }:
         </section>
       )}
 
-      {manifest.ledger && ledger.status !== 'none' && ledger.status !== 'empty' && <LedgerCard chain={manifest.ledger} state={ledger} />}
+      {manifest.ledger && ledger.status !== 'none' && ledger.status !== 'empty' && <LedgerCard chain={manifest.ledger} state={ledger} systems={manifest.systems} />}
 
       <section className="ar-two">
         <div className="ar-card">

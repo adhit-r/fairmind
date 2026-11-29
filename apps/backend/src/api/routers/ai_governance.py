@@ -1967,6 +1967,7 @@ def make_approval_decision(
             decision=new_status,
             sealed_by=actor,
             gate=gate,
+            actor_id=current_user.user_id,
         )
 
     db.commit()
