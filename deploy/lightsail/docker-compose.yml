@@ -1,4 +1,4 @@
-# Single-box production stack for Lightsail. Database, auth and realtime stay on Neon.
+# Single-box production stack for Lightsail. The database runs on its own instance (README "Database").
 # Cloudflare Tunnel routes app.fairmind.xyz (see tunnel.yml); Next.js forwards /api/proxy/* to the backend.
 services:
   # Brings the schema up to date (scripts/setup_db.py) and verifies it before the
