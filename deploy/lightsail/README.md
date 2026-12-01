@@ -1,11 +1,11 @@
 # FairMind on Lightsail + Cloudflare Tunnel
 
-One Lightsail instance (us-east-1, next to the Neon database; 2 GB, $12/mo) runs the app.
-Postgres, auth and realtime stay on Neon. The instance takes no inbound web traffic: cloudflared dials out to Cloudflare.
+One Lightsail instance (us-east-1; 2 GB, $12/mo) runs the app. Postgres runs on a second, micro instance (`fairmind-db`, see Database below).
+The app instance takes no inbound web traffic: cloudflared dials out to Cloudflare.
 The marketing website is not here: Netlify builds `apps/website` from `main` and serves it at fairmind.xyz.
 
 ```
-app.fairmind.xyz -> tunnel -> frontend:3000 -> /api/proxy/* -> backend:8000 (Neon production branch)
+app.fairmind.xyz -> tunnel -> frontend:3000 -> /api/proxy/* -> backend:8000 -> fairmind-db:5432 (private network)
 ```
 
 ## 1. Instance
@@ -50,7 +50,7 @@ On the instance: `chmod 644 tunnel.json` (cloudflared runs as a non-root user in
 
 - `.env`: `TUNNEL_ID=<tunnel-id>`, `PUBLIC_APP_URL=https://app.fairmind.xyz` (the website's Sign in target), plus build-time `NEXT_PUBLIC_*` values if used.
 - `backend.env`: the keys in `apps/backend/.env.example` with real values. Required:
-  `ENVIRONMENT=production`, `DATABASE_URL` (Neon), `SECRET_KEY`, `JWT_SECRET`,
+  `ENVIRONMENT=production`, `DATABASE_URL` (`fairmind-db`), `SECRET_KEY`, `JWT_SECRET`,
   `ALLOWED_ORIGINS=https://app.fairmind.xyz`. Leave `REDIS_URL` unset.
 - `frontend.env`: server-side frontend keys (`DATABASE_URL`, `NEON_REALTIME_SECRET`, `NEON_REALTIME_URL`).
 - The public demo ("Try the demo" on the sign-in page, read-only): `DEMO_USER_EMAIL=<demo account>` in
@@ -143,10 +143,8 @@ Neon must be under its plan quota: a project over quota refuses every connection
    sudo systemctl daemon-reload && sudo systemctl enable --now fairmind-backup.timer
    cd ~/db && ./backup.sh && ./backup.sh verify
    ```
-5. Delete `neon.dump` from the instance. After a week of clean backups, delete the Neon project
-   (or leave it idle on the free plan). Update the Neon mentions at the top of this file and in
-   `docker-compose.yml`.
-   Restore the "FairMind is updating" copy in `maintenance/worker.js` and run `npx wrangler deploy`.
+5. Delete `neon.dump` from both instances. After a week of clean backups, delete the Neon project
+   (or leave it idle on the free plan).
 
 Restore after loss: recreate `postgres.env` in `~/db`, `docker compose up -d`, then `pg_restore`
 the newest dump into it. Upgrading Postgres across major versions needs a dump and restore.
