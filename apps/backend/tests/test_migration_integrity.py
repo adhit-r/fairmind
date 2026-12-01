@@ -2806,3 +2806,40 @@ def test_native_postgresql_checkout_blocks_default_user_and_temp_shadowing() -> 
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{trusted_schema}" CASCADE')
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{hostile_schema}" CASCADE')
         engine.dispose()
+
+
+def test_postgresql_catalog_accepts_only_reviewed_digests_for_a_major(monkeypatch) -> None:
+    spec = PostgreSQLCatalogSpec(
+        relations=frozenset({"relation-a"}),
+        functions=frozenset({"function-a"}),
+        required_triggers=frozenset({"trigger-a"}),
+    )
+    frozen = {
+        18: FrozenPostgreSQLCatalog(
+            spec=spec, postgresql_major=18, digest="a" * 64, also_accepted=("b" * 64,)
+        )
+    }
+    monkeypatch.setattr(migration_integrity, "postgresql_server_major", lambda _c: 18)
+    live = {"digest": "a" * 64}
+    monkeypatch.setattr(
+        migration_integrity, "postgresql_assurance_catalog_digest", lambda *_a, **_k: live["digest"]
+    )
+    for accepted in ("a" * 64, "b" * 64):
+        live["digest"] = accepted
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=frozen
+        )
+    live["digest"] = "c" * 64
+    with pytest.raises(MigrationIntegrityError, match="definition drift"):
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=frozen
+        )
+    bad = {
+        18: FrozenPostgreSQLCatalog(
+            spec=spec, postgresql_major=18, digest="a" * 64, also_accepted=("0" * 64,)
+        )
+    }
+    with pytest.raises(MigrationIntegrityError, match="catalog digest"):
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=bad
+        )

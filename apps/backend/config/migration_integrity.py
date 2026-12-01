@@ -47,6 +47,9 @@ class FrozenPostgreSQLCatalog:
     spec: PostgreSQLCatalogSpec
     postgresql_major: int
     digest: str
+    # Further reviewed digests for the same major, e.g. a self-hosted server whose
+    # role graph differs from the managed one. Each is exact; none is a wildcard.
+    also_accepted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -427,6 +430,13 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
 # The PostgreSQL 18 digest below was measured through 013n from two clean
 # setup_db installs on a branch of Neon production (2026-11-08). It includes the
 # Neon role graph, so it cannot be reproduced on a local PostgreSQL 18.
+#
+# The second PostgreSQL 18 digest is the self-hosted server (postgres:18-alpine on
+# its own Lightsail instance, deploy/lightsail/db). It was measured on 2026-12-01
+# from the restored production copy after matching the schema owner and the
+# schema and function ACLs to Neon; only the role authority graph differs, because
+# a plain server has no Neon-managed roles. The schema owner is the sole login
+# role (POSTGRES_USER=fairmind). Adding or removing a role changes this digest too.
 FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = MappingProxyType(
     {
         14: FrozenPostgreSQLCatalog(
@@ -438,6 +448,7 @@ FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = Ma
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
             postgresql_major=18,
             digest=("c3c8fa335aad65585174a741e602c673ffab47942cc18182a3ba15ffa1eb347d"),
+            also_accepted=("6c2a97e443e10e6dc28b3c43ff84f4d7b1b32ec3176d49a45fbf6b451d6f5122",),
         ),
     }
 )
@@ -1192,12 +1203,13 @@ def validate_frozen_postgresql_catalog(
         or frozen.postgresql_major <= 0
     ):
         raise MigrationIntegrityError("PostgreSQL assurance catalog major is invalid")
-    if (
-        len(frozen.digest) != 64
-        or frozen.digest == "0" * 64
-        or any(character not in "0123456789abcdef" for character in frozen.digest)
-    ):
-        raise MigrationIntegrityError("PostgreSQL assurance catalog digest is invalid")
+    for digest in (frozen.digest, *frozen.also_accepted):
+        if (
+            len(digest) != 64
+            or digest == "0" * 64
+            or any(character not in "0123456789abcdef" for character in digest)
+        ):
+            raise MigrationIntegrityError("PostgreSQL assurance catalog digest is invalid")
 
 
 def select_frozen_postgresql_catalog(
@@ -1233,7 +1245,7 @@ def verify_postgresql_assurance_catalog(
         trusted_schema=trusted_schema,
         spec=frozen.spec,
     )
-    if actual != frozen.digest:
+    if actual not in (frozen.digest, *frozen.also_accepted):
         raise MigrationIntegrityError("PostgreSQL assurance catalog definition drift")
 
 
