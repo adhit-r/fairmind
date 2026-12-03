@@ -396,8 +396,23 @@ export function useEvaluations(filters: { pillar?: string; engine?: string; q?: 
   const q = qs.toString()
   return useOrgResource<EvaluationRow[]>(q ? `${API_ENDPOINTS.packs.evaluations}?${q}` : API_ENDPOINTS.packs.evaluations)
 }
+/** One published or draft version of a workflow, as listed by the versions endpoint. */
+export interface WorkflowVersion {
+  version: number
+  label: string
+  status: string
+  basedOn: string | null
+  createdBy: string | null
+  publishedBy: string | null
+  createdAt: string | null
+  publishedAt: string | null
+}
+
 export const useWorkflow = (workflowId: string | undefined) =>
   useOrgResource<Workflow>(workflowId ? API_ENDPOINTS.packs.workflow(workflowId) : null)
+/** Every version of a workflow, newest first. */
+export const useWorkflowVersions = (workflowId: string | undefined) =>
+  useOrgResource<WorkflowVersion[]>(workflowId ? API_ENDPOINTS.packs.workflowVersions(workflowId) : null)
 export const useDraft = (workflowId: string | undefined) =>
   useOrgResource<Draft>(workflowId ? API_ENDPOINTS.packs.draft(workflowId) : null)
 export const useRun = (runId: string | undefined) =>
@@ -422,11 +437,21 @@ export interface AIProviderOption {
 /** The organisation's saved provider. The key itself never comes back, only its last four characters. */
 export interface AskAnswer {
   answer: string
+  /** An OpenUI Lang program of FairMind widgets; empty when the answer is prose alone. */
+  board?: string
   systems: Array<{ id: string; name: string; reason: string }>
   provider: string
   model: string
   systemsRead: number
   runsRead: number
+}
+
+/** A board a person pinned from Ask FairMind: the question and the widget layout; figures are read live when it is drawn. */
+export interface SavedBoard {
+  id: string
+  question: string
+  board: string
+  createdAt: string
 }
 
 export interface AIProviderConfig {
@@ -464,6 +489,28 @@ export interface AIProviderTest {
 }
 
 export const useAIProviders = () => useOrgResource<AIProviderOption[]>(API_ENDPOINTS.packs.aiProviders)
+export const useBoards = () => useOrgResource<{ boards: SavedBoard[] }>(API_ENDPOINTS.packs.boards)
+
+export interface SharedViewRow {
+  id: string
+  question: string
+  access: 'named' | 'link'
+  seal: string
+  sealedAt: string
+  expiresAt: string
+  revoked: boolean
+  expired: boolean
+  readers: { email: string; opens: number; lastOpenedAt: string | null }[]
+}
+export interface ShareViewBody {
+  question: string
+  board: string
+  paths: string[]
+  access: 'named' | 'link'
+  emails: string[]
+  days: 7 | 30 | 90
+}
+export const useSharedViews = () => useOrgResource<{ views: SharedViewRow[] }>(API_ENDPOINTS.packs.sharedViews)
 export const useAIProvider = () => useOrgResource<{ config: AIProviderConfig | null }>(API_ENDPOINTS.packs.aiProvider)
 
 /** An agent platform the organisation lets FairMind read for configuration audits. The key never comes back. */
@@ -587,6 +634,15 @@ export interface EngineRun {
   thresholdLoosened?: Array<{ param: string; value: number; catalogue: number | null }> | null
   /** A zero-tolerance check that read only part of the week's live runs: a pass proves nothing. */
   partialRead?: boolean
+  /** Flagged items a person must review before the run can pass (EV-DAT-02, EV-DAT-07, EV-DEV-03). */
+  review?: {
+    items: Array<{ item: string; label: string }>
+    decisions?: Array<{ item: string; decision: string; note: string; by: string; at: string }>
+    choices?: string[]
+    state?: 'ready' | 'read_only' | 'superseded'
+  } | null
+  /** Set on the run that stores the verdict once every flagged item of the run it names was reviewed. */
+  reviewOf?: string | null
 }
 
 /** One step of a live run, as the system's own code reported it. `rationale` is the reason it stated; FairMind does not check it. */
@@ -734,6 +790,8 @@ export function usePackActions() {
         send<EngineRun | { job: EvaluationJob }>(API_ENDPOINTS.packs.evaluationRuns(evaluationId), (p) => apiClient.post(p, form)),
       getJob: (jobId: string) => send<EvaluationJob>(API_ENDPOINTS.packs.evaluationJob(jobId), (p) => apiClient.get(p)),
       getRun: (runId: string) => send<EngineRun>(API_ENDPOINTS.packs.evaluationRun(runId), (p) => apiClient.get(p)),
+      reviewRunItem: (runId: string, item: string, decision: string, note: string) =>
+        send<EngineRun>(`${API_ENDPOINTS.packs.evaluationRun(runId)}/reviews`, (p) => apiClient.post(p, { item, decision, note })),
       explainTrace: (systemId: string, traceId: string) =>
         send<{ explanation: TraceExplanation }>(`/api/v1/packs/ai-systems/${encodeURIComponent(systemId)}/traces/${encodeURIComponent(traceId)}/explain`, (p) => apiClient.post(p)),
       saveTarget: (systemId: string, body: SystemTargetBody) =>
@@ -745,6 +803,11 @@ export function usePackActions() {
       runAgent: (runId: string, stepId: string) => send<Run>(API_ENDPOINTS.packs.agentStep(runId, stepId), (p) => apiClient.post(p)),
       // The model can take a while; the server gives it 75s (llm.TIMEOUT_S), the client's 10s default would cut it off.
       ask: (question: string) => send<AskAnswer>(API_ENDPOINTS.packs.ask, (p) => apiClient.post(p, { question }, { timeout: 90_000 })),
+      pinBoard: (question: string, board: string) => send<SavedBoard>(API_ENDPOINTS.packs.boards, (p) => apiClient.post(p, { question, board })),
+      unpinBoard: (id: string) => send<{ deleted: string }>(API_ENDPOINTS.packs.board(id), (p) => apiClient.delete(p)),
+      shareView: (body: ShareViewBody) =>
+        send<{ id: string; link: string; expiresAt: string; sealedAt: string }>(API_ENDPOINTS.packs.sharedViews, (p) => apiClient.post(p, body, { timeout: 60_000, enableRetry: false })),
+      revokeView: (id: string) => send<{ revoked: string }>(API_ENDPOINTS.packs.sharedView(id), (p) => apiClient.delete(p)),
       saveAIProvider: (body: AIProviderBody) =>
         send<{ config: AIProviderConfig | null }>(API_ENDPOINTS.packs.aiProvider, (p) => apiClient.put(p, body)),
       deleteAIProvider: () => send<{ config: null }>(API_ENDPOINTS.packs.aiProvider, (p) => apiClient.delete(p)),

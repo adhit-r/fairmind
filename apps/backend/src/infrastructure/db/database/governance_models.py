@@ -4218,7 +4218,7 @@ class GovernanceDiscoveryDecision(Base):
     id = Column(String, primary_key=True, default=_new_id)
     org_id = Column(String, nullable=False, index=True)
     anchor_asset_id = Column(String, nullable=False, index=True)
-    decision = Column(String, nullable=False)  # approve | conditions | retire
+    decision = Column(String, nullable=False)  # approve | conditions | retire | link
     system_id = Column(String, nullable=True)
     risk_tier = Column(String, nullable=True)
     owner = Column(String, nullable=True)
@@ -4449,6 +4449,84 @@ class WorkflowVersion(Base):
 
     __table_args__ = (
         Index("idx_workflow_versions_org_wf_version", "org_id", "workflow_id", "version", unique=True),
+    )
+
+
+class SavedBoard(Base):
+    """A board pinned from Ask FairMind: the question and the widget layout, private to one person in one organization."""
+
+    __tablename__ = "saved_boards"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    org_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=False)
+    question = Column(Text, nullable=False)
+    board = Column(Text, nullable=False)
+    created_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
+
+
+class SharedView(Base):
+    """A sealed snapshot of an Ask FairMind board, shared read-only with named people or by link.
+
+    data_json holds the responses of the GET paths the board reads, fetched on the server as the person who shared it;
+    seal is the SHA-256 of the question, layout, data and sealed_at."""
+
+    __tablename__ = "shared_views"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    org_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=False)
+    question = Column(Text, nullable=False)
+    board = Column(Text, nullable=False)
+    access = Column(String, nullable=False)  # named | link
+    data_json = Column(Text, nullable=False)
+    seal = Column(String, nullable=False)
+    sealed_at = Column(String, nullable=False)
+    expires_at = Column(String, nullable=False)
+    revoked_at = Column(String, nullable=True)
+    created_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
+
+    __table_args__ = (Index("ix_shared_views_owner", "org_id", "user_id", "created_at"),)
+
+
+class SharedViewReader(Base):
+    """A person a shared view names, with their current one-time code (hash only) and how often they opened it."""
+
+    __tablename__ = "shared_view_readers"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    view_id = Column(String, nullable=False)
+    email = Column(String, nullable=False)
+    code_hash = Column(String, nullable=True)
+    code_expires_at = Column(String, nullable=True)
+    code_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    opens = Column(Integer, nullable=False, default=0, server_default="0")
+    last_opened_at = Column(String, nullable=True)
+
+    __table_args__ = (Index("ix_shared_view_readers_view_email", "view_id", "email", unique=True),)
+
+
+class LedgerEntry(Base):
+    """One entry on an organisation's hash-chained ledger. Written only through ledger_service.append."""
+
+    __tablename__ = "ledger_entries"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    org_id = Column(String, nullable=False)
+    seq = Column(Integer, nullable=False)
+    kind = Column(String, nullable=False)
+    subject_type = Column(String, nullable=False)
+    subject_id = Column(String, nullable=False)
+    actor = Column(String, nullable=True)
+    payload_json = Column(Text, nullable=False)
+    canonical_json = Column(Text, nullable=False)
+    prev_hash = Column(String, nullable=False)
+    hash = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)
+
+    __table_args__ = (
+        Index("ix_ledger_entries_org_seq", "org_id", "seq", unique=True),
+        Index("ix_ledger_entries_subject", "org_id", "subject_type", "subject_id"),
     )
 
 
@@ -4761,6 +4839,7 @@ class GovernanceAgentTrace(Base):
     started_at = Column(String, nullable=True)
     ended_at = Column(String, nullable=True)
     expected_calls = Column(Text, nullable=True)  # JSON list of {tool, args} a test run should make, in order (EV-TST-06)
+    cost = Column(Float, nullable=True)  # what the whole run cost, in the units the organisation records (EV-MON-05)
     truncated = Column(Boolean, nullable=False, default=False)
     received_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
     updated_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
@@ -4785,6 +4864,7 @@ class GovernanceAgentTraceStep(Base):
     error = Column(Text, nullable=True)
     started_at = Column(String, nullable=True)
     ended_at = Column(String, nullable=True)
+    cost = Column(Float, nullable=True)  # what the step cost, in the run's units
 
 
 class GovernanceTraceExplanation(Base):
@@ -4800,6 +4880,22 @@ class GovernanceTraceExplanation(Base):
     evidence_id = Column(String, nullable=True)  # the evaluation run it came from; None when a person explained the run alone
     result_json = Column(Text, nullable=False)
     created_by = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)
+
+
+class GovernanceEvaluationReview(Base):
+    """A person's decision on one flagged item of a catalogue run that awaits review (eval_engines.common.REVIEW_DECISIONS).
+    Append-only: a later review of the same item supersedes an earlier one."""
+
+    __tablename__ = "governance_evaluation_reviews"
+
+    id = Column(String, primary_key=True, default=_new_id)
+    org_id = Column(String, nullable=False, index=True)
+    evidence_id = Column(String, ForeignKey("governance_evidence.id"), nullable=False, index=True)
+    item = Column(String(500), nullable=False)
+    decision = Column(String(20), nullable=False)
+    note = Column(Text, nullable=False)
+    reviewed_by = Column(String, nullable=False)
     created_at = Column(String, nullable=False)
 
 
