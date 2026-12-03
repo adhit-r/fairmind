@@ -179,7 +179,7 @@ entries rather than invented figures. All runs were replayed through the
 production engine, not a reimplementation.
 
 \paragraph{The methods disagree, and not by a constant} The FLOP model reports
-$0.18\times$ the tracker's energy on classical ML, $0.48\times$ on RAG,
+$0.18\times$ the tracker's energy on classical ML, $0.47\times$ on RAG,
 $1.58\times$ on batch embeddings, and $3.97\times$ on the fine-tune
 (geometric means over iterations). The FLOP model contains a placeholder
 efficiency constant (4.0~GFLOP/s per watt), so its absolute level, and any MAPE
@@ -267,7 +267,7 @@ something a team can act on.
 cloud VMs expose no energy counters, so under the corrected policy their
 evidence is \emph{manual} and \emph{conditional\_go} becomes the default. Should
 low-impact releases be exempt on materiality grounds, given that our benchmark
-runs sit six orders of magnitude below the low-tier ceiling? Should a cloud
+runs sit orders of magnitude below the low-tier ceilings? Should a cloud
 provider's figure (\emph{vendor\_reported}) outrank a locally run tracker in
 fallback, as it does now? And how should the upper classes be calibrated, when a
 quiet laptop-class host can only exercise the lowest?
