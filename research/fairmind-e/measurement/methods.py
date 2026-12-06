@@ -105,6 +105,9 @@ class RunResult:
     # cpu_load mode (power = CPU load x a TDP constant). Such a figure is an
     # analytic estimate in kind, so the row is classed ``manual``.
     codecarbon_degraded: bool = False
+    # codecarbon's GPU share, read from NVML counters when a GPU is present;
+    # compared against an independent nvidia-smi log by gpu_reference.py.
+    codecarbon_gpu_kwh: float | None = None
     # Unix epoch seconds bracketing the workload itself, so an independently
     # sampled power log can be integrated over exactly this window.
     started_at: float | None = None
@@ -200,6 +203,9 @@ def execute_workload(
             codecarbon_energy_kwh=float(energy_kwh),
             codecarbon_emissions_kg=float(emissions_kg),
             codecarbon_degraded=degraded,
+            codecarbon_gpu_kwh=(
+                float(gpu) if (gpu := getattr(data, "gpu_energy", None)) else None
+            ),
             started_at=started,
             ended_at=ended,
         )
