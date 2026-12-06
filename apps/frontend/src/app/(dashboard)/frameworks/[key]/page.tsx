@@ -67,8 +67,9 @@ function ClauseView() {
   const f = fw.data
   const systems = useMemo(() => f?.systems ?? [], [f])
   const requested = search.getAll('system')
-  const selected = requested.length === 1 ? systems.find((s) => s.id === requested[0]) : undefined
-  const system = selected && (tab === 'requirements' || tab === 'all') ? systems.indexOf(selected) : 'all'
+  const selectedIndex = requested.length === 1 ? systems.findIndex((s) => s.id === requested[0]) : -1
+  const selected = selectedIndex >= 0 ? systems[selectedIndex] : undefined
+  const system = selectedIndex >= 0 && (tab === 'requirements' || tab === 'all') ? selectedIndex : 'all'
   const cells = useMemo(() => cellIndex(f ?? null), [f])
   const name = j?.name ?? f?.framework.name ?? key
   const short = shortFrameworkName(name)
@@ -316,7 +317,7 @@ function ClauseView() {
                     {group.reqs.map((r) => {
                       const row = cells.get(r.key) ?? []
                       const checks = row.flatMap((c) => c?.checks ?? [])
-                      const evidence = new Set(checks.flatMap((c) => c.fails || c.cell === 'fails' ? c.failureEvidenceIds ?? [] : c.evidenceId ? [c.evidenceId] : [])).size
+                      const evidence = new Set(checks.flatMap((c) => c.evidenceId ? [c.evidenceId] : [])).size
                       const stale = checks.filter((c) => c.stale).length
                       return (
                         <tr key={r.key}>
