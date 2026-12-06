@@ -167,7 +167,7 @@ class ResendEmailService:
         </div>
         """
         if overdue:
-            subject = f"{len(overdue)} task{'s' if len(overdue) != 1 else ''} past the due date" if not soon else f"{count} tasks need you: {len(overdue)} overdue, {len(soon)} due tomorrow"
+            subject = f"{len(overdue)} task{'s' if len(overdue) != 1 else ''} past the due date" if not soon else f"{count} tasks waiting: {len(overdue)} overdue, {len(soon)} due tomorrow"
         else:
             subject = f"Due tomorrow: {soon[0]['title']}" if len(soon) == 1 else f"{len(soon)} tasks due tomorrow"
         headers = {"List-Unsubscribe": f"<{unsubscribe_url}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}

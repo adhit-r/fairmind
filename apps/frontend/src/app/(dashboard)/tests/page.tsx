@@ -477,7 +477,7 @@ function ScopedEvaluationRunsPage({
   return (
     <div data-testid="evaluation-runs-workbench" className="grid grid-cols-1 gap-4 text-[var(--fm-ink)]">
       <div className="text-[12.5px] font-medium text-[var(--fm-ink2)]">
-        <Link href="/dashboard" className="hover:text-[var(--fm-ink)]">Today</Link> · Evaluations
+        <Link href="/dashboard" className="hover:text-[var(--fm-ink)]">Home</Link> · Evaluations
       </div>
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">

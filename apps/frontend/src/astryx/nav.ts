@@ -1,5 +1,4 @@
 import {
-  Bot,
   ClipboardCheck,
   ClipboardList,
   EyeOff,
@@ -40,7 +39,7 @@ export const NAV: Group[] = [
     icon: Home,
     places: [
       { href: '/dashboard', label: 'Home', icon: Gauge },
-      { href: '/needs-you', label: 'Needs you', icon: Inbox, count: 'needs' },
+      { href: '/needs-you', label: 'Review queue', icon: Inbox, count: 'needs' },
       { href: '/tasks', label: 'Tasks', icon: ListTodo },
     ],
   },
@@ -61,10 +60,9 @@ export const NAV: Group[] = [
     title: 'Rules',
     icon: Scale,
     places: [
-      { href: '/plan', label: 'Plan', icon: ListChecks },
       { href: '/frameworks', label: 'Frameworks', icon: Scale },
       { href: '/policies', label: 'Policies', icon: ScrollText },
-      { href: '/internal-audit', label: 'Internal audit', icon: ClipboardList },
+      { href: '/plan', label: 'Plan', icon: ListChecks },
     ],
   },
   {
@@ -76,6 +74,8 @@ export const NAV: Group[] = [
       { href: '/evaluations', label: 'Evaluations', icon: FlaskConical },
       { href: '/runs', label: 'Runs', icon: PlayCircle, count: 'runs' },
       { href: '/agent-audits', label: 'Agent audits', icon: ShieldCheck },
+      { href: '/environment', label: 'Environment', icon: Leaf },
+      { href: '/findings', label: 'Findings', icon: ShieldAlert, count: 'findings' },
     ],
   },
   {
@@ -86,8 +86,6 @@ export const NAV: Group[] = [
     places: [
       { href: '/decisions', label: 'Decisions', icon: Stamp },
       { href: '/monitoring', label: 'Monitoring', icon: Gauge },
-      { href: '/findings', label: 'Findings', icon: ShieldAlert, count: 'findings' },
-      { href: '/environment', label: 'Environment', icon: Leaf },
     ],
   },
   {
@@ -99,23 +97,20 @@ export const NAV: Group[] = [
       { href: '/reports', label: 'Reports', icon: FileBarChart },
       { href: '/evidence', label: 'Evidence', icon: ClipboardCheck },
       { href: '/auditor-packs', label: 'Auditor packs', icon: Package },
-    ],
-  },
-  {
-    key: 'agents',
-    short: 'Agents',
-    title: 'Agents',
-    icon: Bot,
-    places: [
-      { href: '/autopilot', label: 'Autopilot', icon: Sparkles },
-      { href: '/ask', label: 'Ask FairMind', icon: MessageSquare },
+      { href: '/internal-audit', label: 'Internal audit', icon: ClipboardList },
     ],
   },
 ]
 
 export const SETTINGS: Place = { href: '/settings', label: 'Settings', icon: Settings }
 
-export const ALL: Place[] = [...NAV.flatMap((g) => g.places), SETTINGS]
+/** Pages outside the groups: Autopilot opens from the agents line in the panel, Ask from search. Both stay in search and page titles. */
+const OUTSIDE: Place[] = [
+  { href: '/autopilot', label: 'Autopilot', icon: Sparkles },
+  { href: '/ask', label: 'Ask FairMind', icon: MessageSquare },
+]
+
+export const ALL: Place[] = [...NAV.flatMap((g) => g.places), ...OUTSIDE, SETTINGS]
 
 const within = (path: string, href: string) => path === href || path.startsWith(`${href}/`)
 

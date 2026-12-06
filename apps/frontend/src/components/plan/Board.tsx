@@ -9,7 +9,7 @@ import type { Plan, PlanTask, TaskState } from '@/lib/api/hooks/usePlan'
 
 export const COLUMNS: Array<{ key: TaskState; label: string; hint: string }> = [
   { key: 'todo', label: 'To do', hint: 'Waiting on an earlier task' },
-  { key: 'needs_you', label: 'Needs you', hint: 'Ready for its owner' },
+  { key: 'needs_you', label: 'Waiting on owner', hint: 'Ready for its owner' },
   { key: 'agent', label: 'Agent working', hint: 'Running now' },
   { key: 'review', label: 'In review', hint: 'Waiting for an approver' },
   { key: 'attested', label: 'Attested', hint: 'A person stated it; nothing measured' },

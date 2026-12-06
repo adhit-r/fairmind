@@ -13,15 +13,17 @@ import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
+import { Selector } from '@astryxdesign/core/Selector'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { Discovery } from '@/components/plan/Discovery'
+import { personName, useAssignees } from '@/components/tasks/TaskForm'
 import { usePlanBoard } from '@/astryx/data/plan'
 import type { PlanTask, TaskState } from '@/lib/api/hooks/usePlan'
 
 const LANES: Array<{ key: TaskState; label: string }> = [
   { key: 'todo', label: 'To do' },
-  { key: 'needs_you', label: 'Needs you' },
+  { key: 'needs_you', label: 'Waiting on owner' },
   { key: 'agent', label: 'Agent working' },
   { key: 'review', label: 'In review' },
   { key: 'attested', label: 'Attested' },
@@ -65,6 +67,8 @@ function TaskDrawer({ t, tasks, onClose, board }: { t: PlanTask | null; tasks: P
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const byKey = new Map(tasks.map((x) => [x.key, x]))
+  // The plan stores the owner as text, so the picker hands over the member's name (or email).
+  const people = useAssignees().members.filter((m) => m.status === 'active').map((m) => ({ value: personName(m), label: `${personName(m)} (${m.role})` }))
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true)
@@ -110,7 +114,7 @@ function TaskDrawer({ t, tasks, onClose, board }: { t: PlanTask | null; tasks: P
             <Text>{t.owner ?? (t.ownerSuggested ? `Suggested: ${t.ownerSuggested}` : 'Nobody yet')}</Text>
             {t.ownerReason && <Text type="supporting">{t.ownerReason}</Text>}
             <HStack gap={2} vAlign="end">
-              <TextInput label="Assign to" value={owner} onChange={setOwner} placeholder={t.ownerSuggested ?? 'Name or email'} onEnter={() => ownerValue && void run(() => board.update(t.key, { owner: ownerValue }).then(() => setOwner('')))} />
+              <Selector label="Assign to" value={owner} options={[{ value: '', label: 'Choose a person' }, ...people]} onChange={(v: string) => setOwner(v)} />
               <Button
                 label={owner.trim() || t.owner ? 'Assign' : 'Accept suggestion'}
                 variant="secondary"

@@ -61,7 +61,7 @@ export default function InspectionPackPage() {
     <div className="fm-print flex flex-col gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <Link href="/evidence/packs" className="text-xs font-medium text-[var(--fm-ink2)] hover:text-[var(--fm-ink)]">Inspection packs</Link>
+          <Link href="/auditor-packs" className="text-xs font-medium text-[var(--fm-ink2)] hover:text-[var(--fm-ink)]">Auditor packs</Link>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--fm-ink)]">{pack.title}</h1>
           <p className="mt-1 text-sm text-[var(--fm-ink2)]">Built {formatDate(pack.createdAt)}{pack.createdBy ? ` by ${pack.createdBy}` : ''}</p>
         </div>
