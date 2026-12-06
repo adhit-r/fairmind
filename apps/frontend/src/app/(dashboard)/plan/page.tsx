@@ -23,7 +23,7 @@ import type { PlanTask, TaskState } from '@/lib/api/hooks/usePlan'
 
 const LANES: Array<{ key: TaskState; label: string }> = [
   { key: 'todo', label: 'To do' },
-  { key: 'needs_you', label: 'Needs you' },
+  { key: 'needs_you', label: 'Waiting on owner' },
   { key: 'agent', label: 'Agent working' },
   { key: 'review', label: 'In review' },
   { key: 'attested', label: 'Attested' },

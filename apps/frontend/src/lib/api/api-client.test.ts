@@ -343,3 +343,19 @@ test('a 204 with no body succeeds once and is not retried', async () => {
   assert.equal(result.success, true)
   assert.equal(calls, 1)
 })
+
+test('a JSON null body succeeds once with null data and is not retried', async () => {
+  installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    return response(200, null)
+  }) as typeof fetch
+
+  const result = await client.get('/api/v1/packs/ai-systems/sys-1/traces/summary', { retryDelay: 0 })
+
+  assert.equal(result.success, true)
+  assert.equal(result.data, null)
+  assert.equal(calls, 1)
+})

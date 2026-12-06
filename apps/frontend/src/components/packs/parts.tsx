@@ -77,7 +77,7 @@ export function StagePill({ stage }: { stage: string }) {
 const STATUS: Record<RunStatus, { label: string; tone: Tone }> = {
   queued: { label: 'Queued', tone: 'plain' },
   running: { label: 'Running', tone: 'run' },
-  waiting: { label: 'Needs you', tone: 'you' },
+  waiting: { label: 'Waiting on a person', tone: 'you' },
   blocked: { label: 'Blocked', tone: 'block' },
   done: { label: 'Done', tone: 'done' },
   failed: { label: 'Failed', tone: 'block' },

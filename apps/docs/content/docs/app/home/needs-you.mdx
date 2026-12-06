@@ -1,9 +1,9 @@
 ---
-title: Needs you
+title: Review queue
 description: Work through everything that waits on a person, in one list.
 ---
 
-<Access where="Home › Needs you" address="/needs-you" change="Organisation mutation access (owner or admin role, or the model:write permission), except acknowledging a policy" />
+<Access where="Home › Review queue" address="/needs-you" change="Organisation mutation access (owner or admin role, or the model:write permission), except acknowledging a policy" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/home/needs-you" /></Tab>
@@ -12,11 +12,11 @@ description: Work through everything that waits on a person, in one list.
 
 ## What it is for
 
-This is the inbox for decisions, sign-offs and things to read. The list is the same one that drives the count beside **Needs you** in the menu, so the two agree. After you act, the list and the count reload.
+This is the inbox for decisions, sign-offs and things to read. The list is the same one that drives the count beside **Review queue** in the menu, so the two agree. After you act, the list and the count reload.
 
 ## How to use it
 
-1. Open **Needs you**. Each row shows a type, a title, a detail line, who is involved, and a button.
+1. Open **Review queue**. Each row shows a type, a title, a detail line, who is involved, and a button.
 2. Use **Filter by type** to narrow the list. The options are **All** and one per type, each with a count.
 3. Press the row's button. What it does depends on the type:
 
@@ -41,7 +41,7 @@ The recording above, one screen at a time.
 
 ## What's on the page
 
-Rows come from several places: approval requests for your systems, workflow runs waiting on a person, plan tasks in **Needs you** or **In review**, systems whose tier was lowered and not yet accepted, policies you have not acknowledged, policies in review, and open policy alerts.
+Rows come from several places: approval requests for your systems, workflow runs waiting on a person, plan tasks in **Waiting on owner** or **In review**, systems whose tier was lowered and not yet accepted, policies you have not acknowledged, policies in review, and open policy alerts.
 
 The server enforces who may act. Accepting a lower tier is refused for the person who lowered it, and the page shows the refusal as written. Release decisions are made on the system file, not here../../journeys/reports-approvals.mdx).
 

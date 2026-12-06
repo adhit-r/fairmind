@@ -48,7 +48,7 @@ test('the next action is pending decisions, then the weakest No go, then nothing
   const raise = estateNext(systems, g, new Set())
   assert.equal(raise.title, 'Raise System b from No go')
   assert.equal(raise.stage, 'remediate')
-  assert.deepEqual(estateNext([systems[2]], g, new Set()), { title: 'Nothing needs you' })
+  assert.deepEqual(estateNext([systems[2]], g, new Set()), { title: 'Nothing is waiting' })
 })
 
 const stale: EstateGate['checks'][number] = { key: 'monitoring', label: 'Monitoring', state: 'open', confidence: 0, evidenceId: null, evidenceClass: null, stale: true }

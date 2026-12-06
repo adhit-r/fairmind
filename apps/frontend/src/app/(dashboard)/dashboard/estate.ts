@@ -74,7 +74,7 @@ export function estateNext(systems: Sys[], gates: Map<string, Pick<EstateGate, '
       primary: { label: 'Open system', href: `/systems/${nogo.id}` },
     }
   }
-  return { title: 'Nothing needs you' }
+  return { title: 'Nothing is waiting' }
 }
 
 export interface Since {

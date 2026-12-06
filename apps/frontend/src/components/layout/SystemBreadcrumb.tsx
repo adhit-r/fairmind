@@ -25,7 +25,7 @@ export function SystemBreadcrumb() {
     return (
       <div className="mb-4 flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--fm-ink2)]">
         <span>No system selected.</span>
-        <Link href="/integrations" className="font-medium text-[var(--fm-ink)] underline-offset-2 hover:underline">
+        <Link href="/discovery" className="font-medium text-[var(--fm-ink)] underline-offset-2 hover:underline">
           Connect a source
         </Link>
         <span>or</span>

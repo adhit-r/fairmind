@@ -174,7 +174,7 @@ function TodayLink() {
     >
       Today
       {count > 0 ? (
-        <small className="rounded-full bg-[var(--fm-brand)] px-[7px] py-px text-[11.5px] font-semibold text-white">{count} need you</small>
+        <small className="rounded-full bg-[var(--fm-brand)] px-[7px] py-px text-[11.5px] font-semibold text-white">{count} waiting</small>
       ) : (
         <small className="text-[11.5px] font-medium text-white/60">{new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</small>
       )}

@@ -531,7 +531,8 @@ export class ApiClient {
         }
 
         // Handle different response formats
-        if (jsonData.success !== undefined) {
+        // A JSON null body is a valid answer; reading .success on it would throw and the catch below would retry three times.
+        if (jsonData?.success !== undefined) {
           // Already in ApiResponse format
           return jsonData as ApiResponse<T>
         } else {
