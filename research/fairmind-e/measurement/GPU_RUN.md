@@ -16,7 +16,10 @@ needed to test the CPU side.
 Prefer an **L4** (Ada, native bfloat16). A **T4** (Turing) is cheaper but has
 no native bfloat16, so the bfloat16 mitigation may again run slowly, which
 would repeat the Mac result rather than test the "native hardware" case.
-Expect 2 to 3 hours in all, about $1.50 to $2.50 at Lightning's rates, often
+On Lightning's free tier every GPU except the T4 needs a verified card on file.
+The first run (T4, 2026-12-06) took 18 minutes; see
+`../results/measurement/RESULTS_T4_2026-12-06.md`. Budgeted at
+2 to 3 hours, about $1.50 to $2.50 at Lightning's rates, often
 within the free credits.
 
 ## Steps
@@ -27,6 +30,7 @@ within the free credits.
    ```bash
    git clone https://github.com/adhit-r/fairmind.git && cd fairmind/apps/backend
    pip install uv && uv sync --extra dev --extra test --extra research && uv pip install torch
+   export UV_NO_SYNC=1   # a plain `uv run` re-syncs and uninstalls torch
    uv run python -c "import torch, codecarbon; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
    ```
 

@@ -12,6 +12,8 @@ RESULTS="${REPO_ROOT}/research/fairmind-e/results/measurement"
 POWER_LOG="${POWER_LOG:-${HOME}/fairmind-gpu-power.csv}"
 RUNS_CSV="${RESULTS}/gpu_runs_ref.csv"
 mkdir -p "${RESULTS}"
+# A plain `uv run` re-syncs to the default extras and uninstalls torch.
+export UV_NO_SYNC=1
 
 command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found: this needs a GPU machine" >&2; exit 1; }
 nvidia-smi --query-gpu=name,driver_version,power.limit --format=csv,noheader
