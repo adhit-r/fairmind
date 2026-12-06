@@ -599,7 +599,8 @@ function SystemFileBody({ id }: { id: string }) {
                   {gate.reasons.map((r) => <Text key={r} type="supporting" color="secondary">{r}</Text>)}
                 </VStack>
               )}
-              {gate.policy && gate.policy.blocking.length + gate.policy.warnings.length > 0 && (
+              {/* The policy gate section below lists the same rules; show them here only when it has none. */}
+              {gate.policy && gate.policy.blocking.length + gate.policy.warnings.length > 0 && !(policyGate && policyGate.blocking.length + policyGate.warnings.length > 0) && (
                 <VStack gap={1}>
                   <Text type="supporting" weight="semibold">Policy rules</Text>
                   {[...gate.policy.blocking.map((r) => ({ ...r, blocks: true })), ...gate.policy.warnings.map((r) => ({ ...r, blocks: false }))].map((r) => (
