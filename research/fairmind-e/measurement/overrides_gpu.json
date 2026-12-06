@@ -1,0 +1,7 @@
+{
+  "_comment": "Fine-tune on the GPU for the Lightning AI run (GPU_RUN.md). steps is a starting guess: run the timing pass in GPU_RUN.md step 3 and set it so one iteration takes about 80 s (five or more codecarbon sampling windows). Linear repeat knob only, so the analytic FLOP estimate scales with the real work. Archive this file with the results.",
+  "transformer_finetune": {
+    "device": "cuda",
+    "steps": 20000
+  }
+}

@@ -313,6 +313,33 @@ def _freeze_native_postgresql_catalog(
     return major, digest, frozen
 
 
+def test_evaluation_review_migration_replays_and_rejects_guard_drift() -> None:
+    from config.migration_integrity import FROZEN_EVALUATION_REVIEW_MIGRATION
+    from scripts.setup_db import apply_evaluation_review_migration
+
+    engine = pg.fresh_engine()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER SCHEMA public OWNER TO CURRENT_USER")
+        connection.exec_driver_sql("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+        connection.exec_driver_sql(
+            "CREATE TABLE public.fairmind_operator_migration_ledger "
+            "(migration_key TEXT PRIMARY KEY, migration_checksum TEXT NOT NULL)"
+        )
+
+    apply_evaluation_review_migration(engine)
+    apply_evaluation_review_migration(engine)
+    with engine.begin() as connection:
+        verify_postgresql_migration_ledger(
+            connection, trusted_schema="public", expected=(FROZEN_EVALUATION_REVIEW_MIGRATION,),
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE public.governance_evaluation_reviews DISABLE TRIGGER governance_evaluation_reviews_no_update"
+        )
+
+    with pytest.raises(MigrationIntegrityError, match="disabled required triggers"):
+        apply_evaluation_review_migration(engine)
+
+
 def test_postgresql_ledger_requires_every_exact_frozen_checksum() -> None:
     expected = (
         FrozenMigration("migration-a", "a" * 64, Path("a.sql")),
@@ -2779,3 +2806,40 @@ def test_native_postgresql_checkout_blocks_default_user_and_temp_shadowing() -> 
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{trusted_schema}" CASCADE')
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{hostile_schema}" CASCADE')
         engine.dispose()
+
+
+def test_postgresql_catalog_accepts_only_reviewed_digests_for_a_major(monkeypatch) -> None:
+    spec = PostgreSQLCatalogSpec(
+        relations=frozenset({"relation-a"}),
+        functions=frozenset({"function-a"}),
+        required_triggers=frozenset({"trigger-a"}),
+    )
+    frozen = {
+        18: FrozenPostgreSQLCatalog(
+            spec=spec, postgresql_major=18, digest="a" * 64, also_accepted=("b" * 64,)
+        )
+    }
+    monkeypatch.setattr(migration_integrity, "postgresql_server_major", lambda _c: 18)
+    live = {"digest": "a" * 64}
+    monkeypatch.setattr(
+        migration_integrity, "postgresql_assurance_catalog_digest", lambda *_a, **_k: live["digest"]
+    )
+    for accepted in ("a" * 64, "b" * 64):
+        live["digest"] = accepted
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=frozen
+        )
+    live["digest"] = "c" * 64
+    with pytest.raises(MigrationIntegrityError, match="definition drift"):
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=frozen
+        )
+    bad = {
+        18: FrozenPostgreSQLCatalog(
+            spec=spec, postgresql_major=18, digest="a" * 64, also_accepted=("0" * 64,)
+        )
+    }
+    with pytest.raises(MigrationIntegrityError, match="catalog digest"):
+        migration_integrity.verify_postgresql_assurance_catalog(
+            None, trusted_schema="public", frozen_by_major=bad
+        )
