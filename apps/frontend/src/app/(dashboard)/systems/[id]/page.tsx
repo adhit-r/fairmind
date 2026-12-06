@@ -178,7 +178,7 @@ function SystemFileBody({ id }: { id: string }) {
 
   const trace = useMemo(() => buildTrace(ap.data?.events, approval), [ap.data?.events, approval])
 
-  // Needs you and Decisions send reviewers here with ?decide: the decision is made beside the gate it rests on.
+  // The Review queue and Decisions send reviewers here with ?decide: the decision is made beside the gate it rests on.
   const askedToDecide = useRef(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('decide'))
   const pendingRequest = gate && approvalStatusOf(gate, approval) === 'pending' ? approval?.request : null
   useEffect(() => {
