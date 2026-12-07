@@ -96,7 +96,7 @@ test.describe('System page tabs', () => {
 
   test('a gate with no failed check shows passing and unrecorded checks separately', async ({ page }) => {
     await page.route('**/api/v1/ai-governance/dashboard/risk?**', (route) => json(route, riskStatus([finding])))
-    await page.route('**/api/v1/ai-governance/systems/sys-a/gate?**', (route) => json(route, {
+    await page.route('**/api/v1/ai-governance/systems/sys-a/gate**', (route) => json(route, {
       ...gate, verdict: 'conditional_go', checks: [passingFairness, checks[1]], reasons: ['Monitoring is open.'], proven: 1, failing: 0,
     }))
     await page.goto('/systems/sys-a')

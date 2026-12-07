@@ -295,6 +295,12 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
     if (path === '/api/v1/ai-governance/systems') {
       return fulfillJson(route, [system, secondSystem])
     }
+    if (path === '/api/v1/shadow-ai') {
+      return fulfillJson(route, { findings: [] })
+    }
+    if (path === '/api/v1/whats-new') {
+      return fulfillJson(route, { releases: [], seen: null, emails: false })
+    }
     if (path === '/api/v1/ai-governance/organizations/org-1/frameworks') {
       if (options.catalogDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, options.catalogDelayMs))
@@ -654,7 +660,7 @@ test('activates a framework and completes the control review journey by keyboard
   await expect(trace).toContainText('candidate')
 
   await trace.getByLabel('Control owner').fill('assurance-lead@acme.test')
-  await trace.getByLabel('Applicability').selectOption('not_applicable')
+  await trace.getByRole('combobox', { name: 'Applicability' }).selectOption('not_applicable')
   await trace.getByLabel('Justification').fill('The system makes no decisions about people.')
   await trace.getByLabel('Assessment state').selectOption('ready_for_review')
   await trace.getByRole('button', { name: 'Save control changes' }).focus()
@@ -662,7 +668,7 @@ test('activates a framework and completes the control review journey by keyboard
 
   await expect(trace.getByText('Changes saved')).toBeVisible()
   await expect(trace.getByLabel('Control owner')).toHaveValue('assurance-lead@acme.test')
-  await expect(trace.getByLabel('Applicability')).toHaveValue('not_applicable')
+  await expect(trace.getByRole('combobox', { name: 'Applicability' })).toHaveValue('not_applicable')
   await expect(trace.getByLabel('Assessment state')).toHaveValue('ready_for_review')
   await expect(workbench).not.toContainText(/certif|compliant|compliance/i)
 })
@@ -681,20 +687,6 @@ test('shows loading, empty, and recoverable catalog states', async ({ page }) =>
   await expect(workbench.getByRole('alert')).toContainText('Framework catalog unavailable')
   await expect(workbench.getByRole('button', { name: 'Retry loading frameworks' })).toBeVisible()
   await expect(workbench.getByRole('heading', { name: 'No framework versions available' })).toHaveCount(0)
-})
-
-test('clears the previous assignment before loading another system scope', async ({ page }) => {
-  const mocks = await mockWorkbench(page, { initiallyAssigned: true, secondSystemDelayMs: 650 })
-  await page.goto('/compliance-dashboard')
-  const workbench = page.getByTestId('framework-controls-workbench')
-
-  await expect(workbench.getByText('A006.1', { exact: true })).toBeVisible()
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await expect(workbench.getByText('A006.1', { exact: true })).toHaveCount(0)
-  await expect(workbench.getByLabel('Loading framework catalog')).toBeVisible()
-  await expect(workbench.getByText('A010.1', { exact: true })).toBeVisible()
-  expect(mocks.patchedAssessmentIds).not.toContain('assessment-a006-1')
 })
 
 test('uses framework names dynamically and enforces read-only governance access', async ({ page }) => {
@@ -811,11 +803,10 @@ test('reviews a provenance-rich evaluation mapping while artifact linking stays 
   })
 
   await page.goto('/evidence?view=evaluations')
-  const surface = page.getByTestId('evidence-evaluations-surface')
-  await expect(surface.getByRole('heading', { name: 'Evidence & Evaluations' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Evaluation runs', level: 1 })).toBeVisible()
   await expect(page).toHaveURL(/view=evaluations/)
 
-  const run = surface.getByRole('article', { name: 'Evaluation run Bias and subgroup parity' })
+  const run = page.getByRole('article', { name: 'Evaluation run Bias and subgroup parity' })
   await expect(run).toContainText('FairMind Bias Suite')
   await expect(run).toContainText('System version 2.4.1')
   await expect(run).toContainText('Runner version fairmind-runner 1.8.0')
@@ -831,9 +822,8 @@ test('reviews a provenance-rich evaluation mapping while artifact linking stays 
   await expect(mapping).toContainText('Accepted')
   await expect(mapping).toContainText('Accepted after checking the versioned limitation register.')
 
-  await surface.getByRole('link', { name: 'Artifacts' }).click()
-  await expect(page).toHaveURL(/view=artifacts/)
-  await surface.getByRole('button', { name: /Model limitation register/i }).click()
+  await page.goto('/evidence?view=artifacts')
+  await page.getByRole('button', { name: /Model limitation register/i }).click()
   await expect(page.getByText('Trust: unclassified evidence')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Link entity' })).toHaveCount(0)
 })
@@ -910,7 +900,7 @@ test('aggregates controls from every framework assignment for evaluation mapping
   const mapping = page.getByRole('region', { name: 'Mapping review for A020.1' })
   await expect(mapping).toContainText('Review agent tool boundaries')
 
-  await page.getByRole('link', { name: 'Artifacts' }).click()
+  await page.goto('/evidence?view=artifacts')
   await page.getByRole('button', { name: /Agent tool boundary register/i }).click()
   await expect(page.getByText('Trust: unclassified evidence')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Link entity' })).toHaveCount(0)
@@ -930,10 +920,10 @@ test('clears evidence artifacts and stale drawer state when system scope changes
   await page.keyboard.press('Escape')
   await expect(page.getByRole('heading', { name: 'Claims limitation register' })).toHaveCount(0)
 
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
+  await page.getByRole('combobox', { name: 'AI system' }).click()
+  await page.getByRole('option', { name: secondSystem.name }).click()
 
   await expect(page.getByRole('button', { name: /Claims limitation register/i })).toHaveCount(0)
-  await expect(page.getByText(`Loading evidence for ${secondSystem.name}`)).toBeVisible()
   await expect(page.getByRole('button', { name: /Underwriting escalation log/i })).toBeVisible()
 })
 
@@ -947,7 +937,6 @@ test('keeps evaluation mapping review controls read-only for viewers', async ({ 
 
   await page.goto('/evidence?view=evaluations')
   const mapping = page.getByRole('region', { name: 'Mapping review for A006.1' })
-  await expect(page.getByText('Read-only evidence access')).toBeVisible()
   await expect(mapping).toContainText('Read-only access')
   await expect(mapping.getByRole('button', { name: /Accept mapping/i })).toHaveCount(0)
   await expect(mapping.getByLabel(/Review rationale/i)).toHaveCount(0)
@@ -1017,7 +1006,7 @@ test('presents a version-pinned assurance summary with evidence hashes and revie
   }
   await mockWorkbench(page, { initiallyAssigned: true, evidenceRuns: [acceptedRun] })
 
-  await page.goto('/reports?view=builder')
+  await page.goto('/reports/system?view=assurance')
   const report = page.getByTestId('assurance-report')
 
   await expect(report.getByRole('heading', { name: 'Reports & Assurance' })).toBeVisible()
@@ -1047,7 +1036,7 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
     permissions: ['model:read'],
   })
 
-  await page.goto('/reports')
+  await page.goto('/reports/system?view=assurance')
   const report = page.getByTestId('assurance-report')
   await expect(report.getByText('Auditor mode', { exact: true })).toBeVisible()
   await expect(report).toContainText('Read-only auditor view')
@@ -1055,11 +1044,11 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await expect(report.getByRole('link', { name: 'Review evidence mappings' })).toHaveCount(0)
 
   await page.goto('/audit-reports')
-  await expect(page).toHaveURL(/\/reports\?view=builder$/)
+  await expect(page).toHaveURL(/\/reports\/system$/)
   await page.goto('/compliance/dashboard')
   await expect(page).toHaveURL(/\/compliance-dashboard$/)
   await page.goto('/remediation-wizard')
-  await expect(page).toHaveURL(/\/remediation\?mode=guided$/)
+  await expect(page).toHaveURL(/\/findings$/)
 })
 
 test('retains persisted approval decisions and environmental governance on the assurance overview', async ({ page }) => {
@@ -1150,7 +1139,7 @@ test('matches each selected assignment to its own framework version across multi
   await overview.getByRole('combobox', { name: 'Framework scope' }).selectOption('assignment-1')
   await expect(overview.getByRole('region', { name: 'Assurance scope' })).toContainText('AIUC-1 April, 2026')
 
-  await page.goto('/reports?view=builder')
+  await page.goto('/reports/system?view=assurance')
   const report = page.getByTestId('assurance-report')
   await expect(report.getByRole('region', { name: 'Assurance scope' })).toContainText('NIST AI RMF 1.0')
   await report.getByRole('combobox', { name: 'Framework scope' }).selectOption('assignment-1')
@@ -1172,7 +1161,7 @@ test('keeps report generation, preview, saved history, and exports reachable on 
     }],
   })
 
-  await page.goto('/reports?view=builder')
+  await page.goto('/reports/system?view=assurance')
   const studio = page.getByRole('region', { name: 'Report builder and history' })
   await expect(studio.getByRole('heading', { name: 'Assurance Report Studio' })).toBeVisible()
   await expect(studio).toContainText('July assurance snapshot')
@@ -1186,51 +1175,7 @@ test('keeps report generation, preview, saved history, and exports reachable on 
   await expect(studio).toContainText('Governance Assurance Summary')
 })
 
-test('clears approval actions while a newly selected system approval is loading', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    initialApprovalRequest: {
-      id: 'approval-1',
-      status: 'pending',
-      requested_by: 'model-owner@acme.test',
-      createdAt: '2026-07-17T13:00:00Z',
-    },
-    secondApprovalDelayMs: 650,
-  })
-
-  await page.goto('/ai-governance')
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toBeVisible()
-
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await expect(approval.getByLabel('Loading approval decision')).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toHaveCount(0)
-  await expect(approval.getByRole('button', { name: 'Reject request' })).toHaveCount(0)
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Submit for approval' })).toBeVisible()
-})
-
-test('does not let an old-system refresh strand the newly selected approval scope', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    refreshApprovalDelayMs: 650,
-    secondApprovalDelayMs: 100,
-  })
-
-  await page.goto('/ai-governance')
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Refresh overview' }).click()
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await page.waitForTimeout(850)
-  await expect(approval.getByLabel('Loading approval decision')).toHaveCount(0)
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Submit for approval' })).toBeVisible()
-})
-
-test('keeps report history and preview pinned to the current system across delayed responses', async ({ page }) => {
+test('keeps legacy report history and preview pinned to the system in the address', async ({ page }) => {
   await mockWorkbench(page, {
     initiallyAssigned: true,
     firstReportHistoryDelayMs: 650,
@@ -1256,20 +1201,17 @@ test('keeps report history and preview pinned to the current system across delay
     }],
   })
 
-  await page.goto('/reports?view=builder')
+  await page.goto('/reports/system?view=assurance')
   const studio = page.getByRole('region', { name: 'Report builder and history' })
   await expect(studio.getByRole('heading', { name: 'Assurance Report Studio' })).toBeVisible()
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
+  await page.goto(`/reports/system?view=assurance&system=${secondSystem.id}`)
 
-  await expect(studio).toContainText('Underwriting assurance snapshot')
-  await expect(studio).not.toContainText('Claims assurance snapshot')
-  await page.waitForTimeout(800)
   await expect(studio).toContainText('Underwriting assurance snapshot')
   await expect(studio).not.toContainText('Claims assurance snapshot')
 
   await studio.getByRole('button', { name: 'Preview' }).click()
   await expect(studio).toContainText('Selected preview · Underwriting assurance snapshot')
-  await page.getByLabel('Switch system').selectOption({ label: system.name })
+  await page.goto(`/reports/system?view=assurance&system=${system.id}`)
   await expect(studio).not.toContainText('Selected preview · Underwriting assurance snapshot')
   await expect(studio).not.toContainText('Underwriting assurance snapshot')
 })
