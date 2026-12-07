@@ -222,7 +222,7 @@ function FindingsView() {
               <Heading level={2}>{open.title}</Heading>
             </VStack>
             <MetadataList label={{ width: 110 }}>
-              <MetadataListItem label="System">{systemIdOf(open) ? <Link href={`/systems/${encodeURIComponent(systemIdOf(open) as string)}`}>{nameOf(systemIdOf(open))}</Link> : 'Not tied to a system'}</MetadataListItem>
+              <MetadataListItem label="System">{systemIdOf(open) ? <Link href={`/systems/${encodeURIComponent(systemIdOf(open) as string)}?stage=remediate`}>{nameOf(systemIdOf(open))}</Link> : 'Not tied to a system'}</MetadataListItem>
               <MetadataListItem label="Status">{words(open.status)}</MetadataListItem>
               <MetadataListItem label="Source">{sourceName(open.source)}</MetadataListItem>
               <MetadataListItem label="Categories">{(open as { categories?: string[] }).categories?.length ? (open as { categories?: string[] }).categories?.map(words).join(', ') : 'None recorded'}</MetadataListItem>
@@ -239,7 +239,7 @@ function FindingsView() {
             <VStack gap={2}>
               <Heading level={3}>Retest</Heading>
               <Text color="secondary">Retest by running the check again on the system file. A finding closes when the next result passes.</Text>
-              {systemIdOf(open) && <Button label="Open the system file" variant="secondary" href={`/systems/${encodeURIComponent(systemIdOf(open) as string)}`} />}
+              {systemIdOf(open) && <Button label="Open the system file" variant="secondary" href={`/systems/${encodeURIComponent(systemIdOf(open) as string)}?stage=remediate`} />}
             </VStack>
           </VStack>
         )}

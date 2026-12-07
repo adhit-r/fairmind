@@ -93,7 +93,7 @@ export function NeedsYouProvider({ children }: { children: ReactNode }) {
     }
     for (const al of alerts.data ?? []) {
       if (al.status !== 'open' || al.acknowledgedAt) continue
-      out.push({ id: `alert:${al.id}`, kind: 'alert', title: `${al.ruleTitle} on ${al.systemName}`, detail: al.detail, who: `${al.policyName}, ${al.severity}`, href: `/systems/${encodeURIComponent(al.systemId)}`, cta: 'Acknowledge' })
+      out.push({ id: `alert:${al.id}`, kind: 'alert', title: `${al.ruleTitle} on ${al.systemName}`, detail: al.detail, who: `${al.policyName}, ${al.severity}`, href: `/systems/${encodeURIComponent(al.systemId)}?stage=assess`, cta: 'Acknowledge' })
     }
     for (const w of audits.data?.items ?? []) {
       const area = `/internal-audit/${encodeURIComponent(w.auditId)}/areas/${encodeURIComponent(w.areaId)}`
