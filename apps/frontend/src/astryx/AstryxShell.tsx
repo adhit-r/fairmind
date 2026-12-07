@@ -40,14 +40,14 @@ function useNavCounts(): Partial<Record<NonNullable<Place['count']> | 'waiting',
   const { summary: risks } = useRisks()
   const shadow = useShadowAI()
   return {
-    // The same list the Needs you page shows, so the badge and the page agree.
+    // The same list the Review queue shows, so the badge and the page agree.
     ...(needsYou.loading ? {} : { needs: needsYou.items.length }),
     systems: systems.length,
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
     // Discovery shows what waits for a decision when anything does, else everything found; only waiting is hot.
     ...(discoveryLoading ? {} : { found: waiting || discovered.length, waiting }),
     ...(risks ? { findings: risks.open } : {}),
-    ...(shadow.data ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
+    ...(shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }
 
