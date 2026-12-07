@@ -117,8 +117,7 @@ never enters the gate. Provenance is reported separately from quantified
 uncertainty, so a narrow interval cannot launder a weak source.
 
 \paragraph{Tiers and the decision matrix} Metrics map to low, medium, or high
-impact per lifecycle phase, using location-based carbon so market instruments
-cannot lower a gate outcome. Confidence bands (\emph{high} $\geq 0.70$;
+impact per lifecycle phase, using location-based carbon where it is reported, so market instruments do not lower a gate outcome. Confidence bands (\emph{high} $\geq 0.70$;
 \emph{moderate} $0.35 \leq c < 0.70$; \emph{low} $0 < c < 0.35$;
 \emph{undisclosed} $c = 0$)\footnote{The engine names these bands
 \texttt{measured}, \texttt{estimated}, and \texttt{unknown}; we rename them
@@ -149,7 +148,7 @@ test blocks a merge. Reviewers see the matrix position, control coverage,
 mitigations, and version trail; disclosures export in a shape aligned with the
 European climate reporting standard~\cite{csrd}.
 
-A 14-case hand-labelled fixture set spanning all matrix cells, mitigation
+A 14-case hand-labelled fixture set covering seven of the nine matrix cells, mitigation
 states, exception paths, and offset disclosures serves as a conformance test:
 the implementation reproduces 14/14 labels. Because the same authors wrote the
 fixtures, labels, and engine, this shows only that the code implements the
@@ -172,7 +171,7 @@ stated policy, not that the policy decides correctly.
 
 Four workloads (classical ML training, transformer fine-tune, RAG inference,
 batch embeddings) ran five iterations each on one host (Apple M1 Pro; seed
-1337; warm-up discarded). Every run was assessed by the codecarbon software
+1337; all five iterations analysed). Every run was assessed by the codecarbon software
 power tracker and a documented analytic FLOP model; cloud billing was also
 requested but lags execution, so its 20 records are explicit ``unavailable''
 entries rather than invented figures. All runs were replayed through the
@@ -218,8 +217,7 @@ self-reported number.
   \centering
   \includegraphics[width=\linewidth]{fig2_mitigations.pdf}
   \caption{The three physical mitigation reruns on the M1, one execution each
-  ($n=1$, so no interval is drawn; the five M4 repeats are given in the text). Casting the fine-tune to \texttt{bfloat16} on a host
-  with no optimised kernel took it from 62.7\,s to 2887.6\,s; its bar is
+  ($n=1$, so no interval is drawn; the five M4 repeats are given in the text). Casting the fine-tune to \texttt{bfloat16} took it from 62.7\,s to 2887.6\,s; its bar is
   clipped at the break mark. Region- and time-shift accounting scenarios are
   not shown: they recompute one run against placeholder emission factors and
   are not measurements.}
@@ -235,15 +233,15 @@ second host. The
 third inverted: casting the fine-tune to \texttt{bfloat16} made it 46 times
 slower, and the tracker estimated roughly 41 times the energy. It was 44 times
 slower on the M4 as well, although that chip implements the Arm
-\texttt{bfloat16} extension and the M1 does not, so the cause is the
-framework's CPU code path, not missing hardware. The runtime regression is
+\texttt{bfloat16} extension and the M1 does not, so missing hardware support does not explain it; we did not profile the cause. The runtime regression is
 measured directly; the energy figure largely follows from it, since a
 load-based power model multiplies utilisation by time. The
 point is not that the intervention is bad, but that ``we reduced precision,
 therefore we cut carbon'' is routine, plausible, and here false in the harmful
 direction. This is why ENV-6 should require a mitigation to be re-measured
-rather than declared. The shipped control does not yet: it accepts a dated,
-owned plan, which this example shows is not enough.
+rather than declared. The control in the cited release did not: it accepted a dated,
+owned plan, which this example shows is not enough. It has since been changed
+to credit only a completed mitigation re-measured against a named baseline.
 
 \section{Implications for green software engineering}
 
@@ -280,10 +278,15 @@ against \texttt{powermetrics} was discarded because background load
 contaminated 19 of 20 runs, and the M1 study itself ran without a background
 monitor. A rerun on a quiet, monitored Apple M4 (200\,ms sampling; one of 20
 runs excluded by a 35 percent background threshold fixed in the tooling
-beforehand) favours the tracker: after dividing each method by its own median
-ratio to the reference, so the FLOP model's arbitrary constant drops out, the
-median error was 6.8 percent for the tracker and 39 percent for the FLOP
-model, and the tracker again implied a flat 12\,W on every workload. Two
+beforehand) favours the tracker, but by less than a pooled figure suggests. Against the
+reference the tracker over-read by $1.11\times$ to $2.14\times$ depending on
+the workload and the FLOP model by $1.89\times$ to $15.89\times$, so after the
+best single constant for each, which removes the FLOP model's arbitrary one,
+the tracker is still off by a factor of up to 1.39 on some workload and the
+FLOP model by 2.90. The pooled median error after that rescaling, 6.8 percent
+for the tracker and 39 percent for the FLOP model, is fragile: restoring the
+one excluded run, whose reference energy matched its siblings, makes it 22 and
+55 percent. The tracker again implied a flat 12\,W on every workload. Two
 caveats bound this. The reference is Apple's SoC power model, which omits
 memory and power-supply losses, so both methods' absolute levels partly
 reflect scope; and both methods are \emph{manual} on this hardware, so this is
@@ -310,7 +313,7 @@ ISO/IEC, 2025.
 \bibitem{g7} G7 French Presidency, \emph{Overview of initiatives for the
 measurement and monitoring of energy and resource use of AI models}, May 2026.
 \bibitem{aiact} Regulation (EU) 2024/1689 (Artificial Intelligence Act),
-Article 40 and Annex XI \S1(2d), 2024.
+Article 40 and Annex XI, Section 1, point 2(e), 2024.
 \bibitem{ebert} K. Ebert, B. Gamazaychikov, P. Hacker, and S. Luccioni, ``The
 global landscape of environmental AI regulation: from the cost of reasoning to
 a right to green AI,'' arXiv:2603.00068, 2026.

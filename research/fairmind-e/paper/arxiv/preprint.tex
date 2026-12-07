@@ -106,8 +106,7 @@ never enters the gate. Provenance is reported separately from quantified
 uncertainty, so a narrow interval cannot launder a weak source.
 
 \paragraph{Tiers and the decision matrix.} Metrics map to low, medium, or high
-impact per lifecycle phase, using location-based carbon so market instruments
-cannot lower a gate outcome. Confidence bands (\emph{high} $\geq 0.70$;
+impact per lifecycle phase, using location-based carbon where it is reported, so market instruments do not lower a gate outcome. Confidence bands (\emph{high} $\geq 0.70$;
 \emph{moderate} $0.35 \leq c < 0.70$; \emph{low} $0 < c < 0.35$;
 \emph{undisclosed} $c = 0$)\footnote{The engine names these bands
 \texttt{measured}, \texttt{estimated}, and \texttt{unknown}; we rename them
@@ -139,7 +138,7 @@ test blocks a merge. Reviewers see the matrix position, control coverage,
 mitigations, and version trail; disclosures export in a shape aligned with the
 European climate reporting standard~\cite{csrd}.
 
-A 14-case hand-labelled fixture set spanning all matrix cells, mitigation
+A 14-case hand-labelled fixture set covering seven of the nine matrix cells, mitigation
 states, exception paths, and offset disclosures serves as a conformance test:
 the implementation reproduces 14/14 labels. Because the same authors wrote the
 fixtures, labels, and engine, this shows only that the code implements the
@@ -165,7 +164,7 @@ stated policy, not that the policy decides correctly.
 
 Four workloads (classical ML training, transformer fine-tune, RAG inference,
 batch embeddings) ran five iterations each on one host (Apple M1 Pro; seed
-1337; warm-up discarded). Every run was assessed by the codecarbon software
+1337; all five iterations analysed). Every run was assessed by the codecarbon software
 power tracker and a documented analytic FLOP model; cloud billing was also
 requested but lags execution, so its 20 records are explicit ``unavailable''
 entries rather than invented figures. All runs were replayed through the
@@ -227,25 +226,30 @@ percent increase on the M4, so that single-run saving did not reproduce on a
 second host. The third inverted: casting the fine-tune to \texttt{bfloat16}
 made it 46 times slower, and the tracker estimated roughly 41 times the energy.
 It was 44 times slower on the M4 as well, although that chip implements the Arm
-\texttt{bfloat16} extension and the M1 does not, so the cause is the
-framework's CPU code path, not missing hardware. The runtime regression is
+\texttt{bfloat16} extension and the M1 does not, so missing hardware support does not explain it; we did not profile the cause. The runtime regression is
 measured directly; the energy figure largely follows from it, since a
 load-based power model multiplies utilisation by time. The point is not that
 the intervention is bad, but that ``we reduced precision, therefore we cut
 carbon'' is routine, plausible, and here false in the harmful direction. This
 is why ENV-6 should require a mitigation to be re-measured rather than
-declared. The shipped control does not yet: it accepts a dated, owned plan,
-which this example shows is not enough.
+declared. The control in the cited release did not: it accepted a dated,
+owned plan, which this example shows is not enough. It has since been changed
+to credit only a completed mitigation re-measured against a named baseline.
 
 \paragraph{A first power reference.} A first calibration against
 \texttt{powermetrics} on the M1 was discarded because background load
 contaminated 19 of 20 runs, and the M1 study itself ran without a background
 monitor. A rerun on a quiet, monitored Apple M4 (200\,ms sampling; one of 20
 runs excluded by a 35 percent background threshold fixed in the tooling
-beforehand) favours the tracker: after dividing each method by its own median
-ratio to the reference, so the FLOP model's arbitrary constant drops out, the
-median error was 6.8 percent for the tracker and 39 percent for the FLOP model,
-and the tracker again implied a flat 12\,W on every workload while mean measured
+beforehand) favours the tracker, but by less than a pooled figure suggests. Against the
+reference the tracker over-read by $1.11\times$ to $2.14\times$ depending on
+the workload and the FLOP model by $1.89\times$ to $15.89\times$, so after the
+best single constant for each, which removes the FLOP model's arbitrary one,
+the tracker is still off by a factor of up to 1.39 on some workload and the
+FLOP model by 2.90. The pooled median error after that rescaling, 6.8 percent
+for the tracker and 39 percent for the FLOP model, is fragile: restoring the
+one excluded run, whose reference energy matched its siblings, makes it 22 and
+55 percent. The tracker again implied a flat 12\,W on every workload while mean measured
 draw ranged from 5.5 to 11.4\,W by workload. Two caveats bound this. The reference is
 Apple's SoC power model, which omits memory and power-supply losses, so both
 methods' absolute levels partly reflect scope; and both methods are
@@ -312,7 +316,7 @@ ISO/IEC, 2025.
 \bibitem{g7} G7 French Presidency, \emph{Overview of initiatives for the
 measurement and monitoring of energy and resource use of AI models}, May 2026.
 \bibitem{aiact} Regulation (EU) 2024/1689 (Artificial Intelligence Act),
-Article 40 and Annex XI \S1(2d), 2024.
+Article 40 and Annex XI, Section 1, point 2(e), 2024.
 \bibitem{ebert} K. Ebert, B. Gamazaychikov, P. Hacker, and S. Luccioni, ``The
 global landscape of environmental AI regulation: from the cost of reasoning to
 a right to green AI,'' arXiv:2603.00068, 2026.
@@ -356,7 +360,7 @@ Every value below is taken from the committed study artifacts.
 
 \paragraph{Hosts and software.} Main study: Apple M1 Pro, arm64, macOS; Python
 3.13, scikit-learn 1.9.0, numpy 2.4.6, torch 2.13.0, codecarbon 3.2.9; mains
-power, other applications closed, warm-up iteration discarded. Power-reference
+power, other applications closed; no warm-up was discarded. Power-reference
 rerun and mitigation repeats: Apple M4 Mac mini, 16\,GB, macOS 26.3.1; torch
 2.15.0, codecarbon 3.3.2; \texttt{powermetrics} sampled every 200\,ms with
 20\,s idle gaps between runs.
@@ -370,8 +374,8 @@ reading. This is why the study never claims the \emph{measured} class and why
 the corrected policy classes these runs \emph{manual}.
 
 \paragraph{Workloads.} Five iterations each, identical seed (1337) across
-iterations so spread isolates measurement noise rather than data variation.
-Configurations were scaled so each run spans several tracker sampling windows;
+iterations, so spread between iterations is not data variation.
+Configurations were scaled so each run spans more than two tracker sampling windows (the shortest ran about 39\,s);
 at default sizes runs finished in 2.0--60.5\,s on the M1. The M1 configurations
 are below; the M4 sizes are rescaled to similar durations
 (\texttt{measurement/overrides\_m4.json}).
@@ -402,7 +406,7 @@ selection) are recorded in each workload module.
 \paragraph{Impact-tier thresholds (provisional).} Training: low $<100$, high
 $>10^4$ kgCO2e. Fine-tune: low $<50$, high $>5000$ kgCO2e. Inference: low
 $<10^{-3}$, high $>10^{-2}$ kgCO2e per 1000 requests. LLM inference: low $<1$,
-high $>10$ kgCO2e per 1M tokens. Tiering uses location-based carbon. The M1
+high $>10$ kgCO2e per 1M tokens. Tiering uses location-based carbon where it is reported. The M1
 runs were assessed at between $4\times10^{-5}$ and $1.5\times10^{-3}$ kgCO2e each, so
 they sit orders of magnitude below the low ceilings and cannot recalibrate
 them.
@@ -413,13 +417,9 @@ the harness are recomputations against this table, not reruns; they are not
 reported here and must be replaced with an authoritative versioned source
 before any quantitative claim rests on them.
 
-\paragraph{Reproduce.} From the repository root, with the backend environment:
-run the harness (\texttt{-{}-workload all -{}-iterations 5 -{}-seed 1337} with the
+\paragraph{Reproduce.} From the repository root, with the backend environment: run the harness (\texttt{-{}-workload all -{}-iterations 5 -{}-seed 1337} with the
 archived override file), replay every row through the production engine
-(\texttt{analysis/gate\_from\_measurements.py}), then compute the agreement
-statistics (\texttt{analysis/hypotheses.py}). The raw run data are in
-\texttt{results/measurement/}: \texttt{m1\_runs.csv} and
-\texttt{m1\_runs\_mitigations.csv} for the main study, and the \texttt{m4\_*}
-files with \texttt{RESULTS\_M4\_2026-11-17.md} for the power-reference rerun.
+(\texttt{analysis/gate\_from\_measurements.py}), then compute the agreement statistics (\texttt{analysis/hypotheses.py}). Run data are in \texttt{results/measurement/}: \texttt{m1\_*} for the main
+study, \texttt{m4\_*} and \texttt{RESULTS\_M4\_2026-11-17.md} for the M4 rerun.
 
 \end{document}
