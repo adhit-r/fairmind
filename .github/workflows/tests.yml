@@ -112,6 +112,26 @@ jobs:
       - name: Ask board prompt matches the widget list (npm run gen:ask-board)
         run: npm run check:ask-board
 
+  browser-specs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22  # matches apps/frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+      # Every request is mocked in the specs, so no backend or database is started.
+      - name: Browser specs (playwright.config.ts starts the dev server)
+        run: npx playwright test --workers=2 --reporter=line
+
   boundaries:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
