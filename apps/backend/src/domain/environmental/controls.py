@@ -109,14 +109,16 @@ def _has_remeasured_mitigation(assessment: Mapping[str, Any]) -> bool:
     """True if a completed mitigation was re-measured and the measurement shows a reduction.
 
     ``measured_reduction_pct`` is derived by the service from the named baseline
-    assessment; a plan, a target date or a declared readiness never counts.
+    assessment; a plan, a target date or a declared readiness never counts. A
+    reduction no larger than the assessment's stated uncertainty is noise.
     """
     mitigations = assessment.get("mitigations_json") or assessment.get("mitigations") or []
+    floor = float(assessment.get("uncertainty_pct") or 0.0)
     for m in mitigations:
         if not isinstance(m, Mapping) or m.get("status") != "completed":
             continue
         reduction = m.get("measured_reduction_pct")
-        if m.get("baseline_assessment_id") and reduction is not None and float(reduction) > 0:
+        if m.get("baseline_assessment_id") and reduction is not None and float(reduction) > floor:
             return True
     return False
 

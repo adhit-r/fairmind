@@ -122,8 +122,8 @@ def run_assessment(assessment: Mapping[str, Any] | Any) -> EnvironmentalEngineRe
     if mitigation_blocking:
         warnings.append(
             "conditional_go requires a completed mitigation re-measured against a "
-            "baseline assessment (or a valid exception) before approval; a plan "
-            "or target date is not enough"
+            "baseline assessment, with a reduction above the stated uncertainty "
+            "(or a valid exception) before approval; a plan or target date is not enough"
         )
     if confidence == 0.0:
         warnings.append(

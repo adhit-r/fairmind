@@ -25,6 +25,7 @@ from src.domain.environmental import (
 )
 from src.domain.environmental.confidence import normalize_provenance
 from src.domain.environmental.controls import CONTROLS
+from src.domain.environmental.impact import normalize_phase
 
 ENV_EVIDENCE_TYPE = "environmental_impact"
 ENV_FRAMEWORK = "environmental_governance"
@@ -104,8 +105,27 @@ def _normalise_payload(raw: Any, *, system_id: str | None = None) -> dict[str, A
 
 # Per-functional-unit figures a re-measurement is compared on, in order of preference.
 _REDUCTION_METRICS = ("kg_co2e_per_1m_tokens", "kg_co2e_per_1000_requests")  # ggignore: metric field names, not a secret
+# A training or fine-tune run has no per-request figure; its total per run is compared instead.
+_RUN_PHASES = {"training", "fine_tune"}  # canonical keys, after normalize_phase
+_RUN_TOTAL_METRIC = "total_kg_co2e_location"
+_GRID_FACTOR = "location_carbon_intensity_g_co2e_per_kwh"
 # Only a fresh measurement can show a mitigation worked; a manual figure is a claim.
 _REMEASUREMENT_PROVENANCE = {"measured", "tool_estimated"}
+
+
+def _provenance(assessment: Mapping[str, Any]) -> str:
+    return normalize_provenance(
+        assessment.get("provenance_class")
+        or assessment.get("measurement_source")
+        or assessment.get("source")
+    )
+
+
+def _boundary(assessment: Mapping[str, Any]) -> dict[str, Any]:
+    """The declared boundary. Assumptions are free text: rewording them is not a new boundary."""
+    boundary = {k: v for k, v in (assessment.get("boundary_json") or {}).items() if k != "assumptions"}
+    description = boundary.get("description") or assessment.get("boundary") or ""
+    return {**boundary, "description": str(description).strip().casefold()}
 
 
 def _measured_reduction_pct(current: Mapping[str, Any], baseline: Mapping[str, Any]) -> float | None:
@@ -113,13 +133,23 @@ def _measured_reduction_pct(current: Mapping[str, Any], baseline: Mapping[str, A
     if (
         current.get("lifecycle_phase") != baseline.get("lifecycle_phase")
         or current.get("functional_unit") != baseline.get("functional_unit")
+        or _boundary(current) != _boundary(baseline)
     ):
         return None
     now, before = current.get("metrics") or {}, baseline.get("metrics") or {}
-    for key in _REDUCTION_METRICS:
+    grid_now, grid_before = _to_float(now.get(_GRID_FACTOR)), _to_float(before.get(_GRID_FACTOR))
+    if bool(grid_now) != bool(grid_before):
+        return None
+    # A lower grid factor is an accounting change, not a saving: compare energy when both record it.
+    # shortcut: with no grid factor on either record the carbon figures are compared as they are,
+    # so a changed factor goes unseen; require the factor (ENV control) if that matters.
+    scale = grid_before / grid_now if grid_now and grid_before else 1.0
+    run_phase = normalize_phase(current.get("lifecycle_phase")) in _RUN_PHASES
+    keys = _REDUCTION_METRICS + ((_RUN_TOTAL_METRIC,) if run_phase else ())
+    for key in keys:
         a, b = _to_float(now.get(key)), _to_float(before.get(key))
         if a is not None and b:
-            return round((1.0 - a / b) * 100.0, 2)
+            return round((1.0 - a * scale / b) * 100.0, 2)
     return None
 
 
@@ -127,22 +157,17 @@ def _measure_mitigations(
     db: Session, system_id: str, org_id: str, assessment: dict[str, Any]
 ) -> None:
     """Fill measured_reduction_pct on completed mitigations that name a baseline."""
-    provenance = normalize_provenance(
-        assessment.get("provenance_class")
-        or assessment.get("measurement_source")
-        or assessment.get("source")
-    )
-    if provenance not in _REMEASUREMENT_PROVENANCE:
+    if _provenance(assessment) not in _REMEASUREMENT_PROVENANCE:
         return
     for mitigation in assessment.get("mitigations_json") or []:
         baseline_id = mitigation.get("baseline_assessment_id")
         if mitigation.get("status") != "completed" or not baseline_id:
             continue
         baseline = get_assessment_by_id(db, system_id, str(baseline_id), org_id=org_id)
-        if baseline is not None:
-            mitigation["measured_reduction_pct"] = _measured_reduction_pct(
-                assessment, baseline.get("assessment") or {}
-            )
+        before = (baseline or {}).get("assessment") or {}
+        # A manual baseline that was simply too high would otherwise read as a saving.
+        if _provenance(before) in _REMEASUREMENT_PROVENANCE:
+            mitigation["measured_reduction_pct"] = _measured_reduction_pct(assessment, before)
 
 
 def evaluate_assessment(
