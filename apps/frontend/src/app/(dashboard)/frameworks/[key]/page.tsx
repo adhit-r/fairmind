@@ -381,7 +381,7 @@ function ClauseView() {
                     if (task) {
                       const who = whoHas(task)
                       return (
-                        <Link className="fx-chip" href={`/tasks?view=team&task=${encodeURIComponent(task.id)}`} aria-label={`Task for ${who}; open it`}>
+                        <Link className="fx-chip" href={`/plan?task=${encodeURIComponent(task.id)}`} aria-label={`Task for ${who}; open it`}>
                           <span className={`tk-av${task.assigneeAgent ? ' agent' : task.assigneeUserId ? '' : ' none'}`} aria-hidden="true" style={{ width: 22, height: 22, fontSize: 9 }}>
                             {task.assigneeAgent ? 'AI' : task.assigneeUserId ? initials(who) : '?'}
                           </span>

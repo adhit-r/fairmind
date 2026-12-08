@@ -212,7 +212,7 @@ export function useEvidencePacks() {
       apiClient.get<PackSummary[]>(`${GOV}/packs`),
       apiClient.get<PackFramework[]>(`${GOV}/packs/frameworks`),
     ])
-    setError(list.success ? null : list.error || 'Could not load inspection packs')
+    setError(list.success ? null : list.error || 'Could not load auditor packs')
     setPacks(list.success && list.data ? list.data : [])
     setFrameworks(fw.success && fw.data ? fw.data : [])
     setLoading(false)

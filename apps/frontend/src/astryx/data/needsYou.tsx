@@ -8,12 +8,14 @@ import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useApprovalRequests, useSystemRecords } from '@/astryx/data/approvals'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
+import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
 
-export type Kind = 'approval' | 'run' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
+export type Kind = 'approval' | 'run' | 'task' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
 export const KIND: Record<Kind, { label: string; color: 'orange' | 'blue' | 'green' | 'red' | 'gray' }> = {
   approval: { label: 'Release approval', color: 'orange' },
   run: { label: 'Workflow run', color: 'blue' },
+  task: { label: 'Task', color: 'gray' },
   plan: { label: 'Plan task', color: 'gray' },
   tier: { label: 'Tier sign-off', color: 'orange' },
   ack: { label: 'Read a policy', color: 'green' },
@@ -61,6 +63,7 @@ export function NeedsYouProvider({ children }: { children: ReactNode }) {
   const policies = usePolicyResource<Policy[]>(orgId, '')
   const alerts = usePolicyResource<PolicyAlert[]>(orgId, '/alerts')
   const audits = useMyAuditWork()
+  const tasks = useTasks({ mine: true, status: 'open' })
 
   const value = useMemo<NeedsYou>(() => {
     const names = new Map(systems.map((s) => [s.id, s.name]))
@@ -73,6 +76,9 @@ export function NeedsYouProvider({ children }: { children: ReactNode }) {
     for (const run of waiting.data ?? []) {
       const approval = run.waitingFor === 'approval'
       out.push({ id: `run:${run.id}`, kind: 'run', title: run.workflowName, detail: approval ? `Waiting for a decision at ${run.currentStep ?? 'a gate'}.` : `Waiting for your input at ${run.currentStep ?? 'a step'}.`, who: 'Workflow run', href: `/runs?run=${encodeURIComponent(run.id)}`, cta: approval ? 'Decide' : 'Open run', panel: approval })
+    }
+    for (const t of tasks.data?.tasks ?? []) {
+      out.push({ id: `task:${t.id}`, kind: 'task', title: t.title, detail: [t.subject.label, t.dueDate ? `Due ${t.dueDate}` : 'No due date'].filter(Boolean).join(' · '), who: 'Assigned to you', href: `/plan?task=${encodeURIComponent(t.id)}`, cta: 'Open' })
     }
     for (const t of plan.data?.tasks ?? []) {
       if (t.state !== 'needs_you' && t.state !== 'review') continue
@@ -103,8 +109,8 @@ export function NeedsYouProvider({ children }: { children: ReactNode }) {
     }
     return {
       items: out,
-      loading: [approvals, records, waiting, policies, alerts, audits].some((r) => r.loading && !r.data) || (!plan.data && !plan.error),
-      errors: [approvals.error, records.error, waiting.error, policies.error, alerts.error, audits.error, plan.error].filter(Boolean) as string[],
+      loading: [approvals, records, waiting, policies, alerts, audits, tasks].some((r) => r.loading && !r.data) || (!plan.data && !plan.error),
+      errors: [approvals.error, records.error, waiting.error, policies.error, alerts.error, audits.error, tasks.error, plan.error].filter(Boolean) as string[],
       reload: () => {
         approvals.reload()
         records.reload()
@@ -112,11 +118,12 @@ export function NeedsYouProvider({ children }: { children: ReactNode }) {
         policies.reload()
         alerts.reload()
         audits.reload()
+        tasks.reload()
         void plan.reload()
       },
       records: records.data,
     }
-  }, [systems, approvals, records, waiting, plan, policies, alerts, audits])
+  }, [systems, approvals, records, waiting, plan, policies, alerts, audits, tasks])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

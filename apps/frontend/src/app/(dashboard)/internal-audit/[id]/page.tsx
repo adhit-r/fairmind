@@ -75,7 +75,7 @@ export default function AuditPage() {
       <VStack gap={5}>
         <header style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <VStack gap={1}>
-            <Text color="secondary"><Link href="/internal-audit">Internal audit</Link> · {AUDIT_STATUS[audit.status] ?? audit.status}</Text>
+            <Text color="secondary"><Link href="/audits?tab=internal">Internal audit</Link> · {AUDIT_STATUS[audit.status] ?? audit.status}</Text>
             <Heading level={1}>{audit.title}</Heading>
             <Text color="secondary">ISO/IEC 42001 · {dates}</Text>
           </VStack>

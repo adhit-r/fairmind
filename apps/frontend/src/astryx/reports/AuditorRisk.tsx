@@ -109,9 +109,9 @@ export function SampleCard({ s }: { s: Auditor['sample'] }) {
 
 export function PacksCard({ packs }: { packs: Auditor['packs'] }) {
   return (
-    <Card span={5} title="Inspection packs" sub="Sealed bundles an outside auditor can open and verify.">
+    <Card span={5} title="Auditor packs" sub="Sealed bundles an outside auditor can open and verify.">
       {packs.length === 0 ? (
-        <Empty title="No inspection packs" text="Prepare one and an auditor can verify it offline." />
+        <Empty title="No auditor packs" text="Prepare one and an auditor can verify it offline." />
       ) : (
         <ul className="rp-list">
           {packs.map((p) => (
@@ -124,7 +124,7 @@ export function PacksCard({ packs }: { packs: Auditor['packs'] }) {
           ))}
         </ul>
       )}
-      <p className="rp-foot"><Link href="/auditor-packs">Open auditor packs</Link></p>
+      <p className="rp-foot"><Link href="/audits">Open auditor packs</Link></p>
     </Card>
   )
 }

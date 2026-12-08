@@ -25,7 +25,7 @@ const REASONS: Record<number, string> = {
 function Notice({ title, body, alert = false }: { title: string; body: string; alert?: boolean }) {
   return (
     <Card className="p-6">
-      <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--fm-ink3)]">FairMind inspection pack</div>
+      <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--fm-ink3)]">FairMind auditor pack</div>
       <h1 className="mt-1 text-xl font-semibold tracking-tight text-[var(--fm-ink)]">{title}</h1>
       <p role={alert ? 'alert' : 'status'} className="mt-2 text-sm text-[var(--fm-ink2)]">{body}</p>
     </Card>
@@ -63,7 +63,7 @@ function AuditorView() {
   }, [packId, token])
 
   if (error) return <Notice title="This pack cannot be shown" body={error} alert />
-  if (!pack) return <Notice title="Loading the inspection pack" body="Checking the link and fetching the manifest." />
+  if (!pack) return <Notice title="Loading the auditor pack" body="Checking the link and fetching the manifest." />
   const apiAddress = new URL(API_BASE, window.location.href).href.replace(/\/$/, '')
   const save = () => {
     const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
@@ -100,7 +100,7 @@ export default function VerifyPackPage() {
   return (
     <main className="min-h-screen bg-[var(--fm-bg)] px-4 py-10 text-[var(--fm-ink)]">
       <div className="mx-auto max-w-5xl">
-        <Suspense fallback={<Notice title="Loading the inspection pack" body="Checking the link and fetching the manifest." />}>
+        <Suspense fallback={<Notice title="Loading the auditor pack" body="Checking the link and fetching the manifest." />}>
           <AuditorView />
         </Suspense>
       </div>

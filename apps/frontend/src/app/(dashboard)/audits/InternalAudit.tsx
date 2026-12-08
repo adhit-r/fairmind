@@ -16,7 +16,8 @@ import { useOrg } from '@/context/OrgContext'
 import { useMembers } from '@/astryx/data/settings'
 import { createAudit, useAudits } from '@/lib/api/hooks/useInternalAudit'
 
-export default function InternalAuditPage() {
+/** The Internal audit tab of Audits. */
+export function InternalAudit() {
   const router = useRouter()
   const { selectedOrg } = useOrg()
   const orgId = selectedOrg?.id
@@ -48,12 +49,9 @@ export default function InternalAuditPage() {
   }
 
   return (
-    <div className="fm-page">
+    <div>
       <VStack gap={5}>
-        <VStack gap={1}>
-          <Heading level={1}>Internal audit</Heading>
-          <Text color="secondary">Your audit plan, the checks on each area, and the auditors&apos; grades (ISO/IEC 42001 clause 9.2). Auditors decide; the assistant only gathers evidence.</Text>
-        </VStack>
+        <Text color="secondary">Your audit plan, the checks on each area, and the auditors&apos; grades (ISO/IEC 42001 clause 9.2). Auditors decide; the assistant only gathers evidence.</Text>
 
         {error ? (
           <Banner status="error" title="Audits could not load" description={error} />

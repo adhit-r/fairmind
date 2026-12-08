@@ -1,19 +1,16 @@
 import {
   ClipboardCheck,
-  ClipboardList,
   EyeOff,
   FileBarChart,
   FileCheck2,
   FlaskConical,
+  FolderCheck,
   Gauge,
   Home,
   Inbox,
-  ListTodo,
   Layers,
-  Leaf,
   ListChecks,
   MessageSquare,
-  Package,
   PlayCircle,
   Radar,
   Rocket,
@@ -21,14 +18,13 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Stamp,
   type LucideIcon,
 } from 'lucide-react'
 
 /** A page in the menu. `count` names a live count the shell reads from the API; the shell never shows a made-up number. */
-export type Place = { href: string; label: string; icon: LucideIcon; count?: 'needs' | 'systems' | 'found' | 'runs' | 'findings' | 'shadow' }
+export type Place = { href: string; label: string; icon: LucideIcon; /** Other addresses that keep this place lit, such as a detail page that kept its old address. */ also?: string[]; count?: 'needs' | 'systems' | 'found' | 'runs' | 'findings' | 'shadow' }
 export type Group = { key: string; short: string; title: string; icon: LucideIcon; places: Place[] }
 
 export const NAV: Group[] = [
@@ -40,7 +36,6 @@ export const NAV: Group[] = [
     places: [
       { href: '/dashboard', label: 'Home', icon: Gauge },
       { href: '/needs-you', label: 'Review queue', icon: Inbox, count: 'needs' },
-      { href: '/tasks', label: 'Tasks', icon: ListTodo },
     ],
   },
   {
@@ -73,8 +68,6 @@ export const NAV: Group[] = [
     places: [
       { href: '/evaluations', label: 'Evaluations', icon: FlaskConical },
       { href: '/runs', label: 'Runs', icon: PlayCircle, count: 'runs' },
-      { href: '/agent-audits', label: 'Agent audits', icon: ShieldCheck },
-      { href: '/environment', label: 'Environment', icon: Leaf },
       { href: '/findings', label: 'Findings', icon: ShieldAlert, count: 'findings' },
     ],
   },
@@ -95,9 +88,8 @@ export const NAV: Group[] = [
     icon: FileCheck2,
     places: [
       { href: '/reports', label: 'Reports', icon: FileBarChart },
-      { href: '/evidence', label: 'Evidence', icon: ClipboardCheck },
-      { href: '/auditor-packs', label: 'Auditor packs', icon: Package },
-      { href: '/internal-audit', label: 'Internal audit', icon: ClipboardList },
+      { href: '/evidence', label: 'Evidence', icon: FolderCheck },
+      { href: '/audits', label: 'Audits', icon: ClipboardCheck, also: ['/internal-audit'] },
     ],
   },
 ]
@@ -116,9 +108,9 @@ const within = (path: string, href: string) => path === href || path.startsWith(
 
 /** The group a path belongs to. A system file keeps Inventory lit; a page outside the menu lights nothing. */
 export function groupOf(path: string): Group | null {
-  return NAV.find((g) => g.places.some((p) => within(path, p.href))) ?? null
+  return NAV.find((g) => g.places.some((p) => isOn(path, p))) ?? null
 }
 
 export function isOn(path: string, place: Place) {
-  return within(path, place.href)
+  return [place.href, ...(place.also ?? [])].some((href) => within(path, href))
 }

@@ -20,6 +20,7 @@ import {
   type PlatformTest,
 } from '@/lib/api/hooks/usePacks'
 import { RESULT_COLOR, RESULT_WORD, fmtWhen } from '@/astryx/data/evaluations'
+import { Categories } from './Categories'
 
 const PLATFORM = 'claude_managed_agents'
 /** Checks that read the connected platform, then the one that runs on an uploaded file. Static config. */
@@ -119,7 +120,8 @@ function ConnectionCard({ conn, reload }: { conn: PlatformConnection | null; rel
   )
 }
 
-export default function AgentAuditsPage() {
+/** The Agent audits category of Evaluations. */
+export function AgentAudits() {
   const connections = usePlatformConnections()
   const evals = useEvaluations()
   const [open, setOpen] = useState<Set<string>>(() => new Set())
@@ -142,11 +144,12 @@ export default function AgentAuditsPage() {
     <div className="fm-page">
       <VStack gap={5}>
         <VStack gap={1}>
-          <Heading level={1}>Agent audits</Heading>
+          <Heading level={1}>Evaluations</Heading>
           <Text color="secondary">
             Checks on how your agents are set up: tools, MCP servers, memory, sessions and network reach. Only Claude Managed Agents is supported today.
           </Text>
         </VStack>
+        <Categories current="agent-audits" />
 
         {connections.error && (
           <Banner

@@ -238,7 +238,7 @@ function SystemFileBody({ id }: { id: string }) {
         ? <Button label="Run on live runs" variant="secondary" onClick={() => open(`/compliance/evaluations/${encodeURIComponent(step.evaluationId as string)}?source=traces`)} />
         : <Button label="Run an evaluation" variant="secondary" onClick={() => open('/evaluations')} />
       case 'attest': return isAttestable(step.check) ? <Button label="Attest" variant="secondary" onClick={() => setPanel({ kind: 'attest', check: step.check as AttestableCheck })} /> : null
-      case 'environmental_assessment': return <Button label="Open assessment" variant="secondary" href={`/environment?system=${encodeURIComponent(id)}`} />
+      case 'environmental_assessment': return <Button label="Open assessment" variant="secondary" href={`/evaluations?category=environment&system=${encodeURIComponent(id)}`} />
       case 'evidence_upload': return <Button label="Record evidence" variant="secondary" href={`/evidence?system=${encodeURIComponent(id)}&check=${step.check}`} />
     }
   }
@@ -767,7 +767,7 @@ function SystemFileBody({ id }: { id: string }) {
             if (step.action === 'fairness_run') return setPanel({ kind: 'fairness' })
             if (step.action === 'monitoring_snapshot') return setPanel({ kind: 'monitoring' })
             if (step.action === 'evaluation_run') return open(step.evaluationId ? `/compliance/evaluations/${encodeURIComponent(step.evaluationId)}` : '/evaluations')
-            if (step.action === 'environmental_assessment') return router.push(`/environment?system=${encodeURIComponent(id)}`)
+            if (step.action === 'environmental_assessment') return router.push(`/evaluations?category=environment&system=${encodeURIComponent(id)}`)
             return router.push(`/evidence?system=${encodeURIComponent(id)}&check=${step.check}`)
           }}
         />

@@ -197,7 +197,7 @@ function EvidenceList() {
           </VStack>
           <HStack gap={2} wrap="wrap">
             <Button label="Explained decisions" variant="secondary" href="/evidence?view=explained" />
-            <Button label="Auditor packs" variant="secondary" href="/auditor-packs" />
+            <Button label="Auditor packs" variant="secondary" href="/audits" />
             {hasSystem && canReview && <Button label="Add evidence" variant="primary" onClick={() => setAdding(true)} />}
           </HStack>
         </HStack>

@@ -44,7 +44,14 @@ const nextConfig = {
       { source: '/remediation', destination: '/findings', permanent: false },
       { source: '/compliance/runs', destination: '/runs', permanent: false },
       { source: '/compliance/evaluations', destination: '/evaluations', permanent: false },
-      { source: '/evidence/packs', destination: '/auditor-packs', permanent: false },
+      { source: '/evidence/packs', destination: '/audits', permanent: false },
+      // Pages folded into another page: the old address opens the same content in its new place.
+      { source: '/auditor-packs', destination: '/audits', permanent: false },
+      { source: '/internal-audit', destination: '/audits?tab=internal', permanent: false },
+      { source: '/agent-audits', destination: '/evaluations?category=agent-audits', permanent: false },
+      { source: '/environment', destination: '/evaluations?category=environment', permanent: false },
+      { source: '/tasks', has: [{ type: 'query', key: 'task' }], destination: '/plan', permanent: false },
+      { source: '/tasks', destination: '/needs-you?type=task', permanent: false },
       // The old org admin pages: people, roles and the audit log live in Settings now.
       { source: '/org-admin', destination: '/settings?section=team', permanent: false },
       { source: '/org-admin/members', destination: '/settings?section=team', permanent: false },
