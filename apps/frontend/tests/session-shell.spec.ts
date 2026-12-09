@@ -114,7 +114,8 @@ test('sign out clears sibling tabs before slow revocation settles', async ({ con
 
   await page.getByRole('button', { name: 'Sign out' }).click()
 
-  await expect(sibling).toHaveURL(/\/login$/)
+  // The sibling is sent to sign in and keeps the page it was on as the return address.
+  await expect(sibling).toHaveURL(/\/login(\?next=%2Ftests)?$/)
   await expectSessionStorageCleared(sibling)
   expect(session.getLogoutRequests()).toBe(1)
 

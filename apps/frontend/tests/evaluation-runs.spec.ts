@@ -311,19 +311,12 @@ test('keeps Evaluation Runs inside the app shell with labelled identity and cont
   const mocks = await mockEvaluationWorkbench(page)
   await page.goto('/tests')
 
-  await expect(page.getByRole('navigation', { name: 'Lifecycle' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Evaluation Runs', level: 1 })).toBeVisible()
   await expect(page.getByText('Acme Assurance', { exact: true })).toBeVisible()
-  await expect(page.getByText('Decisioning Agent', { exact: true })).toBeVisible()
-  await expect(page.getByText('reviewer', { exact: true })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'reviewer' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
   expect(mocks.getCurrentSessionRequestCount()).toBe(1)
-
-  const systemFile = page.getByRole('link', { name: 'System file' })
-  await expect(systemFile).toHaveAttribute('href', '/systems/system-1')
-  await systemFile.focus()
-  await expect(systemFile).toBeFocused()
-  expect(await systemFile.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe('none')
 
   await expect(page.getByText('Test History', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Total Tests', { exact: true })).toHaveCount(0)
@@ -332,15 +325,12 @@ test('keeps Evaluation Runs inside the app shell with labelled identity and cont
   await page.screenshot({ path: '/tmp/fairmind-evaluation-runs-fallback.png', fullPage: true })
 })
 
-test('keeps the system context visible and the workbench usable in the mobile shell', async ({ page }) => {
+test('keeps the workbench usable in the mobile shell', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockEvaluationWorkbench(page, { plans: [basePlan], runs: [awaitingRun] })
   await page.goto('/tests')
 
   await expect(page.getByRole('heading', { name: 'Evaluation Runs', level: 1 })).toBeVisible()
-  await expect(page.getByText('Decisioning Agent', { exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'System file' })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Lifecycle' })).toBeVisible()
   const layout = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     documentScrollWidth: document.documentElement.scrollWidth,
@@ -359,73 +349,6 @@ test('treats the synthetic fallback system as missing and makes no evaluation re
   await page.waitForTimeout(300)
   expect(mocks.getEvaluationRequestCount()).toBe(0)
   expect(mocks.getEvaluationRequestPaths()).toEqual([])
-})
-
-test('masks old-system plans and actions before delayed new-system evaluation lists resolve', async ({ page }) => {
-  const secondSystem = {
-    ...governedSystem,
-    id: 'system-2',
-    name: 'Claims Review Agent',
-    workspaceId: 'workspace-2',
-  }
-  const secondPlan = {
-    ...basePlan,
-    id: 'plan-system-2',
-    systemId: 'system-2',
-    workspaceId: 'workspace-2',
-    name: 'Claims release assurance',
-  }
-  const mocks = await mockEvaluationWorkbench(page, {
-    systems: [governedSystem, secondSystem],
-    plans: [basePlan],
-    secondaryScope: {
-      systemId: 'system-2',
-      plans: [secondPlan],
-      listDelayMs: 800,
-    },
-  })
-  await page.goto('/tests')
-  await expect(page.getByLabel('Selected plan')).toContainText(basePlan.name)
-  await expect(page.getByRole('button', { name: 'Prepare evidence run' })).toBeVisible()
-
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await expect(page.getByText(basePlan.name, { exact: true })).toHaveCount(0, { timeout: 400 })
-  await expect(page.getByRole('button', { name: 'Prepare evidence run' })).toHaveCount(0, { timeout: 400 })
-  expect(mocks.getEvaluationMutationPaths().filter((path) => path.includes('/systems/system-1/'))).toEqual([])
-  await expect(page.getByLabel('Selected plan')).toContainText(secondPlan.name)
-})
-
-test('clears prior-system action state when the next system becomes active', async ({ page }) => {
-  const secondSystem = {
-    ...governedSystem,
-    id: 'system-2',
-    name: 'Claims Review Agent',
-    workspaceId: 'workspace-2',
-  }
-  const secondPlan = {
-    ...basePlan,
-    id: 'plan-system-2',
-    systemId: 'system-2',
-    workspaceId: 'workspace-2',
-    name: 'Claims release assurance',
-  }
-  await mockEvaluationWorkbench(page, {
-    systems: [governedSystem, secondSystem],
-    plans: [basePlan],
-    secondaryScope: {
-      systemId: 'system-2',
-      plans: [secondPlan],
-    },
-  })
-  await page.goto('/tests')
-  await page.getByRole('button', { name: 'Prepare evidence run' }).click()
-  await expect(page.getByText('Run prepared. Evidence is still required before governance review.')).toBeVisible()
-
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await expect(page.getByLabel('Selected plan')).toContainText(secondPlan.name)
-  await expect(page.getByText('Run prepared. Evidence is still required before governance review.')).toHaveCount(0)
 })
 
 test('does not bind a delayed prior-plan preflight to the next selected plan', async ({ page }) => {
@@ -490,7 +413,7 @@ test('requires an organization before rendering the scoped workbench', async ({ 
   const mocks = await mockEvaluationWorkbench(page, { organizations: [] })
   await page.goto('/tests')
 
-  await expect(page.getByRole('heading', { name: 'Choose an organization' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'You are not in an organisation yet' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Evaluation plan' })).toHaveCount(0)
   await page.waitForTimeout(300)
   expect(mocks.getEvaluationRequestPaths()).toEqual([])

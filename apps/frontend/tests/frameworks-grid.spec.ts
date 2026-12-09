@@ -7,13 +7,13 @@ test.describe('Frameworks grid', () => {
   test('/frameworks lists the frameworks and links to each grid', async ({ page }) => {
     await page.goto('/frameworks')
     await expect(page).toHaveURL(/\/frameworks$/)
-    const inUse = page.getByRole('region', { name: 'In use' })
-    await expect(inUse.getByRole('link', { name: 'ISO/IEC 42001:2023' })).toHaveAttribute('href', `/frameworks/${GRID_FW}`, { timeout: 30_000 })
-    await expect(inUse.getByRole('img', { name: /1 proven/ })).toBeVisible()
+    const followed = page.getByRole('region', { name: 'You follow 1' })
+    await expect(followed.getByRole('link', { name: 'ISO/IEC 42001:2023' })).toHaveAttribute('href', `/frameworks/${GRID_FW}`, { timeout: 30_000 })
+    await expect(followed.getByRole('img', { name: /1 of 2 met/ })).toBeVisible()
   })
 
   test('the framework page maps every requirement and opens its trace', async ({ page }) => {
-    await page.goto(`/frameworks/${GRID_FW}?view=matrix`)
+    await page.goto(`/frameworks/${GRID_FW}`)
     const map = page.getByRole('region', { name: 'Requirement map' })
     const square = map.getByRole('link', { name: /^9\.1 .*: Open$/ })
     await expect(square).toBeVisible({ timeout: 30_000 })
