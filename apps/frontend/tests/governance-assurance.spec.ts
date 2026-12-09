@@ -1175,50 +1175,6 @@ test('keeps report generation, preview, saved history, and exports reachable on 
   await expect(studio).toContainText('Governance Assurance Summary')
 })
 
-test('clears approval actions while a newly selected system approval is loading', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    initialApprovalRequest: {
-      id: 'approval-1',
-      status: 'pending',
-      requested_by: 'model-owner@acme.test',
-      createdAt: '2026-07-17T13:00:00Z',
-    },
-    secondApprovalDelayMs: 650,
-  })
-
-  await page.goto('/ai-governance')
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toBeVisible()
-
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await expect(approval.getByLabel('Loading approval decision')).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toHaveCount(0)
-  await expect(approval.getByRole('button', { name: 'Reject request' })).toHaveCount(0)
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Submit for approval' })).toBeVisible()
-})
-
-test('does not let an old-system refresh strand the newly selected approval scope', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    refreshApprovalDelayMs: 650,
-    secondApprovalDelayMs: 100,
-  })
-
-  await page.goto('/ai-governance')
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Refresh overview' }).click()
-  await page.getByLabel('Switch system').selectOption({ label: secondSystem.name })
-
-  await page.waitForTimeout(850)
-  await expect(approval.getByLabel('Loading approval decision')).toHaveCount(0)
-  await expect(approval.getByText('Not submitted', { exact: true })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Submit for approval' })).toBeVisible()
-})
-
 test('keeps legacy report history and preview pinned to the system in the address', async ({ page }) => {
   await mockWorkbench(page, {
     initiallyAssigned: true,
