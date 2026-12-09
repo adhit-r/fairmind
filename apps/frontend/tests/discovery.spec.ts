@@ -413,6 +413,7 @@ test.describe('Discovery', () => {
 
   test('reviewer can link a separate sighting to an existing AI system', async ({ page }) => {
     await page.goto('/discovery?view=waiting')
+    await page.getByRole('button', { name: 'Review ChatGPT Enterprise' }).click()
     await expect(page.getByRole('heading', { name: 'ChatGPT Enterprise' })).toBeVisible()
     await page.getByRole('radio', { name: /Link to an existing AI system/ }).click()
     await expect(page.getByText(/Adds this sighting to Employee assistant/)).toBeVisible()
