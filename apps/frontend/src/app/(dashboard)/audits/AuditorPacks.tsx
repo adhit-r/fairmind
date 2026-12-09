@@ -1,7 +1,7 @@
 'use client'
 
 import '@/astryx/pages/auditor-packs.css'
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -25,15 +25,8 @@ const day = (ts: string | null) => {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-export default function AuditorPacksPage() {
-  return (
-    <Suspense fallback={<div className="fm-page"><Skeleton height={120} /></div>}>
-      <AuditorPacks />
-    </Suspense>
-  )
-}
-
-function AuditorPacks() {
+/** The Auditor packs tab of Audits. */
+export function AuditorPacks() {
   const preselect = useSearchParams().get('framework')
   const { systems } = useSystemContext()
   const real = useMemo(() => systems.filter((s) => s.metadata?.source !== 'fallback'), [systems])
@@ -113,15 +106,12 @@ function AuditorPacks() {
   const url = link && typeof window !== 'undefined' ? `${window.location.origin}/verify/${link.pack.id}?t=${encodeURIComponent(link.share.token)}` : ''
 
   return (
-    <div className="fm-page">
+    <div>
       <VStack gap={5}>
         <HStack gap={4} hAlign="between" vAlign="end" wrap="wrap">
-          <VStack gap={1}>
-            <Heading level={1}>Auditor packs</Heading>
-            <Text color="secondary">
-              {loading ? 'Loading packs.' : `${packs.length} pack${packs.length === 1 ? '' : 's'}, ${sharedCount} shared with an auditor.`}
-            </Text>
-          </VStack>
+          <Text color="secondary">
+            {loading ? 'Loading packs.' : `${packs.length} pack${packs.length === 1 ? '' : 's'}, ${sharedCount} shared with an auditor.`}
+          </Text>
           <HStack gap={2} wrap="wrap">
             <Button label="How to verify a pack" variant="secondary" onClick={() => setVerifying(true)} />
             <Button label="Build a pack" variant="primary" onClick={() => setBuilding(true)} />

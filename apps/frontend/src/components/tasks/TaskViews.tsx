@@ -4,7 +4,7 @@ import '@/astryx/pages/frameworks.css'
 import '@/astryx/pages/tasks.css'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -16,7 +16,7 @@ import { useOrg } from '@/context/OrgContext'
 import { TaskForm, assigneeFields, initials, personName, useAssignees } from '@/components/tasks/TaskForm'
 import { useTask, useTaskActions, useTasks, type Task, type TaskStatus } from '@/lib/api/hooks/useTasks'
 
-type View = 'mine' | 'team' | 'done'
+type View = 'team' | 'done'
 const STATUS_LABEL: Record<TaskStatus, string> = { open: 'Open', in_progress: 'In progress', blocked: 'Blocked', done: 'Done' }
 const PRIORITY_LABEL = { high: 'High', medium: 'Medium', low: 'Low' } as const
 const SUBJECT_LABEL: Record<string, string> = { requirement: 'Requirement', system: 'AI system', finding: 'Finding', source: 'Source', none: 'Task' }
@@ -34,7 +34,7 @@ function bucket(t: Task): string {
 }
 const BUCKETS = ['Overdue', 'Due this week', 'Later', 'No due date']
 
-function useNames() {
+export function useNames() {
   const { members, agents } = useAssignees()
   return useMemo(() => {
     const people = new Map(members.map((m) => [m.user_id, personName(m)]))
@@ -84,7 +84,7 @@ function TaskList({ tasks, current, onPick, names }: { tasks: Task[]; current: s
   )
 }
 
-function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () => void; names: ReturnType<typeof useNames> }) {
+export function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () => void; names: ReturnType<typeof useNames> }) {
   const task = useTask(id)
   const { update, comment, runAgent } = useTaskActions()
   const { options } = useAssignees(task.data?.systemId)
@@ -267,81 +267,73 @@ function Team({ tasks, names, onPick }: { tasks: Task[]; names: ReturnType<typeo
   )
 }
 
-function TasksPage() {
+/** The team's tasks, shown on the Plan: open tasks by person, done tasks and New task. ?task=<id> opens one. */
+export function TeamTasks() {
   const params = useSearchParams()
   const router = useRouter()
-  const view = (params.get('view') as View) || 'mine'
+  const view: View = params.get('tasks') === 'done' ? 'done' : 'team'
   const current = params.get('task')
   const { selectedOrg } = useOrg()
   const canCreate = selectedOrg?.role === 'owner' || selectedOrg?.role === 'admin' || selectedOrg?.role === 'editor'
-  const mine = useTasks({ mine: true, status: 'open' })
   const team = useTasks({ status: 'open' })
   const done = useTasks({ status: 'done' })
   const names = useNames()
   const [creating, setCreating] = useState(false)
-  const go = (next: { view?: View; task?: string | null }) => {
+  const address = (next: { view?: View; task?: string | null }) => {
     const q = new URLSearchParams()
-    q.set('view', next.view ?? view)
+    if ((next.view ?? view) === 'done') q.set('tasks', 'done')
     const task = next.task === undefined ? current : next.task
     if (task) q.set('task', task)
-    router.replace(`/tasks?${q.toString()}`)
+    return `/plan${q.size ? `?${q.toString()}` : ''}`
   }
-  const reloadAll = () => { mine.reload(); team.reload(); done.reload() }
-  const source = view === 'mine' ? mine : view === 'team' ? team : done
+  const pick = (id: string) => router.replace(address({ task: id }), { scroll: false })
+  const reloadAll = () => { team.reload(); done.reload() }
+  const source = view === 'team' ? team : done
   const list = source.data?.tasks ?? []
 
   return (
-    <div className="fm-page">
-      <VStack gap={5}>
-        <HStack gap={3} hAlign="between" vAlign="end" wrap="wrap">
-          <VStack gap={1}>
-            <Heading level={1}>Tasks</Heading>
-            <Text color="secondary">Work assigned to people and agents in {selectedOrg?.name ?? 'your organisation'}. Each task points at what it is about.</Text>
-          </VStack>
-          <HStack gap={2} vAlign="center">
-            <nav className="fx-chips" aria-label="View">
-              {(['mine', 'team', 'done'] as View[]).map((v) => (
-                <Link key={v} className="fx-chip" href={`/tasks?view=${v}`} aria-current={v === view ? 'true' : undefined}>
-                  {v === 'mine' ? 'My tasks' : v === 'team' ? 'Team' : 'Done'}
-                  <span>{(v === 'mine' ? mine : v === 'team' ? team : done).data?.tasks.length ?? ''}</span>
-                </Link>
-              ))}
-            </nav>
-            {canCreate && <Button label="New task" onClick={() => setCreating(true)} />}
-          </HStack>
+    <VStack gap={4}>
+      <HStack gap={3} hAlign="between" vAlign="end" wrap="wrap">
+        <VStack gap={1}>
+          <Heading level={2}>Tasks</Heading>
+          <Text color="secondary">Work assigned to people and agents in {selectedOrg?.name ?? 'your organisation'}. Your own tasks are in the Review queue.</Text>
+        </VStack>
+        <HStack gap={2} vAlign="center">
+          <nav className="fx-chips" aria-label="Tasks shown">
+            {(['team', 'done'] as View[]).map((v) => (
+              <Link key={v} className="fx-chip" href={address({ view: v, task: null })} scroll={false} aria-current={v === view ? 'true' : undefined}>
+                {v === 'team' ? 'Open tasks by person' : 'Done'}
+                <span>{(v === 'team' ? team : done).data?.tasks.length ?? ''}</span>
+              </Link>
+            ))}
+          </nav>
+          {canCreate && <Button label="New task" onClick={() => setCreating(true)} />}
         </HStack>
+      </HStack>
 
-        {creating && (
-          <section className="fm-card" aria-label="New task">
-            <TaskForm onDone={(t) => { setCreating(false); reloadAll(); go({ task: t.id }) }} onCancel={() => setCreating(false)} />
-          </section>
-        )}
+      {creating && (
+        <section className="fm-card" aria-label="New task">
+          <TaskForm onDone={(t) => { setCreating(false); reloadAll(); pick(t.id) }} onCancel={() => setCreating(false)} />
+        </section>
+      )}
 
-        {source.loading && !source.data ? (
-          <Skeleton height={300} />
-        ) : source.error ? (
-          <EmptyState title="Tasks could not load" description={source.error} actions={<Button label="Try again" onClick={() => source.reload()} />} />
-        ) : list.length === 0 ? (
-          <EmptyState
-            title={view === 'mine' ? 'Nothing assigned to you' : view === 'team' ? 'No open tasks' : 'Nothing done yet'}
-            description="Tasks come from the Needs work queue on a framework, or from New task. Assign them to a person or to an agent."
-            actions={<Button variant="secondary" label="Open Frameworks" href="/frameworks" />}
-          />
-        ) : (
-          <div className="tk-cols">
-            {view === 'team' ? <Team tasks={list} names={names} onPick={(id) => go({ task: id })} /> : <TaskList tasks={list} current={current} onPick={(id) => go({ task: id })} names={names} />}
-            {current ? <TaskPanel key={current} id={current} onChanged={reloadAll} names={names} /> : <span />}
-          </div>
-        )}
-      </VStack>
-    </div>
-  )
-}
-
-export default function Page() {
-  return (
-    <Suspense fallback={null}>
-      <TasksPage />
-    </Suspense>
+      {source.loading && !source.data ? (
+        <Skeleton height={200} />
+      ) : source.error ? (
+        <EmptyState title="Tasks could not load" description={source.error} actions={<Button label="Try again" onClick={() => source.reload()} />} />
+      ) : list.length === 0 && !current ? (
+        <EmptyState
+          isCompact
+          title={view === 'team' ? 'No open tasks' : 'Nothing done yet'}
+          description="Tasks come from the Needs work queue on a framework, or from New task. Assign them to a person or to an agent."
+          actions={<Button variant="secondary" label="Open Frameworks" href="/frameworks" />}
+        />
+      ) : (
+        <div className="tk-cols">
+          {view === 'team' ? <Team tasks={list} names={names} onPick={pick} /> : <TaskList tasks={list} current={current} onPick={pick} names={names} />}
+          {current ? <TaskPanel key={current} id={current} onChanged={reloadAll} names={names} /> : <span />}
+        </div>
+      )}
+    </VStack>
   )
 }

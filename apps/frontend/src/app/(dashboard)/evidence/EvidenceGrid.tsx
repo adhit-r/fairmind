@@ -69,10 +69,10 @@ export function EvidenceGrid() {
     if (!grid) return
     setBusy(true)
     setExportError(null)
-    const res = await create({ title: 'Evidence inspection pack', frameworks: grid.frameworks.map((f) => f.key), systemIds: grid.systemIds })
+    const res = await create({ title: 'Evidence auditor pack', frameworks: grid.frameworks.map((f) => f.key), systemIds: grid.systemIds })
     setBusy(false)
     if (res.success && res.data) router.push(`/evidence/packs/${res.data.id}`)
-    else setExportError(res.error || 'Could not create the inspection pack')
+    else setExportError(res.error || 'Could not create the auditor pack')
   }
 
   const loading = systemsLoading || gatesRes.loading || controls.loading

@@ -2,7 +2,7 @@
 
 import '@/astryx/pages/environment.css'
 import Link from 'next/link'
-import { Suspense, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -18,6 +18,7 @@ import { useEstateGates } from '@/lib/api/hooks/useEstate'
 import { checkCell, type CellState } from '@/components/ui/matrix'
 import { downloadCsrd, useEnvAssessments, useEnvBenchmarks } from '@/astryx/data/environment'
 import { EnvAssessForm } from '@/astryx/EnvAssessForm'
+import { Categories } from './Categories'
 
 const STATE: Record<string, { word: string; color: 'green' | 'blue' | 'orange' | 'red' | 'default' }> = {
   proven: { word: 'Proven', color: 'green' },
@@ -57,7 +58,7 @@ function SystemRow({ system, orgId, state, focused, onAssess }: { system: Sys; o
   return (
     <li className="fm-env-row">
       <div className="fm-env-name">
-        <Link href={focused ? `/systems/${encodeURIComponent(system.id)}` : `/environment?system=${encodeURIComponent(system.id)}`}>{system.name}</Link>
+        <Link href={focused ? `/systems/${encodeURIComponent(system.id)}` : `/evaluations?category=environment&system=${encodeURIComponent(system.id)}`}>{system.name}</Link>
         <div>
           <Token size="sm" color={s.color} label={s.word} />
         </div>
@@ -161,7 +162,8 @@ function Benchmarks() {
   )
 }
 
-function EnvironmentView() {
+/** The Environment category of Evaluations. */
+export function Environment() {
   const focus = useSearchParams().get('system') ?? undefined
   const orgId = useOrgId() ?? undefined
   const { systems, loading: systemsLoading } = useSystemContext()
@@ -186,11 +188,12 @@ function EnvironmentView() {
     <div className="fm-page fm-env">
       <VStack gap={5}>
         <VStack gap={1}>
-          <Heading level={1}>Environment</Heading>
+          <Heading level={1}>Evaluations</Heading>
           <Text color="secondary">
-            Energy and carbon for each AI system, scored into an impact tier with a stated confidence. {focus && <Link href="/environment">Show every system</Link>}
+            Energy and carbon for each AI system, scored into an impact tier with a stated confidence. {focus && <Link href="/evaluations?category=environment">Show every system</Link>}
           </Text>
         </VStack>
+        <Categories current="environment" />
 
         {!counted && (
           <Banner
@@ -279,13 +282,5 @@ function EnvironmentView() {
         )}
       </Drawer>
     </div>
-  )
-}
-
-export default function EnvironmentPage() {
-  return (
-    <Suspense fallback={<div className="fm-page"><Skeleton height={40} /></div>}>
-      <EnvironmentView />
-    </Suspense>
   )
 }

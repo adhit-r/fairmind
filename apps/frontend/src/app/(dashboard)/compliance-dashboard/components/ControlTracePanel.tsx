@@ -153,7 +153,7 @@ export function ControlTracePanel({ control, canEdit, onUpdate }: ControlTracePa
                   rows={3}
                   className="mt-1 w-full border border-[var(--fm-line)] bg-white px-3 py-2 font-medium outline-none focus-visible:ring-2 focus-visible:ring-[#0B7659] focus-visible:ring-offset-2"
                 />
-                <span className="mt-1 block text-xs font-normal text-[var(--fm-ink2)]">Why this control is excluded. It goes into the Statement of Applicability in inspection packs.</span>
+                <span className="mt-1 block text-xs font-normal text-[var(--fm-ink2)]">Why this control is excluded. It goes into the Statement of Applicability in auditor packs.</span>
               </label>
             ) : null}
 

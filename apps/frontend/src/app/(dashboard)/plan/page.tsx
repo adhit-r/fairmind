@@ -2,7 +2,7 @@
 
 import '@/astryx/pages/plan.css'
 import Link from 'next/link'
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
@@ -13,11 +13,14 @@ import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Selector } from '@astryxdesign/core/Selector'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { Discovery } from '@/components/plan/Discovery'
 import { personName, useAssignees } from '@/components/tasks/TaskForm'
+import { TeamTasks } from '@/components/tasks/TaskViews'
+import { useSession } from '@/context/SessionContext'
 import { usePlanBoard } from '@/astryx/data/plan'
 import type { PlanTask, TaskState } from '@/lib/api/hooks/usePlan'
 
@@ -243,7 +246,16 @@ function TaskDrawer({ t, tasks, onClose, board }: { t: PlanTask | null; tasks: P
 export default function PlanPage() {
   const board = usePlanBoard()
   const [openKey, setOpenKey] = useState<string | null>(null)
+  const [whose, setWhose] = useState('everyone')
+  const myId = useSession().user?.id
+  // The plan stores an owner as text (the member's name or email), so "mine" matches on that.
+  const me = useAssignees().members.find((m) => m.user_id === myId)
   const d = board.data
+  const teamTasks = (
+    <Suspense fallback={null}>
+      <TeamTasks />
+    </Suspense>
+  )
 
   if (!d) {
     return (
@@ -271,13 +283,15 @@ export default function PlanPage() {
           <Card padding={5}>
             <Discovery d={d.discovery} onAnswer={board.answer} onGenerate={board.generate} />
           </Card>
+          {teamTasks}
         </VStack>
       </div>
     )
   }
 
-  const tasks = d.tasks ?? []
-  const open = tasks.find((t) => t.key === openKey) ?? null
+  const all = d.tasks ?? []
+  const tasks = whose === 'mine' ? all.filter((t) => !!me && t.owner === personName(me)) : all
+  const open = all.find((t) => t.key === openKey) ?? null
   const proven = d.summary?.proven ?? 0
   const frameworks = d.discovery.map.frameworks
 
@@ -288,10 +302,10 @@ export default function PlanPage() {
           <VStack gap={2}>
             {frameworks.length > 0 && <Text type="supporting">Governance plan · {frameworks.map((f) => shortName(f.name)).join(', ')}</Text>}
             <Heading level={1}>
-              {proven} of {tasks.length} controls proven
+              {proven} of {all.length} controls proven
             </Heading>
             <div style={{ width: 320, maxWidth: '100%' }}>
-              <ProgressBar label="Controls proven" isLabelHidden value={proven} max={Math.max(tasks.length, 1)} />
+              <ProgressBar label="Controls proven" isLabelHidden value={proven} max={Math.max(all.length, 1)} />
             </div>
           </VStack>
           <HStack gap={4} wrap="wrap">
@@ -300,6 +314,10 @@ export default function PlanPage() {
                 {d.summary?.[l.key] ?? 0} {l.label.toLowerCase()}
               </Text>
             ))}
+            <SegmentedControl label="Whose tasks" value={whose} onChange={setWhose} size="sm">
+              <SegmentedControlItem label="Everyone" value="everyone" />
+              <SegmentedControlItem label="Mine" value="mine" />
+            </SegmentedControl>
             <Button label="Refresh" variant="secondary" onClick={() => void board.reload()} />
           </HStack>
         </HStack>
@@ -324,9 +342,11 @@ export default function PlanPage() {
             )
           })}
         </div>
+
+        {teamTasks}
       </VStack>
 
-      <TaskDrawer t={open} tasks={tasks} onClose={() => setOpenKey(null)} board={board} />
+      <TaskDrawer t={open} tasks={all} onClose={() => setOpenKey(null)} board={board} />
     </div>
   )
 }
