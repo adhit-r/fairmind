@@ -3,7 +3,7 @@
 import '@/astryx/pages/evaluations.css'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, Suspense, useEffect, useMemo, useState } from 'react'
 import { Activity, ChevronDown, ChevronRight, Database, FileText, Network, Plug } from 'lucide-react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -22,6 +22,9 @@ import { useSystemContext } from '@/components/workflow/SystemContext'
 import { evaluationHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { KIND_LABEL } from '@/astryx/data/discovery'
 import { RESULT_COLOR, RESULT_WORD, fmtWhen, groupRows, type Bucket } from '@/astryx/data/evaluations'
+import { AgentAudits } from './AgentAudits'
+import { Categories } from './Categories'
+import { Environment } from './Environment'
 
 /** Pillar labels as the catalogue names them; a pillar not listed here shows as it comes. */
 const PILLAR_ORDER = ['GOVERN', 'EVALUATE', 'SECURE', 'COMPLY']
@@ -167,7 +170,20 @@ function ForSystem({ rows, systemId }: { rows: EvaluationRow[]; systemId: string
   )
 }
 
+function Evaluations() {
+  const category = useSearchParams().get('category')
+  return category === 'agent-audits' ? <AgentAudits /> : category === 'environment' ? <Environment /> : <Catalogue />
+}
+
 export default function EvaluationsPage() {
+  return (
+    <Suspense fallback={<div className="fm-page"><Skeleton height={40} /></div>}>
+      <Evaluations />
+    </Suspense>
+  )
+}
+
+function Catalogue() {
   const search = useSearchParams()
   const router = useRouter()
   const { systems: allSystems, loading, error, refreshSystems } = useSystemContext()
@@ -274,6 +290,8 @@ export default function EvaluationsPage() {
             </HStack>
           )}
         </div>
+
+        <Categories current="all" />
 
         {evals.error && (
           <Banner

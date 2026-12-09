@@ -9,12 +9,14 @@ import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useApprovalRequests, useSystemRecords } from '@/astryx/data/approvals'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
+import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
 
-export type Kind = 'approval' | 'run' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
+export type Kind = 'approval' | 'run' | 'task' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
 export const KIND: Record<Kind, { label: string; color: 'orange' | 'blue' | 'green' | 'red' | 'gray' }> = {
   approval: { label: 'Release approval', color: 'orange' },
   run: { label: 'Workflow run', color: 'blue' },
+  task: { label: 'Task', color: 'gray' },
   plan: { label: 'Plan task', color: 'gray' },
   tier: { label: 'Tier sign-off', color: 'orange' },
   ack: { label: 'Read a policy', color: 'green' },
@@ -91,6 +93,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const alerts = usePolicyResource<PolicyAlert[]>(orgId, '/alerts')
   const audits = useMyAuditWork()
   const assignments = useOrgResource<ReviewAssignment[]>(userId ? API_ENDPOINTS.aiGovernance.systemAssuranceReviewAssignments : null)
+  const myTasks = useTasks({ mine: true, status: 'open' })
 
   const value = useMemo<NeedsYou>(() => {
     const errors: string[] = []
@@ -112,6 +115,9 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       const approval = run.waitingFor === 'approval'
       out.push({ id: `run:${run.id}`, kind: 'run', title: run.workflowName, detail: approval ? `Waiting for a decision at ${run.currentStep ?? 'a gate'}.` : `Waiting for your input at ${run.currentStep ?? 'a step'}.`, who: 'Workflow run', href: `/runs?run=${encodeURIComponent(run.id)}`, cta: approval ? 'Decide' : 'Open run', panel: approval })
     }
+    for (const t of itemsFrom('Tasks', myTasks.data?.tasks, myTasks.error, myTasks.loading)) {
+      out.push({ id: `task:${t.id}`, kind: 'task', title: t.title, detail: [t.subject.label, t.dueDate ? `Due ${t.dueDate}` : 'No due date'].filter(Boolean).join(' · '), who: 'Assigned to you', href: `/plan?task=${encodeURIComponent(t.id)}`, cta: 'Open' })
+    }
     for (const t of itemsFrom('Plan tasks', tasks, plan.error, planLoading)) {
       if (t.state !== 'needs_you' && t.state !== 'review') continue
       out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open plan' })
@@ -131,7 +137,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     }
     for (const al of itemsFrom('Policy alerts', alerts.data, alerts.error, alerts.loading)) {
       if (al.status !== 'open' || al.acknowledgedAt) continue
-      out.push({ id: `alert:${al.id}`, kind: 'alert', title: `${al.ruleTitle} on ${al.systemName}`, detail: al.detail, who: `${al.policyName}, ${al.severity}`, href: `/systems/${encodeURIComponent(al.systemId)}`, cta: 'Acknowledge' })
+      out.push({ id: `alert:${al.id}`, kind: 'alert', title: `${al.ruleTitle} on ${al.systemName}`, detail: al.detail, who: `${al.policyName}, ${al.severity}`, href: `/systems/${encodeURIComponent(al.systemId)}?stage=assess`, cta: 'Acknowledge' })
     }
     for (const w of itemsFrom('Internal audits', audits.data?.items, audits.error, audits.loading)) {
       const area = `/internal-audit/${encodeURIComponent(w.auditId)}/areas/${encodeURIComponent(w.areaId)}`
@@ -142,7 +148,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const reportRows = Array.isArray(assignments.data) && !assignments.error
       ? [...new Map(assignments.data.filter((row) => assignedReport(row, userId)).map((row) => [row.run.id, row])).values()] : null
     const reportAssignments = { ...assignments, data: reportRows }
-    const loading = [approvals, records, waiting, policies, alerts, audits].some((r) => r.loading) || planLoading
+    const loading = [approvals, records, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
       items: out,
       reportAssignments,
@@ -157,11 +163,12 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
         alerts.reload()
         audits.reload()
         assignments.reload()
+        myTasks.reload()
         void plan.reload()
       },
       records: records.data,
     }
-  }, [approvals, records, waiting, plan, policies, alerts, audits, assignments, userId])
+  }, [approvals, records, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

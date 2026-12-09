@@ -1,0 +1,7 @@
+{
+  "_comment": "Fine-tune on the GPU for the Lightning AI run (GPU_RUN.md). steps=8800 is calibrated on a Tesla T4 (timing pass: 20000 steps took 182 s; target ~80 s per iteration, five or more codecarbon sampling windows). Re-run the timing pass on any other GPU. Linear repeat knob only, so the analytic FLOP estimate scales with the real work.",
+  "transformer_finetune": {
+    "device": "cuda",
+    "steps": 8800
+  }
+}

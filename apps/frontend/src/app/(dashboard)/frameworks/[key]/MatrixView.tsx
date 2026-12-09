@@ -55,10 +55,10 @@ export function MatrixView() {
   const exportPack = async () => {
     setBusy(true)
     setExportError(null)
-    const res = await create({ title: `${short} inspection pack`, frameworks: [key], systemIds: inScope.map((s) => s.id) })
+    const res = await create({ title: `${short} auditor pack`, frameworks: [key], systemIds: inScope.map((s) => s.id) })
     setBusy(false)
     if (res.success && res.data) router.push(`/evidence/packs/${res.data.id}`)
-    else setExportError(res.error || 'Could not create the inspection pack')
+    else setExportError(res.error || 'Could not create the auditor pack')
   }
 
   const reqOf = (k: string) => {

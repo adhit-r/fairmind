@@ -88,6 +88,7 @@ class DryRunSchemaTest(unittest.TestCase):
                     "method_available",
                     "started_at",
                     "ended_at",
+                    "codecarbon_gpu_kwh",
                 ],
             )
 

@@ -84,7 +84,7 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
           </span>
         )}
       </div>
-      <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}`} />
+      <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}#operate`} />
     </li>
   )
 }

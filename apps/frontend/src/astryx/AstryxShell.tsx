@@ -37,13 +37,13 @@ function useNavCounts(waitingCandidates: number | undefined): Partial<Record<Non
   const { summary: risks } = useRisks()
   const shadow = useShadowAI()
   return {
-    // The same list the Needs you page shows, so the badge and the page agree.
+    // The same list the Review queue shows, so the badge and the page agree.
     ...(needsYou.total === undefined ? {} : { needs: needsYou.total }),
     systems: systems.length,
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
     waitingCandidates,
     ...(risks ? { findings: risks.open } : {}),
-    ...(shadow.data ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
+    ...(shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }
 

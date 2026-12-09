@@ -1,7 +1,8 @@
 'use client'
 
 import '@/astryx/pages/needs-you.css'
-import { useState } from 'react'
+import '@/astryx/pages/tasks.css'
+import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
@@ -19,6 +20,7 @@ import { usePackActions } from '@/lib/api/hooks/usePacks'
 import { usePolicyActions } from '@/lib/api/hooks/usePolicies'
 import { acceptOverride } from '@/lib/api/hooks/useApplicability'
 import { KIND, useNeedsYou, type Item, type Kind } from '@/astryx/data/needsYou'
+import { TaskPanel, useNames } from '@/components/tasks/TaskViews'
 
 export default function NeedsYouPage() {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
@@ -29,6 +31,12 @@ export default function NeedsYouPage() {
   const policyActions = usePolicyActions(orgId)
 
   const [filter, setFilter] = useState<'all' | Kind>('all')
+  const names = useNames()
+  // /tasks redirects here with ?type=task; read once on load (useSearchParams would need a Suspense boundary).
+  useEffect(() => {
+    const asked = new URLSearchParams(window.location.search).get('type')
+    if (asked && asked in KIND) setFilter(asked as Kind)
+  }, [])
   const [openId, setOpenId] = useState<string | null>(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -90,7 +98,7 @@ export default function NeedsYouPage() {
       <VStack gap={5}>
         <VStack gap={1}>
           <Heading level={1}>Review queue</Heading>
-          <Text color="secondary">Review assigned reports, decisions, sign-offs and policies.</Text>
+          <Text color="secondary">Decisions, sign-offs, policies and the tasks assigned to you.</Text>
         </VStack>
 
         {orgId && user && <ReportReviewQueue />}
@@ -126,10 +134,7 @@ export default function NeedsYouPage() {
                   <div className="fm-inbox-what"><b>{item.title}</b><span>{item.detail}</span></div>
                   <span className="fm-inbox-who">{item.who}</span>
                   <div className="fm-inbox-act">
-                    {item.href && (item.panel || item.kind === 'alert') && <Button label={item.kind === 'alert' ? 'Open system' : 'Open run'} size="sm" variant="ghost" href={item.href} />}
-                    {item.href && !item.panel && item.kind !== 'alert' && <Button label={item.cta ?? 'Open'} size="sm" variant="secondary" href={item.href} />}
-                    {item.panel && <Button label={item.cta ?? 'Review'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />}
-                    {!item.panel && (item.kind === 'tier' || item.kind === 'ack' || item.kind === 'alert') && <Button label={item.cta ?? 'Done'} size="sm" variant="primary" isLoading={busy === item.id} onClick={() => quick(item)} />}
+                    <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
                   </div>
                 </div>
               ))}
@@ -139,7 +144,13 @@ export default function NeedsYouPage() {
       </VStack>
 
       <Drawer isOpen={open !== null} onOpenChange={(o) => !o && setOpenId(null)} label={open?.title ?? 'Decision'} width={440} padding={5}>
-        {open && (
+        {open?.kind === 'task' && (
+          <VStack gap={4}>
+            <TaskPanel key={open.id} id={open.id.slice(5)} onChanged={reloadAll} names={names} />
+            <div><Button label="Open in Plan" variant="secondary" href={open.href} /></div>
+          </VStack>
+        )}
+        {open && open.kind !== 'task' && (
           <VStack gap={4}>
             <VStack gap={2} align="start">
               <Token size="sm" color={KIND[open.kind].color} label={KIND[open.kind].label} />
@@ -147,12 +158,22 @@ export default function NeedsYouPage() {
               <Text color="secondary">{open.detail}</Text>
               <Text type="supporting">{open.who}</Text>
             </VStack>
-            {open.kind !== 'policy' && <TextArea label="Notes" description="Kept with the decision on the record." value={notes} onChange={setNotes} />}
+            {open.panel && open.kind !== 'policy' && <TextArea label="Notes" description="Kept with the decision on the record." value={notes} onChange={setNotes} />}
             {message?.status === 'error' && <Banner status="error" title={message.text} />}
+            {/* What can be done here is done here; anything else opens the object it belongs to. */}
             <HStack gap={2} wrap="wrap">
-              <Button label="Approve" variant="primary" isLoading={busy === open.id} onClick={() => decide(open, 'approve')} />
-              {open.kind === 'run' && <Button label="Request changes" variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'request_changes')} />}
-              <Button label={open.kind === 'policy' ? 'Send back' : 'Reject'} variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'reject')} />
+              {open.panel ? (
+                <>
+                  <Button label="Approve" variant="primary" isLoading={busy === open.id} onClick={() => decide(open, 'approve')} />
+                  {open.kind === 'run' && <Button label="Request changes" variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'request_changes')} />}
+                  <Button label={open.kind === 'policy' ? 'Send back' : 'Reject'} variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'reject')} />
+                </>
+              ) : open.kind === 'tier' || open.kind === 'ack' || open.kind === 'alert' ? (
+                <Button label={open.cta ?? 'Done'} variant="primary" isLoading={busy === open.id} onClick={() => quick(open)} />
+              ) : (
+                open.href && <Button label={open.kind === 'approval' ? 'Open the system file' : open.cta ?? 'Open'} variant="primary" href={open.href} />
+              )}
+              {open.href && (open.panel || open.kind === 'alert') && <Button label={open.kind === 'alert' ? 'Open system' : 'Open run'} variant="ghost" href={open.href} />}
             </HStack>
           </VStack>
         )}

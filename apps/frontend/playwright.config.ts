@@ -14,6 +14,10 @@ const baseURL = `http://localhost:${devPort}`
 export default defineConfig({
   testDir: './tests',
   testMatch: /.*\.spec\.ts$/,
+  // CI leaves out two files: docs-capture takes documentation screenshots against its own server,
+  // and system-assurance-reports tests report scheduling and review that are not merged yet.
+  // shortcut: a fixed list, drop the second entry when those report pages land.
+  testIgnore: process.env.CI ? [/docs-capture\.spec\.ts$/, /system-assurance-reports\.spec\.ts$/] : undefined,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

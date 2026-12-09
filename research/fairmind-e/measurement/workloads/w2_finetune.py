@@ -52,6 +52,7 @@ REAL_CONFIG: dict[str, Any] = {
     "steps": 400,
     "learning_rate": 3e-4,
     "dtype": "float32",
+    "device": "cpu",
 }
 
 DRY_CONFIG: dict[str, Any] = {
@@ -173,7 +174,8 @@ def run(config: dict[str, Any], seed: int) -> dict[str, Any]:
 
     torch.manual_seed(seed)
     dtype = getattr(torch, str(config.get("dtype", "float32")))
-    model = _build_model(config).to(dtype=dtype)
+    device = torch.device(str(config.get("device", "cpu")))
+    model = _build_model(config).to(device=device, dtype=dtype)
     params_actual = sum(p.numel() for p in model.parameters())
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=float(config["learning_rate"])
@@ -189,7 +191,7 @@ def run(config: dict[str, Any], seed: int) -> dict[str, Any]:
     start = time.perf_counter()
     final_loss = float("nan")
     for _ in range(steps):
-        tokens = torch.randint(0, vocab, (batch, seq_len + 1), generator=generator)
+        tokens = torch.randint(0, vocab, (batch, seq_len + 1), generator=generator).to(device)
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         logits = model(inputs)
         loss = loss_fn(logits.reshape(-1, vocab).float(), targets.reshape(-1))
@@ -207,6 +209,7 @@ def run(config: dict[str, Any], seed: int) -> dict[str, Any]:
             "tokens": batch * seq_len * steps,
             "steps": steps,
             "dtype": str(config.get("dtype", "float32")),
+            "device": str(device),
             "final_loss": round(final_loss, 6),
         },
     }

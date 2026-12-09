@@ -161,7 +161,7 @@ export function PrepareAudit({
                 ))}
               </ul>
             )}
-            <Link href="/auditor-packs">All auditor packs</Link>
+            <Link href="/audits">All auditor packs</Link>
           </VStack>
         </section>
       </VStack>

@@ -5,6 +5,7 @@ import NextLink from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ChevronDown } from 'lucide-react'
+import { Divider } from '@astryxdesign/core/Divider'
 import { useMediaQuery } from '@astryxdesign/core/hooks'
 import { Avatar } from '@astryxdesign/core/Avatar'
 import { Badge } from '@astryxdesign/core/Badge'
@@ -123,7 +124,7 @@ function SystemFileBody({ id }: { id: string }) {
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const changes = useSystemChanges(id)
   const retirement = useRetirement(id)
-  const { system, evidence, approval, remediation, risks, reports, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
+  const { system, evidence, approval, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
   const ap = useAutopilot(id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
@@ -184,7 +185,7 @@ function SystemFileBody({ id }: { id: string }) {
 
   const trace = useMemo(() => buildTrace(ap.data?.events, approval), [ap.data?.events, approval])
 
-  // Needs you and Decisions send reviewers here with ?decide: the decision is made beside the gate it rests on.
+  // The Review queue and Decisions send reviewers here with ?decide: the decision is made beside the gate it rests on.
   const askedToDecide = useRef(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('decide'))
   const pendingRequest = gate && approvalStatusOf(gate, approval) === 'pending' ? approval?.request : null
   useEffect(() => {
@@ -244,7 +245,7 @@ function SystemFileBody({ id }: { id: string }) {
         ? <Button label="Run on live runs" variant="secondary" onClick={() => open(`/compliance/evaluations/${encodeURIComponent(step.evaluationId as string)}?source=traces`)} />
         : <Button label="Run an evaluation" variant="secondary" onClick={() => open('/evaluations')} />
       case 'attest': return isAttestable(step.check) ? <Button label="Attest" variant="secondary" onClick={() => setPanel({ kind: 'attest', check: step.check as AttestableCheck })} /> : null
-      case 'environmental_assessment': return <Button label="Open assessment" variant="secondary" href={`/environment?system=${encodeURIComponent(id)}`} />
+      case 'environmental_assessment': return <Button label="Open assessment" variant="secondary" href={`/evaluations?category=environment&system=${encodeURIComponent(id)}`} />
       case 'evidence_upload': return <Button label="Record evidence" variant="secondary" href={`/evidence?system=${encodeURIComponent(id)}&check=${step.check}`} />
     }
   }
@@ -611,7 +612,8 @@ function SystemFileBody({ id }: { id: string }) {
                   {gate.reasons.map((r) => <Text key={r} type="supporting" color="secondary">{r}</Text>)}
                 </VStack>
               )}
-              {gate.policy && gate.policy.blocking.length + gate.policy.warnings.length > 0 && (
+              {/* The policy gate section below lists the same rules; show them here only when it has none. */}
+              {gate.policy && gate.policy.blocking.length + gate.policy.warnings.length > 0 && !(policyGate && policyGate.blocking.length + policyGate.warnings.length > 0) && (
                 <VStack gap={1}>
                   <Text type="supporting" weight="semibold">Policy rules</Text>
                   {[...gate.policy.blocking.map((r) => ({ ...r, blocks: true })), ...gate.policy.warnings.map((r) => ({ ...r, blocks: false }))].map((r) => (
@@ -629,6 +631,47 @@ function SystemFileBody({ id }: { id: string }) {
             </VStack>
           ) : (
             <EmptyState isCompact title="Release gate not available yet" description="The gate could not be read for this system." actions={<Button label="Try again" variant="secondary" onClick={() => void refresh()} />} />
+          )}
+          {policyGate && (
+            <VStack gap={3}>
+              <Divider />
+              <HStack gap={3} vAlign="center" wrap="wrap">
+                <Heading level={3}>Policy gate</Heading>
+                <Badge variant={policyGate.allowed ? 'green' : 'red'} label={policyGate.allowed ? 'Allowed' : 'Blocked'} />
+                <Text type="supporting" color="secondary">
+                  {policyGate.blocking.length} blocking, {policyGate.warnings.length} {policyGate.warnings.length === 1 ? 'warning' : 'warnings'}. Evaluated {when(policyGate.evaluatedAt)}.
+                </Text>
+              </HStack>
+              {policyGate.blocking.length > 0 && (
+                <VStack gap={1}>
+                  <Text type="supporting" weight="semibold">Blocking rules</Text>
+                  {policyGate.blocking.map((r) => (
+                    <HStack key={`${r.policyId}:${r.ruleId}`} gap={2} vAlign="center" wrap="wrap">
+                      <Badge variant="red" label="Blocks release" />
+                      <Text type="supporting">{r.ruleTitle}</Text>
+                      <Link href={`/policies/${r.policyId}`} type="supporting">{r.policyName}</Link>
+                      {r.detail && <Text type="supporting" color="secondary">{r.detail}</Text>}
+                    </HStack>
+                  ))}
+                </VStack>
+              )}
+              {policyGate.warnings.length > 0 && (
+                <VStack gap={1}>
+                  <Text type="supporting" weight="semibold">Warnings</Text>
+                  {policyGate.warnings.map((r) => (
+                    <HStack key={`${r.policyId}:${r.ruleId}`} gap={2} vAlign="center" wrap="wrap">
+                      <Badge variant="orange" label="Warning" />
+                      <Text type="supporting">{r.ruleTitle}</Text>
+                      <Link href={`/policies/${r.policyId}`} type="supporting">{r.policyName}</Link>
+                      {r.detail && <Text type="supporting" color="secondary">{r.detail}</Text>}
+                    </HStack>
+                  ))}
+                </VStack>
+              )}
+              {policyGate.blocking.length === 0 && policyGate.warnings.length === 0 && (
+                <Text type="supporting" color="secondary">No policy rule fails for this system.</Text>
+              )}
+            </VStack>
           )}
         </VStack>
       </section>
@@ -737,7 +780,7 @@ function SystemFileBody({ id }: { id: string }) {
             if (step.action === 'fairness_run') return setPanel({ kind: 'fairness' })
             if (step.action === 'monitoring_snapshot') return setPanel({ kind: 'monitoring' })
             if (step.action === 'evaluation_run') return open(step.evaluationId ? `/compliance/evaluations/${encodeURIComponent(step.evaluationId)}` : '/evaluations')
-            if (step.action === 'environmental_assessment') return router.push(`/environment?system=${encodeURIComponent(id)}`)
+            if (step.action === 'environmental_assessment') return router.push(`/evaluations?category=environment&system=${encodeURIComponent(id)}`)
             return router.push(`/evidence?system=${encodeURIComponent(id)}&check=${step.check}`)
           }}
         />

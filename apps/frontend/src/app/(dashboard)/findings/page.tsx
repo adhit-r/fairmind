@@ -314,7 +314,7 @@ function FindingsView() {
               <Heading level={2}>{open.title}</Heading>
             </VStack>
             <MetadataList label={{ width: 110 }}>
-              <MetadataListItem label="System">{open.systemId ? <Link href={`/systems/${encodeURIComponent(open.systemId)}`}>{nameOf(open.systemId)}</Link> : 'Not tied to a system'}</MetadataListItem>
+              <MetadataListItem label="System">{open.systemId ? <Link href={`/systems/${encodeURIComponent(open.systemId)}?stage=remediate`}>{nameOf(open.systemId)}</Link> : 'Not tied to a system'}</MetadataListItem>
               <MetadataListItem label="Finding ID"><code className="break-all">{open.id}</code></MetadataListItem>
               <MetadataListItem label="Status">{words(open.status)}</MetadataListItem>
               <MetadataListItem label="Source">{sourceName(open.source)}</MetadataListItem>

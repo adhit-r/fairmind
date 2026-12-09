@@ -14,13 +14,14 @@ import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { useOrgId } from '@/lib/api/hooks/useOrgId'
-import { useSystemContext } from '@/components/workflow/SystemContext'
+import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { SourceMark, detail } from '@/astryx/DiscoveryParts'
 import { KIND_LABEL, SOURCE_LABEL, ago, when, type DiscoveredAsset, type Integration } from '@/astryx/data/discovery'
 import {
   askOwner,
   decide,
   ignoreCandidate,
+  linkCandidate,
   splitSighting,
   useCandidate,
   type Candidate,
@@ -31,7 +32,7 @@ import {
 import './discovery-review.css'
 
 const STRENGTH_LABEL = { strong: 'Strong match', fair: 'Fair match', single: 'One sighting' } as const
-const CHECK_LABEL = { name: 'Same name', service: 'Same service', repo: 'Same repo', person: 'Same person' } as const
+const CHECK_LABEL = { name: 'Same name', service: 'Same service', repo: 'Same repo', resource: 'Same resource ID', person: 'Same person' } as const
 
 function ownerState(c: Candidate): { label: string; tone: 'ok' | 'wait' | '' } {
   if (c.ownerCheck?.answeredAt) return { label: 'Owner answered', tone: 'ok' }
@@ -316,10 +317,13 @@ const TIER_OPTIONS = [
   { value: 'critical', label: 'Critical' },
 ]
 
-function DecisionCard({ id, d, onDone, onBusy }: { id: string; d: CandidateDetail; onDone: (systemId: string | null) => void; onBusy: (busy: boolean) => void }) {
+function DecisionCard({ id, d, systems, onDone, onBusy }: { id: string; d: CandidateDetail; systems: AISystemSummary[]; onDone: (systemId: string | null) => void; onBusy: (busy: boolean) => void }) {
   const orgId = useOrgId()
   const suggested = useMemo(() => suggestedConditions(d), [d])
-  const [choice, setChoice] = useState<Decision['decision']>(suggested.length ? 'conditions' : 'approve')
+  const [choice, setChoice] = useState<Decision['decision'] | 'link'>(suggested.length ? 'conditions' : 'approve')
+  const [selectedTarget, setSelectedTarget] = useState('')
+  const linkable = systems.filter((system) => system.id && system.stage !== 'retired')
+  const targetId = selectedTarget || linkable[0]?.id || ''
   const [picked, setPicked] = useState<Record<string, boolean>>(() => Object.fromEntries(suggested.map((s) => [s.text, s.on])))
   const [extra, setExtra] = useState('')
   const [review, setReview] = useState<Decision['review_days']>(90)
@@ -334,7 +338,9 @@ function DecisionCard({ id, d, onDone, onBusy }: { id: string; d: CandidateDetai
     onBusy(true)
     setError(null)
     try {
-      const out = await decide(id, { decision: choice, conditions: choice === 'conditions' ? conditions : [], review_days: review, risk_tier: tier, owner: owner.trim() || undefined }, orgId)
+      const out = choice === 'link'
+        ? await linkCandidate(id, targetId, orgId)
+        : await decide(id, { decision: choice, conditions: choice === 'conditions' ? conditions : [], review_days: review, risk_tier: tier, owner: owner.trim() || undefined }, orgId)
       onDone(out.systemId)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save the decision')
@@ -349,11 +355,15 @@ function DecisionCard({ id, d, onDone, onBusy }: { id: string; d: CandidateDetai
           <h3 id="decide-title" tabIndex={-1}>Decision</h3>
           <span>Records who decided and when</span>
         </header>
-        <RadioList label="Decision" isLabelHidden value={choice} onChange={(v) => setChoice(v as Decision['decision'])}>
+        <RadioList label="Decision" isLabelHidden value={choice} onChange={(v) => setChoice(v as Decision['decision'] | 'link')}>
           <RadioListItem value="approve" label="Approve" description="Register it as it is" />
           <RadioListItem value="conditions" label="Approve with conditions" description="Register it, with each condition recorded" />
+          {linkable.length > 0 && <RadioListItem value="link" label="Link to an existing AI system" description="Choose the governed system this sighting actually belongs to" />}
           <RadioListItem value="retire" label="Retire" description="Do not register it; ask the owner to shut it down" />
         </RadioList>
+        {choice === 'link' && (
+          <Selector label="Existing AI system" value={targetId} options={linkable.map((system) => ({ value: system.id, label: `${system.name} · ${system.owner}` }))} onChange={setSelectedTarget} />
+        )}
         {choice === 'conditions' && (
           <VStack gap={2}>
             {suggested.map((s) => (
@@ -362,7 +372,7 @@ function DecisionCard({ id, d, onDone, onBusy }: { id: string; d: CandidateDetai
             <TextInput label="Another condition" isOptional value={extra} onChange={setExtra} />
           </VStack>
         )}
-        {choice !== 'retire' && (
+        {choice !== 'retire' && choice !== 'link' && (
           <div className="dv-fields">
             <Selector label="Risk tier" value={tier} options={TIER_OPTIONS} onChange={(v: string) => setTier(v as Tier)} />
             <Selector
@@ -381,12 +391,14 @@ function DecisionCard({ id, d, onDone, onBusy }: { id: string; d: CandidateDetai
           <Text size="sm" color="secondary">
             {choice === 'retire'
               ? `Every sighting of ${d.name} is set aside, and the decision is recorded.`
+              : choice === 'link'
+                ? `Adds this sighting to ${linkable.find((system) => system.id === targetId)?.name ?? 'the selected AI system'} without changing that system's owner or risk tier.`
               : `Adds ${d.name} to AI systems with tier ${tier}${owner ? `, owner ${owner}` : ''}${choice === 'conditions' ? ` and ${conditions.length} condition${conditions.length === 1 ? '' : 's'}` : ''}.`}
           </Text>
           <Button
             variant="primary"
-            label={busy ? 'Saving' : choice === 'retire' ? 'Retire it' : 'Add to AI systems'}
-            isDisabled={busy || (choice === 'conditions' && conditions.length === 0)}
+            label={busy ? 'Saving' : choice === 'retire' ? 'Retire it' : choice === 'link' ? 'Link to AI system' : 'Add to AI systems'}
+            isDisabled={busy || (choice === 'conditions' && conditions.length === 0) || (choice === 'link' && !targetId)}
             onClick={() => void submit()}
           />
         </div>
@@ -416,7 +428,7 @@ export function CandidatePanel({ id, reviewed, integrations, onChanged, onClosed
 }) {
   const router = useRouter()
   const orgId = useOrgId()
-  const { refreshSystems } = useSystemContext()
+  const { systems, refreshSystems } = useSystemContext()
   const { detail: d, loading, error, notFound, refresh } = useCandidate(id)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -483,6 +495,7 @@ export function CandidatePanel({ id, reviewed, integrations, onChanged, onClosed
             id={id}
             onBusy={setBusy}
             d={d}
+            systems={systems}
             onDone={async (systemId) => {
               if (systemId) {
                 onChanged()

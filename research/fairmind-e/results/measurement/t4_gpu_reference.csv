@@ -1,0 +1,6 @@
+workload_id,run_id,duration_seconds,n_power_samples,reference_gpu_kwh,codecarbon_gpu_kwh,pct_error
+transformer_finetune,real-i01,82.366,413,0.00153641,0.00153547,-0.06
+transformer_finetune,real-i02,83.155,403,0.00153717,0.00153135,-0.38
+transformer_finetune,real-i03,71.324,346,0.00129912,0.00130527,0.47
+transformer_finetune,real-i04,61.938,300,0.00112675,0.00112597,-0.07
+transformer_finetune,real-i05,61.995,301,0.00112805,0.00112811,0.01

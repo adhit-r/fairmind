@@ -264,7 +264,7 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
           <HStack gap={2} wrap="wrap">
             <Button label="Evidence grid" variant="secondary" href={EVIDENCE_GRID_HREF} />
             <Button label="Explained decisions" variant="secondary" href="/evidence?view=explained" />
-            <Button label="Auditor packs" variant="secondary" href="/auditor-packs" />
+            <Button label="Auditor packs" variant="secondary" href="/audits" />
             {canReview && <Button label="Add evidence" variant="primary" onClick={() => setAdding(true)} />}
           </HStack>
         </HStack>

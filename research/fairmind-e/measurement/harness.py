@@ -83,6 +83,8 @@ MEASUREMENT_CSV_COLUMNS = list(_SMOKE.CSV_COLUMNS) + [
     # power log can be integrated over exactly the interval it occupied.
     "started_at",
     "ended_at",
+    # codecarbon's GPU energy (NVML), empty without a GPU or for other methods.
+    "codecarbon_gpu_kwh",
 ]
 
 
@@ -122,6 +124,7 @@ def build_row(
     started_at: float | None = None,
     ended_at: float | None = None,
     degraded: bool = False,
+    gpu_kwh: float | None = None,
 ) -> dict[str, str]:
     """Assemble one contract row. Empty strings mark absent real figures.
 
@@ -175,6 +178,7 @@ def build_row(
         "method_available": "true" if method_available else "false",
         "started_at": "" if started_at is None else f"{started_at:.3f}",
         "ended_at": "" if ended_at is None else f"{ended_at:.3f}",
+        "codecarbon_gpu_kwh": fmt(gpu_kwh, ".6g"),
     }
 
 
@@ -242,6 +246,7 @@ def _codecarbon_row(
         )
     return build_row(
         degraded=run_result.codecarbon_degraded,
+        gpu_kwh=run_result.codecarbon_gpu_kwh,
         workload_id=module.WORKLOAD_ID,
         functional_unit=module.FUNCTIONAL_UNIT,
         run_id=run_id,

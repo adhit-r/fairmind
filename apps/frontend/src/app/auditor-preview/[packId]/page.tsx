@@ -17,7 +17,7 @@ function Preview() {
       <div className="mx-auto flex max-w-5xl flex-col gap-6">
         <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] bg-[var(--fm-ink)] px-5 py-3 text-sm text-white">
           <span>Preview: this is what your auditor sees. Nothing here is shared until you share the link.</span>
-          <Link href="/auditor-packs" className="font-medium text-white underline">Back to packs</Link>
+          <Link href="/audits" className="font-medium text-white underline">Back to packs</Link>
         </div>
         {loading && !pack ? (
           <p className="text-sm text-[var(--fm-ink2)]">Loading the pack.</p>

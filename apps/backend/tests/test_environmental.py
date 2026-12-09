@@ -7,6 +7,7 @@ DB/UI dependencies. Exit gate for Phase 1: this module fully green.
 
 import pytest
 
+from src.application.services import environmental_service
 from src.domain.environmental import (
     band_from_score,
     confidence_from_source,
@@ -318,11 +319,20 @@ def test_env6_conditional_go_mitigation_or_exception():
     }
     # No mitigation / exception -> ENV-6 missing.
     assert coverage(assessment)["ENV-6"] == "missing"
-    # Dated mitigation -> present.
-    with_mit = {**assessment, "mitigations_json": [
+    # A dated plan or a declared readiness is not evidence -> still missing.
+    with_plan = {**assessment, "mitigation_readiness": "documented", "mitigations_json": [
         {"description": "Shift training to a low-carbon region", "target_date": "2026-09-01"}
     ]}
-    assert coverage(with_mit)["ENV-6"] == "present"
+    assert coverage(with_plan)["ENV-6"] == "missing"
+    # Completed and re-measured against a baseline with a reduction -> present.
+    remeasured = {"description": "Shifted region", "status": "completed",
+                  "baseline_assessment_id": "a-1", "measured_reduction_pct": 30.0}
+    assert coverage({**assessment, "mitigations_json": [remeasured]})["ENV-6"] == "present"
+    # No baseline, or a measured increase (the bfloat16 case), does not count.
+    no_baseline = {**remeasured, "baseline_assessment_id": None}
+    assert coverage({**assessment, "mitigations_json": [no_baseline]})["ENV-6"] == "missing"
+    worse = {**remeasured, "measured_reduction_pct": -4071.0}
+    assert coverage({**assessment, "mitigations_json": [worse]})["ENV-6"] == "missing"
     # Owned, dated, justified exception -> present.
     with_exc = {**assessment, "exception": {
         "owner": "grc-lead", "expiry": "2026-12-31", "rationale": "One-off research run"
@@ -347,7 +357,7 @@ def test_engine_high_impact_estimated_confidence_is_no_go():
     assert result.recommendation == "no_go"
 
 
-def test_engine_conditional_go_blocks_without_dated_mitigation():
+def test_engine_conditional_go_blocks_until_mitigation_is_remeasured():
     payload = {
         "lifecycle_phase": "training",
         "boundary": "scope 2",
@@ -364,8 +374,144 @@ def test_engine_conditional_go_blocks_without_dated_mitigation():
     payload["mitigations"] = [
         {"description": "Quantise to 4-bit and re-measure", "target_date": "2026-12-01"}
     ]
-    result2 = run_assessment(payload)
-    assert result2.mitigation_blocking is False
+    planned = run_assessment(payload)
+    assert planned.has_dated_mitigation is True
+    assert planned.mitigation_blocking is True
+    assert planned.mitigation_readiness == "planned"
+
+    payload["mitigations"] = [{
+        "description": "Quantised to 4-bit", "status": "completed",
+        "baseline_assessment_id": "a-1", "measured_reduction_pct": 22.0,
+    }]
+    remeasured = run_assessment(payload)
+    assert remeasured.has_remeasured_mitigation is True
+    assert remeasured.mitigation_blocking is False
+    assert remeasured.mitigation_readiness == "documented"
+
+
+# ---------------------------------------------------------------------------
+# ENV-6: what a re-measurement is credited for
+# ---------------------------------------------------------------------------
+
+_LLM_BASELINE = {
+    "lifecycle_phase": "llm_inference",
+    "functional_unit": "1m_tokens",
+    "boundary": "scope 2",
+    "source": "measured",
+    "uncertainty_pct": 5.0,
+    "metrics": {"kg_co2e_per_1m_tokens": 40.0, "location_carbon_intensity_g_co2e_per_kwh": 400.0},
+}
+# Half the carbon per token, same boundary and grid factor: high + measured -> conditional_go.
+_LLM_HALVED = {**_LLM_BASELINE, "metrics": {**_LLM_BASELINE["metrics"], "kg_co2e_per_1m_tokens": 20.0}}
+
+
+def _remeasure(monkeypatch, baseline, current):
+    """Evaluate ``current`` as a re-measurement of a stored ``baseline``.
+
+    Returns the server-derived reduction and the engine result. The baseline
+    lookup is patched, so no database is involved.
+    """
+    stored, _ = environmental_service.evaluate_assessment(baseline)
+    monkeypatch.setattr(
+        environmental_service, "get_assessment_by_id", lambda *args, **kwargs: {"assessment": stored}
+    )
+    current = {**current, "mitigations_json": [
+        {"description": "Quantised to 4-bit", "status": "completed", "baseline_assessment_id": "a-1"}
+    ]}
+    assessment, result = environmental_service.evaluate_assessment(
+        current, system_id="s-1", db=object(), org_id="o-1"
+    )
+    assert result.recommendation == "conditional_go"
+    return assessment["mitigations_json"][0]["measured_reduction_pct"], result
+
+
+def test_remeasurement_needs_a_measured_baseline(monkeypatch):
+    reduction, result = _remeasure(monkeypatch, _LLM_BASELINE, _LLM_HALVED)
+    assert reduction == 50.0
+    assert result.mitigation_blocking is False
+    # A manual baseline is a claim: a measurement below it shows nothing.
+    reduction, result = _remeasure(monkeypatch, {**_LLM_BASELINE, "source": "manual"}, _LLM_HALVED)
+    assert reduction is None
+    assert result.mitigation_blocking is True
+
+
+def test_remeasurement_ignores_accounting_changes(monkeypatch):
+    # Same energy on a grid factor half the size: the factor is divided out, nothing was saved.
+    cleaner_grid = {**_LLM_HALVED, "metrics": {
+        **_LLM_HALVED["metrics"], "location_carbon_intensity_g_co2e_per_kwh": 200.0,
+    }}
+    reduction, result = _remeasure(monkeypatch, _LLM_BASELINE, cleaner_grid)
+    assert reduction == 0.0
+    assert result.mitigation_blocking is True
+    # A grid factor on one side only, or a narrower boundary, is not comparable.
+    no_grid_factor = {**_LLM_HALVED, "metrics": {"kg_co2e_per_1m_tokens": 20.0}}
+    narrower_boundary = {**_LLM_HALVED, "boundary": "scope 2, excluding cooling"}
+    for current in (no_grid_factor, narrower_boundary):
+        reduction, result = _remeasure(monkeypatch, _LLM_BASELINE, current)
+        assert reduction is None
+        assert result.mitigation_blocking is True
+    # A structured boundary is compared whole, not only by its description.
+    structured = {k: v for k, v in _LLM_BASELINE.items() if k != "boundary"}
+    reduction, _ = _remeasure(
+        monkeypatch,
+        {**structured, "boundary_json": {"scopes": [2]}},
+        {**structured, "metrics": _LLM_HALVED["metrics"], "boundary_json": {"scopes": [2], "excludes": ["cooling"]}},
+    )
+    assert reduction is None
+    # Rewording the free-text assumptions does not change the boundary.
+    reduction, result = _remeasure(
+        monkeypatch,
+        {**_LLM_BASELINE, "assumptions": "PUE of 1.2 assumed"},
+        {**_LLM_HALVED, "assumptions": "Assumes a PUE of 1.2"},
+    )
+    assert reduction == 50.0
+    assert result.mitigation_blocking is False
+
+
+def test_reduction_within_stated_uncertainty_is_not_credited():
+    mitigation = {"description": "Quantised to 4-bit", "status": "completed",
+                  "baseline_assessment_id": "a-1", "measured_reduction_pct": 1.0}
+    payload = {
+        "lifecycle_phase": "training",
+        "boundary": "scope 2",
+        "functional_unit": "one run",
+        "source": "hardware_telemetry",
+        "uncertainty_pct": 5.0,
+        "metrics": {"total_kg_co2e": 20_000.0},
+        "mitigations": [mitigation],
+    }
+    within = run_assessment(payload)
+    assert within.recommendation == "conditional_go"
+    assert within.mitigation_blocking is True
+    assert within.coverage["ENV-6"] == "missing"
+    # Equal to the uncertainty is still inside it; above it is credited.
+    mitigation["measured_reduction_pct"] = 5.0
+    assert run_assessment(payload).mitigation_blocking is True
+    mitigation["measured_reduction_pct"] = 6.0
+    assert run_assessment(payload).mitigation_blocking is False
+
+
+def test_run_totals_are_not_compared_for_inference():
+    def record(total: float) -> dict:
+        return {"lifecycle_phase": "inference", "functional_unit": "1000_requests",
+                "metrics": {"total_kg_co2e_location": total}}
+
+    assert environmental_service._measured_reduction_pct(record(4620.0), record(6000.0)) is None
+
+
+@pytest.mark.parametrize("phase", ["training", "fine_tuning", "fine_tune"])
+def test_training_totals_are_compared(monkeypatch, phase):
+    baseline = {
+        "lifecycle_phase": phase,
+        "functional_unit": "one run",
+        "boundary": "scope 2",
+        "source": "measured",
+        "uncertainty_pct": 5.0,
+        "metrics": {"total_kg_co2e": 20_000.0},
+    }
+    reduction, result = _remeasure(monkeypatch, baseline, {**baseline, "metrics": {"total_kg_co2e": 15_000.0}})
+    assert reduction == 25.0
+    assert result.mitigation_blocking is False
 
 
 def test_engine_exception_unblocks_without_relabeling_mitigation():
