@@ -163,7 +163,7 @@ test.describe('Home board', () => {
     await page.goto('/dashboard')
     const chart = page.getByRole('region', { name: 'Systems by lifecycle stage' })
     await expect(chart).toContainText('3 active registered systems')
-    await expect(chart.getByRole('link', { name: 'Govern, 1 of 3 active systems' })).toHaveAttribute('href', '/systems?stage=govern')
+    await expect(chart.getByRole('link', { name: 'Decide, 1 of 3 active systems' })).toHaveAttribute('href', '/systems?stage=govern')
     await expect(chart.getByRole('link', { name: /^Operate,/ })).toHaveCount(0)
     await expect(chart.getByRole('link', { name: /retired/i })).toHaveCount(0)
     const design = chart.getByRole('link', { name: 'Design, 2 of 3 active systems' })

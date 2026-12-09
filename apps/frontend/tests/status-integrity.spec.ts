@@ -85,6 +85,7 @@ test('review queue keeps available items, identifies missing feeds and distingui
   let denied = true
   await page.route('**/plan?**', (route) => route.fulfill({ json: { exists: false, status: 'discovery' } }))
   await page.route('**/internal-audits/mine?**', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/v1/tasks?**', (route) => route.fulfill({ json: { tasks: [] } }))
   await page.route('**/policies/alerts', (route) => denied
     ? route.fulfill({ status: 403, json: { detail: 'Alerts denied' } })
     : route.fulfill({ json: [] }))

@@ -598,7 +598,8 @@ export class ApiClient {
   async get<T>(endpoint: string, options?: RequestOptions): Promise<ApiResponse<T>> {
     this.recorder?.add(endpoint)
     if (this.replay) {
-      const data = this.replay[endpoint] as T | undefined
+      // Views sealed before the register read carried org_id hold it under the bare path.
+      const data = (this.replay[endpoint] ?? this.replay[endpoint.split('?')[0]]) as T | undefined
       return data === undefined ? { success: false, error: 'This figure is not in the shared view' } : { success: true, data }
     }
     return this.request<T>(endpoint, { ...options, method: 'GET' })
