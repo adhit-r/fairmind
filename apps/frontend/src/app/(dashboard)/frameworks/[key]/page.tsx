@@ -67,8 +67,9 @@ function ClauseView() {
   const f = fw.data
   const systems = useMemo(() => f?.systems ?? [], [f])
   const requested = search.getAll('system')
-  const selected = requested.length === 1 ? systems.find((s) => s.id === requested[0]) : undefined
-  const system = selected && (tab === 'requirements' || tab === 'all') ? systems.indexOf(selected) : 'all'
+  const selectedIndex = requested.length === 1 ? systems.findIndex((s) => s.id === requested[0]) : -1
+  const selected = selectedIndex >= 0 ? systems[selectedIndex] : undefined
+  const system = selectedIndex >= 0 && (tab === 'requirements' || tab === 'all') ? selectedIndex : 'all'
   const cells = useMemo(() => cellIndex(f ?? null), [f])
   const name = j?.name ?? f?.framework.name ?? key
   const short = shortFrameworkName(name)

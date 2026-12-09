@@ -86,7 +86,7 @@ During report preparation, **Save report setup** names the chosen system and fra
 
 [Desktop library](screens/report-definitions-fixture-desktop-library.jpg) · [Mobile saved setup](screens/report-definitions-fixture-mobile-setup.jpg)
 
-Apply migration `033_system_assurance_report_definitions.sql` through the standard database setup before opening the saved reports library against an existing database. Scheduled preparation builds on these saved setups.
+Apply migration `038_system_assurance_report_definitions.sql` through the standard database setup before opening the saved reports library against an existing database. Scheduled preparation builds on these saved setups.
 
 ### Scheduled preparation
 
@@ -94,7 +94,7 @@ Open **Report schedules** from Reports or from a saved setup. Choose weekly on M
 
 **Needs attention** shows each schedule's oldest failure, or its oldest draft awaiting review when there are no failures. Run history preserves the occurrence ID, evidence period and status across retries, schedule edits and pause. A scheduled run opens its exact draft for an authorised reviewer. Source changes require a refreshed revision and a new review. An approval freezes that version and enables export.
 
-Apply migration `034_system_assurance_schedules.sql` through the standard database setup. The API checks for due preparations every 60 seconds by default. Set `SYSTEM_ASSURANCE_SCHEDULE_INTERVAL_SECONDS` to override that interval or to `0` to disable preparation on an instance. A pause takes effect for future occurrences. Any already-due work remains in the schedule's history and can finish.
+Apply migration `039_system_assurance_schedules.sql` through the standard database setup. The API checks for due preparations every 60 seconds by default. Set `SYSTEM_ASSURANCE_SCHEDULE_INTERVAL_SECONDS` to override that interval or to `0` to disable preparation on an instance. A pause takes effect for future occurrences. Any already-due work remains in the schedule's history and can finish.
 
 [Desktop schedules](screens/scheduled-reports-desktop.jpg) · [Mobile scheduled report preview](screens/scheduled-report-review-mobile.jpg)
 
@@ -104,6 +104,6 @@ Schedule editors can set a default reviewer for future occurrences or reassign a
 
 The assigned reviewer can approve the current revision or return it with a reason. Run history records who returned it and when. Preparing a new revision preserves the occurrence and its evidence window, keeps the latest return reason in history, and places the new draft back in the reviewer’s queue.
 
-Apply migration `035_system_assurance_review_assignments.sql` before using reviewer assignment routes against an existing database.
+Apply migration `040_system_assurance_review_assignments.sql` before using reviewer assignment routes against an existing database.
 
 [Desktop review queue](screens/report-review-queue-desktop.jpg) · [Mobile return decision](screens/report-returned-mobile.jpg)
