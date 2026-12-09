@@ -12,7 +12,7 @@ Three methods, three provenance classes (never mixed, never upgraded):
 - ``manual_flop``   -> ``manual``: analytic FLOP estimate (per-workload
   formula, see each workload module docstring) converted to energy through a
   hardware-efficiency assumption and to carbon through the bundled
-  PLACEHOLDER grid-intensity table.
+  grid-intensity table.
 
 Honesty rule: when a method cannot produce a real figure (missing import,
 missing billing entry, tracker failure), the caller records

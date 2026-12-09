@@ -11,19 +11,19 @@ H4 analysis can compare intensity before and after the intervention:
   codecarbon to expose the true delta.
 - ``region_shift`` (all workloads): no rerun; the measured energy of one run
   is recomputed against a different region of the bundled static
-  grid-intensity table (PLACEHOLDER data, source-year labeled in
+  grid-intensity table (source edition recorded in
   ``grid_intensity.py``).
 - ``batching`` (W4): a real batch-size sweep rerun; smallest sweep point is
   the pre phase, largest is the post phase.
 - ``time_shift`` (all workloads): no rerun; the measured energy is recomputed
-  against the bundled 24-hour hourly intensity profile (same PLACEHOLDER
-  labeling), evening peak hour versus midday solar dip.
+  against the bundled 24-hour hourly intensity profile (a PLACEHOLDER
+  shape), evening peak hour versus midday solar dip.
 
 Honesty rules match the harness: pairs whose workload or reduced-precision
 rerun is impossible in the current environment are recorded with
 ``method_available=false`` and the reason; nothing is fabricated. Every pair
 row carries ``provenance_class=manual`` because pair carbon always flows
-through the placeholder intensity table (weakest-link rule), while
+through the bundled intensity table (weakest-link rule), while
 ``energy_method`` records whether the energy figure itself came from
 codecarbon or the analytic FLOP model.
 """
@@ -84,7 +84,7 @@ TIME_SHIFT_PRE_HOUR = 19  # evening ramp peak in the placeholder profile
 TIME_SHIFT_POST_HOUR = 13  # midday solar dip in the placeholder profile
 
 INTENSITY_SOURCE = (
-    f"bundled_placeholder_table_{grid_intensity.DATA_SOURCE_YEAR}"
+    f"ember_yearly_electricity_{grid_intensity.DATA_SOURCE_YEAR}"
 )
 
 
@@ -402,7 +402,7 @@ def run_mitigation_suite(
                     )
                 )
 
-        # region_shift: same energy, different region of the placeholder table.
+        # region_shift: same energy, different region of the bundled table.
         run_id = next_run_id()
         if not available:
             rows.append(
@@ -434,7 +434,7 @@ def run_mitigation_suite(
                 )
             )
 
-        # time_shift: same energy, hourly profile of the placeholder table.
+        # time_shift: same energy, placeholder hourly profile on the bundled table.
         run_id = next_run_id()
         if not available:
             rows.append(
