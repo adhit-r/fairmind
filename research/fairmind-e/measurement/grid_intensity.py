@@ -1,44 +1,41 @@
 """Bundled grid carbon-intensity data for the FairMind-E measurement harness.
 
-DATA STATUS: PLACEHOLDER. Every number in this module is a development-time
-placeholder with representative magnitudes only, compiled 2026 from public
-summaries of 2023-vintage annual grid averages. None of these values may be
-cited in the paper or in any compliance artifact. Before the real measurement
-study is reported, replace this table with figures from an authoritative,
-versioned source (for example Ember Yearly Electricity Data or IEA emission
-factors), record the exact source edition in ``DATA_SOURCE_NOTE``, and drop
-the PLACEHOLDER marker. Rows derived from this module always carry
-``provenance_class=manual``; the placeholder status is additionally repeated
-in the row notes so the labeling survives into the CSV.
-
 Two datasets:
 
-- ``GRID_INTENSITY_G_PER_KWH``: static annual-average location-based and
-  market-based intensity per region (gCO2e/kWh). Used by the manual_flop
-  method and the region_shift mitigation.
+- ``GRID_INTENSITY_G_PER_KWH``: annual-average intensity of electricity
+  generation per country (gCO2e/kWh), from Ember's Yearly Electricity Data
+  (see ``DATA_SOURCE_NOTE`` for the edition). Used by the manual_flop method
+  and the region_shift mitigation. Ember's figure covers lifecycle emissions
+  of generation; it is a national average, not a marginal or hourly factor.
 - ``HOURLY_SHAPE_MULTIPLIERS``: a generic 24-value diurnal shape (solar dip
   around midday, evening peak) applied to a region's base intensity. Used by
-  the time_shift mitigation. The shape is illustrative, not measured.
+  the time_shift mitigation. PLACEHOLDER: the shape is illustrative, not
+  measured, and results derived from it are not citable.
+
+Rows derived from this module always carry ``provenance_class=manual``.
+Result files recorded before 2026-12-09 used an earlier development table
+(India 713.0); their ``intensity_source`` column says so.
 """
 
 from __future__ import annotations
 
-DATA_SOURCE_YEAR = 2023
+DATA_SOURCE_YEAR = 2025
 DATA_SOURCE_NOTE = (
-    "PLACEHOLDER grid-intensity table (representative magnitudes, compiled 2026 "
-    "from public summaries of 2023 annual averages; NOT citable). Replace with "
-    "an authoritative versioned source before reporting the real study."
+    "Ember, Yearly Electricity Data, emissions intensity of total generation, "
+    "data year 2025, file release_generation_yearly_global.csv as published "
+    "2026-12-01 (https://ember-energy.org/data/yearly-electricity-data/)"
 )
 
-# Region ISO-3166 alpha-3 code -> annual-average intensity in gCO2e/kWh.
-# "location" is the physical grid average; "market" is a contractual-mix
-# placeholder (differs from location where renewable procurement is common).
+# Country ISO-3166 alpha-3 code -> annual-average intensity in gCO2e/kWh.
+# "market" equals "location": the harness claims no contractual instruments,
+# and without them or a residual mix the GHG Protocol Scope 2 Guidance falls
+# back to the grid average for the market-based figure.
 GRID_INTENSITY_G_PER_KWH: dict[str, dict[str, float]] = {
-    "IND": {"location": 713.0, "market": 713.0},
-    "USA": {"location": 369.0, "market": 300.0},
-    "DEU": {"location": 381.0, "market": 290.0},
-    "FRA": {"location": 56.0, "market": 52.0},
-    "SWE": {"location": 41.0, "market": 30.0},
+    "IND": {"location": 665.68, "market": 665.68},
+    "USA": {"location": 384.40, "market": 384.40},
+    "DEU": {"location": 334.12, "market": 334.12},
+    "FRA": {"location": 41.22, "market": 41.22},
+    "SWE": {"location": 35.58, "market": 35.58},
 }
 
 DEFAULT_REGION = "IND"
@@ -63,7 +60,7 @@ def intensities_for(region: str) -> dict[str, float]:
 
     if region not in GRID_INTENSITY_G_PER_KWH:
         known = ", ".join(sorted(GRID_INTENSITY_G_PER_KWH))
-        raise KeyError(f"region {region!r} not in placeholder table ({known})")
+        raise KeyError(f"region {region!r} not in bundled table ({known})")
     return dict(GRID_INTENSITY_G_PER_KWH[region])
 
 

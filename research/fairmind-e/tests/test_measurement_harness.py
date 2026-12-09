@@ -482,8 +482,10 @@ class DeterminismTest(unittest.TestCase):
 
 
 class GridIntensityTableTest(unittest.TestCase):
-    def test_placeholder_labeling_is_explicit(self):
-        self.assertIn("PLACEHOLDER", grid_intensity.DATA_SOURCE_NOTE)
+    def test_source_edition_is_recorded(self):
+        self.assertIn("Ember", grid_intensity.DATA_SOURCE_NOTE)
+        self.assertIn(str(grid_intensity.DATA_SOURCE_YEAR), grid_intensity.DATA_SOURCE_NOTE)
+        self.assertNotIn("PLACEHOLDER", grid_intensity.DATA_SOURCE_NOTE)
         self.assertEqual(len(grid_intensity.HOURLY_SHAPE_MULTIPLIERS), 24)
 
     def test_unknown_region_raises_instead_of_guessing(self):

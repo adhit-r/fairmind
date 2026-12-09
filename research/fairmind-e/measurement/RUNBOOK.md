@@ -89,9 +89,9 @@ runs and pass it as `--region` (default `IND`). It is used twice:
 - codecarbon's `OfflineEmissionsTracker(country_iso_code=...)`,
 - the bundled grid-intensity table in `measurement/grid_intensity.py`.
 
-The bundled table is PLACEHOLDER data (see its `DATA_SOURCE_NOTE`). Before
-the paper is written, replace it with an authoritative versioned source and
-record the edition. Supported placeholder regions: IND, USA, DEU, FRA, SWE.
+The bundled table holds Ember national annual averages (edition in its
+`DATA_SOURCE_NOTE`). Supported regions: IND, USA, DEU, FRA, SWE. The hourly
+shape used by `time_shift` is still a PLACEHOLDER.
 
 For the `manual_flop` method also review the two hardware assumptions:
 

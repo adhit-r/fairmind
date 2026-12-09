@@ -1,0 +1,54 @@
+name: Good First Issue
+description: Propose a task that is suitable for new contributors
+title: "[GOOD FIRST ISSUE]: "
+labels: ["good first issue", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        # Welcome New Contributors! 👋
+        
+        This issue is designed to be a great starting point for someone new to the FairMind codebase.
+  - type: textarea
+    id: description
+    attributes:
+      label: Task Description
+      description: What needs to be done? Be specific and encouraging!
+      placeholder: We need to implement a new feature that...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Implementation Steps
+      description: Break it down into clear, manageable steps.
+      placeholder: |
+        1. Locate the file `src/components/Button.tsx`
+        2. Add a new prop called `variant`
+        3. Update the styles to handle the new variant
+    validations:
+      required: true
+  - type: textarea
+    id: resources
+    attributes:
+      label: Resources & Pointers
+      description: Point them to relevant files, documentation, or similar examples in the codebase.
+      placeholder: |
+        - Relevant file: `apps/frontend/src/App.tsx`
+        - See how we did X in `apps/backend/api/users.py`
+        - [React Documentation](https://reactjs.org)
+    validations:
+      required: true
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Skills Needed
+      options:
+        - label: Basic Python
+        - label: Basic TypeScript/React
+        - label: Writing Tests
+  - type: markdown
+    attributes:
+      value: |
+        ## 🤝 Need Help?
+        Feel free to ask questions here! We are happy to help you get started.

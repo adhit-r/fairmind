@@ -283,8 +283,8 @@ def _manual_row(
     notes = (
         f"analytic FLOP model: {flops:.3e} FLOPs; assumed "
         f"{gflops_per_watt:g} GFLOP/s per watt, PUE {pue:g} (PLACEHOLDER "
-        f"assumptions); grid table {region} {grid_intensity.DATA_SOURCE_YEAR} "
-        "PLACEHOLDER"
+        f"assumptions); grid factor {region} Ember "
+        f"{grid_intensity.DATA_SOURCE_YEAR}"
     )
     return build_row(
         workload_id=module.WORKLOAD_ID,
