@@ -34,7 +34,6 @@ PINS=(
   'app/(dashboard)/compliance-dashboard/components/FrameworkCatalog.tsx:1'
   'app/(dashboard)/compliance-dashboard/page.tsx:1'
   'app/(dashboard)/compliance/workflows/[workflowId]/page.tsx:2'
-  'app/(dashboard)/status/page.tsx:1'
   'app/globals.css:1'
   'components/ErrorBoundary.tsx:1'
   'components/OrangeLogo.tsx:1'

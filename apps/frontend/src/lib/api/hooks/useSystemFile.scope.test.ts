@@ -29,13 +29,14 @@ function harness(initialKey: string) {
   const systems = new Map<string, ReturnType<typeof deferred<ApiResponse<unknown>>>>()
   let gatePath = ''
   const get = <T,>(path: string): Promise<ApiResponse<T>> => {
-    const match = path.match(/\/systems\/([^/?]+)$/)
+    const bare = path.split('?')[0]
+    const match = bare.match(/\/systems\/([^/?]+)$/)
     if (match) {
       const d = deferred<ApiResponse<unknown>>()
       systems.set(match[1], d)
       return d.promise as Promise<ApiResponse<T>>
     }
-    const gate = path.match(/\/gate\/([^/]+)\/latest$/)
+    const gate = bare.match(/\/gate\/([^/]+)\/latest$/)
     if (gate) {
       gatePath = path
       return Promise.resolve({
@@ -124,7 +125,7 @@ describe('system file scope', () => {
     assert.equal(view.file.policyGate?.allowed, false)
     assert.equal(view.file.policyGate?.blocking.length, 1)
     assert.equal(view.file.policyGate?.blocking[0].ruleTitle, 'MFA required')
-    assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-a/latest')
+    assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-a/latest?org_id=org-1')
     assert.equal(view.loading, false)
   })
 

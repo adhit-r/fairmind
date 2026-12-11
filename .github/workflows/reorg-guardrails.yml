@@ -5,11 +5,16 @@ on:
   push:
     branches: [ main, master, develop ]
 
+permissions:
+  contents: read
+
 jobs:
   archive-import-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Check archive imports
         run: bash tooling/check_no_archive_imports.sh
       - name: Check backend layer boundaries
