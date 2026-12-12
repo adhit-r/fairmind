@@ -11,6 +11,7 @@ import { needsPerson, usePackActions, useRun, useWorkflow, useWorkflowVersions, 
 import { FitWhenReady, KIND_LABEL, KindIcon, flowGraph, nodeTypes, type NodeState } from '@/components/packs/flow'
 import { BTN, BTN_P, Crumbs, EnginePill, ErrorNote, Heading, LABEL, LINE, Loading, MUTED, Pill, StatusPill, StagePill, cap, when } from '@/components/packs/parts'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemLink } from '@/components/workflow/SystemPicker'
 import { cn } from '@/lib/utils'
 
 export default function WorkflowPage() {
@@ -18,7 +19,9 @@ export default function WorkflowPage() {
   const { workflowId } = useParams<{ workflowId: string }>()
   const router = useRouter()
   const { startRun, createDraft } = usePackActions()
-  const { selectedSystem } = useSystemContext()
+  const { selectedSystem, systems } = useSystemContext()
+  // The system a new run goes to: the one the link names, else the selected one.
+  const target = systems.find((s) => s.id === (system ?? selectedSystem.id) && s.metadata?.source !== 'fallback')
   const wf = useWorkflow(system === '' ? undefined : workflowId, system)
   const versions = useWorkflowVersions(workflowId)
   const run = useRun(wf.data?.id === workflowId ? wf.data.latestRun?.id : undefined)
@@ -100,6 +103,7 @@ export default function WorkflowPage() {
     <div className="flex flex-col gap-[22px]">
       <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: w.pack.name, href: withPackSystem(`/compliance/packs/${encodeURIComponent(w.pack.id)}`, system) }, { label: w.name }]} />
       <Heading title={w.name} lead={w.description}>
+        {target && <SystemLink id={target.id} name={target.name} />}
         {last && <Link href={`/compliance/runs/${last.id}`} className={BTN}>Open latest run</Link>}
         <button type="button" className={BTN} onClick={edit} disabled={!w.installed || opening}>
           {opening ? 'Opening' : w.draft ? `Continue draft of version ${w.draft.version}` : 'Edit workflow'}

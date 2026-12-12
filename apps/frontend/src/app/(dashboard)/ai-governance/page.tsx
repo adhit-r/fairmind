@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IconAlertTriangle, IconArrowRight, IconLeaf, IconLockCheck, IconRefresh } from '@tabler/icons-react'
 
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemPicker } from '@/components/workflow/SystemPicker'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -172,9 +173,11 @@ export default function AIGovernancePage() {
             AI Governance Assurance
           </h1>
           <p className="mt-2 max-w-[72ch] text-sm font-medium text-[var(--fm-ink2)]">
-            Review the selected system&apos;s framework scope, explicit blockers, and evidence-backed control state before making an assurance decision.
+            Review the system&apos;s framework scope, explicit blockers, and evidence-backed control state before making an assurance decision.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+        <SystemPicker />
         <Button
           type="button"
           variant="neutral"
@@ -184,6 +187,7 @@ export default function AIGovernancePage() {
           <IconRefresh aria-hidden="true" />
           Refresh overview
         </Button>
+        </div>
       </header>
 
       {assuranceBase.resolvedAssignments.length > 0 ? (

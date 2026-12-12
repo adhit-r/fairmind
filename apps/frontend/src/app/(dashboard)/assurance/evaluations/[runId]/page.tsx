@@ -7,6 +7,7 @@ import { EvidenceTrustPanel } from '@/components/evaluations/EvidenceTrustPanel'
 import { EvaluationWorkbenchStatusNotice } from '@/components/evaluations/EvaluationWorkbenchStatusNotice'
 import { FramedIcon } from '@/components/ui/FramedIcon'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemLink, useLinkedSystem } from '@/components/workflow/SystemPicker'
 import { useOrg } from '@/context/OrgContext'
 import {
   StaleEvaluationWorkbenchResultError,
@@ -38,6 +39,7 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
   const { runId } = use(params)
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const { selectedSystem, loading: systemLoading } = useSystemContext()
+  useLinkedSystem()
   const realSystem = selectedSystem.metadata?.source === 'fallback' ? undefined : selectedSystem
   const workbench = useEvaluationWorkbenchV2(
     ASSURANCE_V2_RUN_UI_ENABLED ? selectedOrg?.id : undefined,
@@ -156,6 +158,7 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
             <p className="text-xs font-semibold uppercase tracking-wide text-[var(--fm-ink2)]">Assurance preview</p>
             <h1 className="text-3xl font-semibold tracking-[-0.02em]">Evidence trust panel</h1>
             <p className="mt-1 break-all font-mono text-xs font-bold text-[var(--fm-ink2)]">{runId}</p>
+            {realSystem && <div className="mt-3"><SystemLink id={realSystem.id} name={realSystem.name} /></div>}
           </div>
         </div>
       </header>

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { IconRefresh } from '@tabler/icons-react'
 
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemPicker } from '@/components/workflow/SystemPicker'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -187,9 +188,11 @@ export default function ComplianceDashboardPage() {
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#0B7659]">Governance workbench</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Frameworks &amp; Controls</h1>
           <p className="mt-2 max-w-[70ch] text-sm font-medium text-[var(--fm-ink2)]">
-            Activate a version for {selectedSystem.name}, assign control work, and inspect the evidence trail before review.
+            Activate a framework version, assign control work, and inspect the evidence trail before review.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+        <SystemPicker />
         <Button
           type="button"
           variant="neutral"
@@ -199,6 +202,7 @@ export default function ComplianceDashboardPage() {
           <IconRefresh aria-hidden="true" />
           Refresh workbench
         </Button>
+        </div>
       </header>
 
       <div className="flex flex-wrap gap-x-6 gap-y-2 border border-[var(--fm-line)] bg-[var(--fm-bg)] px-4 py-3 text-sm">
