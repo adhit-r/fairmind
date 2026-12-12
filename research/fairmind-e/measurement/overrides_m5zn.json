@@ -1,0 +1,7 @@
+{
+  "_comment": "Workload scaling for the AWS m5zn.metal bare-metal host (Xeon Platinum 8252C, 2 sockets, 48 vCPU, RAPL readable), 2026-12-12. Timing pass with overrides_m4.json: W1 569.8s, W2 73.3s, W3 79.2s, W4 90.1s. W1 and W4 scaled to about 80s; W2 and W3 kept. Linear repeat knobs only.",
+  "classical_ml_training": {"repeats": 73},
+  "transformer_finetune": {"steps": 4000},
+  "rag_inference": {"repeats": 11},
+  "batch_embeddings": {"repeats": 48}
+}
