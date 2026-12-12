@@ -2,6 +2,7 @@
 
 import '@/astryx/pages/discovery.css'
 import '@/astryx/pages/tasks.css'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useMemo, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -121,6 +122,7 @@ const REVIEW = [
 
 /** A plan with no admin API: the admin describes the workspace once, and FairMind asks again on the review cadence. */
 function WorkspaceForm({ kind, existing, onDone, onSwitch }: { kind: IntegrationKind; existing?: Integration; onDone: () => void; onSwitch: (k: IntegrationKind) => void }) {
+  const orgId = useOrgId()
   const spec = SOURCES[kind]
   const chatgpt = kind === 'chatgpt_workspace'
   const assistant = chatgpt ? 'custom GPT' : 'project'
@@ -166,8 +168,8 @@ function WorkspaceForm({ kind, existing, onDone, onSwitch }: { kind: Integration
       }
       const source = existing
         ? await updateSource(existing.id, { name: f('name'), config })
-        : await createSource({ kind, name: f('name') || spec.label, config })
-      await syncSource(source.id).catch(() => undefined)
+        : await createSource({ kind, name: f('name') || spec.label, config }, orgId)
+      await syncSource(source.id, orgId).catch(() => undefined)
       onDone()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not save the workspace')
@@ -308,6 +310,7 @@ function VendorTiles({ kind, onSwitch, connected }: { kind: IntegrationKind; onS
 }
 
 function Setup({ kind, existing, onDone, onSwitch, connected }: { kind: IntegrationKind; existing?: Integration; onDone: () => void; onSwitch: (k: IntegrationKind) => void; connected: Set<string> }) {
+  const orgId = useOrgId()
   const spec = SOURCES[kind]
   const [v, setV] = useState<Record<string, string>>({
     name: existing?.name ?? spec.label,
@@ -338,7 +341,7 @@ function Setup({ kind, existing, onDone, onSwitch, connected }: { kind: Integrat
     setBusy('preview')
     setErr(null)
     try {
-      setPreview(await previewSource(body()))
+      setPreview(await previewSource(body(), orgId))
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'FairMind could not read that source')
     } finally {
@@ -362,14 +365,14 @@ function Setup({ kind, existing, onDone, onSwitch, connected }: { kind: Integrat
           token: f('token') || undefined,
           clear_token: clearToken,
         })
-        if (!logs) await syncSource(existing.id).catch(() => undefined)
+        if (!logs) await syncSource(existing.id, orgId).catch(() => undefined)
       } else {
-        const created = await createSource(body())
+        const created = await createSource(body(), orgId)
         // The first read happens now, so the Sources view opens with real data rather than a wait.
         if (logs) {
-          if (file) await uploadLogs(created.id, await file.text())
+          if (file) await uploadLogs(created.id, await file.text(), orgId)
         } else {
-          await syncSource(created.id).catch(() => undefined) // a failed first read shows on the Sources view
+          await syncSource(created.id, orgId).catch(() => undefined) // a failed first read shows on the Sources view
         }
       }
       onDone()

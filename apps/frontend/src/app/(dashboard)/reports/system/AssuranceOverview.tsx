@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'next/navigation'
 
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { BTN, BTN_P, ErrorNote, LABEL, Loading, MUTED, Pill } from '@/components/packs/parts'
 import { useOrg } from '@/context/OrgContext'
 import {
@@ -62,7 +63,7 @@ export default function ReportsPage() {
   const searchParams = useSearchParams()
   const { selectedOrg } = useOrg()
   const { selectedSystem: contextSystem, systems, loading: systemsLoading, error: systemLoadError, refreshSystems } = useSystemContext()
-  const requested = searchParams.get('system') ?? undefined
+  const requested = recordParam(searchParams, 'system')
   const selectedSystem = requested === undefined ? contextSystem
     : systems.find(({ id, metadata }) => id === requested && metadata?.source !== 'fallback') ?? { ...contextSystem, id: '', name: '' }
   const systemsError = systemLoadError || (!systemsLoading && requested !== undefined && !selectedSystem.id

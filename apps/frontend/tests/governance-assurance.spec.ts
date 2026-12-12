@@ -1044,7 +1044,7 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await expect(report.getByRole('link', { name: 'Review evidence mappings' })).toHaveCount(0)
 
   await page.goto('/audit-reports')
-  await expect(page).toHaveURL(/\/reports\/system$/)
+  await expect(page).toHaveURL(/\/reports\/system\?view=assurance$/)
   await page.goto('/compliance/dashboard')
   await expect(page).toHaveURL(/\/compliance-dashboard$/)
   await page.goto('/remediation-wizard')

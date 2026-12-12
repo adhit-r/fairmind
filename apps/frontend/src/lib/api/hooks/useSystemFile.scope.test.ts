@@ -29,13 +29,14 @@ function harness(initialKey: string) {
   const systems = new Map<string, ReturnType<typeof deferred<ApiResponse<unknown>>>>()
   let gatePath = ''
   const get = <T,>(path: string): Promise<ApiResponse<T>> => {
-    const match = path.match(/\/systems\/([^/?]+)$/)
+    const bare = path.split('?')[0]
+    const match = bare.match(/\/systems\/([^/?]+)$/)
     if (match) {
       const d = deferred<ApiResponse<unknown>>()
       systems.set(match[1], d)
       return d.promise as Promise<ApiResponse<T>>
     }
-    const gate = path.match(/\/gate\/([^/]+)\/latest$/)
+    const gate = bare.match(/\/gate\/([^/]+)\/latest$/)
     if (gate) {
       gatePath = path
       return Promise.resolve({
@@ -124,7 +125,7 @@ describe('system file scope', () => {
     assert.equal(view.file.policyGate?.allowed, false)
     assert.equal(view.file.policyGate?.blocking.length, 1)
     assert.equal(view.file.policyGate?.blocking[0].ruleTitle, 'MFA required')
-    assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-a/latest')
+    assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-a/latest?org_id=org-1')
     assert.equal(view.loading, false)
   })
 
@@ -135,13 +136,15 @@ describe('system file scope', () => {
     assert.equal(systemFileAwaitsOrg(false, null), false)
   })
 
-  test('scopes the evaluation runs to the organisation, as every packs route requires', async () => {
+  test('fetches all system file records in the selected organisation', async () => {
     const paths: string[] = []
     const get = <T,>(path: string): Promise<ApiResponse<T>> => {
       paths.push(path)
-      return Promise.resolve({ success: true, data: (path.endsWith('/systems/system-a') ? { id: 'system-a' } : []) as T })
+      return Promise.resolve({ success: true, data: (path.split('?')[0].endsWith('/systems/system-a') ? { id: 'system-a' } : []) as T })
     }
     await loadSystemFile(get, 'system-a', SYSTEM_A, () => {}, 'org-1')
     assert.ok(paths.includes('/api/v1/packs/systems/system-a/evaluation-runs?org_id=org-1'))
+    assert.ok(paths.includes('/api/v1/ai-governance/systems/system-a/gate?org_id=org-1'))
+    assert.ok(paths.every((path) => new URL(path, 'http://localhost').searchParams.get('org_id') === 'org-1'))
   })
 })

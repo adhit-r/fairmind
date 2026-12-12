@@ -317,7 +317,7 @@ function ClauseView() {
                     {group.reqs.map((r) => {
                       const row = cells.get(r.key) ?? []
                       const checks = row.flatMap((c) => c?.checks ?? [])
-                      const evidence = new Set(checks.flatMap((c) => c.evidenceId ? [c.evidenceId] : [])).size
+                      const evidence = new Set(checks.flatMap((c) => c.fails || c.cell === 'fails' ? c.failureEvidenceIds ?? [] : c.evidenceId ? [c.evidenceId] : [])).size
                       const stale = checks.filter((c) => c.stale).length
                       return (
                         <tr key={r.key}>

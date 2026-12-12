@@ -88,6 +88,9 @@ ALWAYS = (
     "033_saved_boards.sql",
     "036_shared_views.sql",
     "037_ledger.sql",
+    "038_system_assurance_report_definitions.sql",
+    "039_system_assurance_schedules.sql",
+    "040_system_assurance_review_assignments.sql",
 )
 
 

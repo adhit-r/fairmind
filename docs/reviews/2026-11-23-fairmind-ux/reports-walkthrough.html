@@ -1,0 +1,873 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" /><meta
+      name="viewport"
+      content="width=device-width,initial-scale=1"
+    /><title>Reports walkthrough · FairMind</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #172723;
+        --muted: #52615b;
+        --line: #aab6ae;
+        --teal: #005b4d;
+        --paper: #faf9f4;
+        --card: #fffefa;
+        --pale: #e5efe8;
+        --warn: #85431d;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          16px/1.5 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      a {
+        color: var(--teal);
+        text-underline-offset: 3px;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+      a:focus-visible,
+      button:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #b75b12;
+        outline-offset: 3px;
+      }
+      .wrap {
+        width: min(1100px, 100%);
+        padding-inline: clamp(16px, 4vw, 52px);
+        margin: auto;
+      }
+      .mast {
+        border-bottom: 2px solid var(--ink);
+        background: var(--card);
+      }
+      .mast .wrap,
+      .row,
+      .foot,
+      .actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .mast .wrap {
+        padding-block: 13px;
+        font-size: 0.85rem;
+      }
+      .brand {
+        font-weight: 800;
+        letter-spacing: -0.03em;
+      }
+      .trail {
+        font-size: 0.86rem;
+        color: var(--muted);
+        margin: 26px 0 4px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(2.25rem, 5vw, 3.5rem);
+        line-height: 1.15;
+        letter-spacing: -0.06em;
+      }
+      h2 {
+        font-size: clamp(1.4rem, 3vw, 1.95rem);
+        line-height: 1.2;
+        letter-spacing: -0.04em;
+      }
+      h3 {
+        font-size: 1.04rem;
+        line-height: 1.35;
+      }
+      main {
+        margin-bottom: 45px;
+      }
+      .tabs {
+        display: flex;
+        gap: 3px;
+        border-bottom: 2px solid var(--ink);
+        margin: 22px 0 28px;
+      }
+      .tabs button {
+        background: none;
+        color: var(--muted);
+        border: 0;
+        border-bottom: 4px solid transparent;
+        padding: 10px 17px;
+        font-weight: 650;
+      }
+      .tabs button[aria-current="page"] {
+        border-color: var(--teal);
+        color: var(--teal);
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button.btn,
+      .btn {
+        background: var(--card);
+        border: 1.5px solid var(--ink);
+        color: var(--ink);
+        font-weight: 650;
+        padding: 8px 14px;
+        border-radius: 3px;
+        min-height: 42px;
+      }
+      button.primary {
+        background: var(--teal);
+        color: white;
+        border-color: var(--teal);
+        box-shadow: 2px 2px 0 var(--ink);
+      }
+      .card {
+        background: var(--card);
+        border: 1.5px solid var(--ink);
+        padding: clamp(17px, 3vw, 29px);
+        margin: 18px 0;
+      }
+      .muted,
+      small {
+        color: var(--muted);
+      }
+      .sub {
+        margin-top: 6px;
+        color: var(--muted);
+      }
+      .meta,
+      .status {
+        font-size: 0.82rem;
+        font-weight: 660;
+      }
+      .status {
+        display: inline-block;
+        border: 1px solid #7a9b88;
+        background: var(--pale);
+        color: #174c39;
+        padding: 2px 8px;
+        border-radius: 3px;
+      }
+      .status.warn {
+        color: var(--warn);
+        background: #fff1df;
+        border-color: #cb9a64;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 22px;
+      }
+      .wide {
+        grid-column: 1/-1;
+      }
+      fieldset {
+        border: 0;
+        padding: 0;
+        margin: 0;
+      }
+      legend,
+      label.cap {
+        display: block;
+        font-weight: 700;
+        margin-bottom: 6px;
+      }
+      .check {
+        display: flex;
+        gap: 8px;
+        align-items: baseline;
+        margin: 6px 0;
+      }
+      .check input {
+        accent-color: var(--teal);
+      }
+      select,
+      textarea {
+        display: block;
+        width: 100%;
+        max-width: 580px;
+        border: 1px solid var(--ink);
+        padding: 9px;
+        background: white;
+        color: var(--ink);
+        border-radius: 3px;
+      }
+      textarea {
+        min-height: 84px;
+      }
+      .steps {
+        display: flex;
+        gap: 8px 18px;
+        flex-wrap: wrap;
+        list-style: none;
+        padding: 0;
+        margin: 0 0 18px;
+        color: var(--muted);
+        font-size: 0.84rem;
+      }
+      .steps [aria-current="step"] {
+        color: var(--teal);
+        font-weight: 750;
+      }
+      .foot {
+        border-top: 1px solid var(--line);
+        margin-top: 22px;
+        padding-top: 18px;
+      }
+      .actions {
+        justify-content: flex-start;
+      }
+      .record {
+        padding: 15px 0;
+        border-top: 1px solid var(--line);
+      }
+      .record:first-child {
+        border-top: 0;
+      }
+      .record .meta {
+        margin-top: 5px;
+        color: var(--muted);
+      }
+      .scope {
+        padding: 10px 14px;
+        border-left: 4px solid var(--teal);
+        background: var(--pale);
+        margin: 15px 0;
+      }
+      .facts {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 15px;
+        margin: 15px 0;
+      }
+      .facts dt {
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+      .facts dd {
+        margin: 2px 0;
+        font-weight: 650;
+      }
+      .note {
+        font-size: 0.85rem;
+      }
+      .footnote {
+        border-top: 1px solid var(--line);
+        padding-block: 15px;
+        color: var(--muted);
+        font-size: 0.84rem;
+      }
+      .gap {
+        margin-top: 18px;
+      }
+      .summary {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      h2:focus {
+        outline: 0;
+      }
+      .skip {
+        position: absolute;
+        top: -70px;
+        background: white;
+        padding: 8px;
+      }
+      .skip:focus {
+        top: 5px;
+      }
+      @media (max-width: 650px) {
+        .cols,
+        .facts {
+          grid-template-columns: 1fr;
+        }
+        .facts {
+          gap: 7px;
+        }
+        .facts div {
+          display: flex;
+          gap: 9px;
+          justify-content: space-between;
+        }
+        .facts dd {
+          margin: 0;
+          text-align: right;
+        }
+        .tabs button {
+          padding: 9px 11px;
+        }
+        .mast .wrap {
+          gap: 5px;
+        }
+        .tabs {
+          margin-bottom: 20px;
+        }
+        .row {
+          align-items: flex-start;
+        }
+        .card {
+          padding: 16px;
+        }
+        .whole {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to reports</a>
+    <header class="mast"
+      ><div class="wrap"
+        ><span class="brand">FairMind</span
+        ><span>Design walkthrough · fictional data</span
+        ><a href="index.html">Back to UX audit</a></div
+      ></header
+    >
+    <main id="main" class="wrap"
+      ><p class="trail">Example workspace / Reports &amp; evidence</p
+      ><h1>Reports</h1>
+      <nav class="tabs" aria-label="Reports"
+        ><button type="button" data-nav="library">Library</button
+        ><button type="button" data-nav="history">History</button
+        ><button type="button" data-nav="schedules">Schedules</button></nav
+      ><section id="panel" aria-label="Report workspace"></section
+    ></main>
+    <footer class="wrap footnote"
+      >Illustrative records as of 23 Nov 2026. Changes last for this page visit.
+      No files, emails or scheduled jobs are created.</footer
+    >
+    <script>
+      "use strict";
+      const panel = document.getElementById("panel");
+      const periods = { nov: "1–22 Nov 2026", oct: "1–31 Oct 2026" };
+      const sections = {
+        controls: "Control evidence",
+        monitoring: "Monitoring evidence",
+      };
+      const records = [
+        {
+          id: "EV-18",
+          period: "oct",
+          section: "controls",
+          name: "Review of claims routing",
+          date: "12 Oct 2026",
+          origin: "Reviewer assessment",
+          state: "Accepted",
+          detail:
+            "The reviewer approved the routing control after inspecting ten example cases.",
+        },
+        {
+          id: "EV-21",
+          period: "oct",
+          section: "monitoring",
+          name: "Routing error sample",
+          date: "27 Oct 2026",
+          origin: "Evaluation run",
+          state: "Measured",
+          detail: "Recorded error rate was 2 in 100 example claims.",
+        },
+        {
+          id: "EV-31",
+          period: "nov",
+          section: "controls",
+          name: "Routing threshold change",
+          date: "6 Nov 2026",
+          origin: "Reviewer assessment",
+          state: "Accepted",
+          detail:
+            "The reviewer accepted the updated threshold and recorded the change.",
+        },
+        {
+          id: "EV-34",
+          period: "nov",
+          section: "monitoring",
+          name: "Weekly monitoring sample",
+          date: "16 Nov 2026",
+          origin: "Scheduled evidence request",
+          state: "Unavailable",
+          detail:
+            "No monitoring sample was received for the requested week. Drift remains unknown.",
+        },
+      ];
+      const reviewer = "Avery Shah";
+      const esc = (value) =>
+        String(value).replace(
+          /[&<>"']/g,
+          (char) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[char],
+        );
+      const newDraft = () => ({
+        period: "nov",
+        parts: ["controls", "monitoring"],
+        summary: "",
+        accepted: false,
+      });
+      let draft = newDraft(),
+        nav = "library",
+        step = "browse",
+        draftStep = null,
+        current = 1;
+      let schedule = {
+        cadence: "monthly",
+        zone: "Asia/Kolkata",
+        recipient: "assurance@example.invalid",
+      };
+      let scheduleEdit = { ...schedule };
+      const referenceTime = new Date("2026-11-23T12:00:00Z");
+      function nextOccurrence(s) {
+        const local = new Intl.DateTimeFormat("en-GB", {
+          timeZone: s.zone,
+          year: "numeric",
+          month: "numeric",
+          day: "numeric",
+          hour: "numeric",
+          hourCycle: "h23",
+          minute: "numeric",
+        });
+        const parts = Object.fromEntries(
+          local
+            .formatToParts(referenceTime)
+            .map((part) => [part.type, part.value]),
+        );
+        const day = new Date(
+          Date.UTC(+parts.year, +parts.month - 1, +parts.day),
+        );
+        if (+parts.hour >= 9) day.setUTCDate(day.getUTCDate() + 1);
+        while (
+          s.cadence === "weekly"
+            ? day.getUTCDay() !== 1
+            : day.getUTCDate() !== 1
+        )
+          day.setUTCDate(day.getUTCDate() + 1);
+        return day.toLocaleDateString("en-GB", {
+          timeZone: "UTC",
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        });
+      }
+      const versions = [
+        {
+          id: 1,
+          period: "oct",
+          parts: ["controls", "monitoring"],
+          summary:
+            "October includes a reviewed routing control and a measured monitoring sample.",
+          reviewer,
+          date: "2 Nov 2026",
+          records: records
+            .filter((r) => r.period === "oct")
+            .map((r) => ({ ...r })),
+        },
+      ];
+      const byScope = (d) =>
+        records.filter(
+          (r) => r.period === d.period && d.parts.includes(r.section),
+        );
+      const tag = (t) =>
+        '<span class="status' +
+        (["Unavailable", "Awaiting review", "Held"].includes(t)
+          ? " warn"
+          : "") +
+        '">' +
+        esc(t) +
+        "</span>";
+      const button = (id, label, primary = false) =>
+        '<button class="btn' +
+        (primary ? " primary" : "") +
+        '" type="button" data-act="' +
+        id +
+        '">' +
+        label +
+        "</button>";
+      const heading = (h, sub = "") =>
+        '<h2 tabindex="-1">' +
+        h +
+        "</h2>" +
+        (sub ? '<p class="sub">' + sub + "</p>" : "");
+      const steps = (active) =>
+        '<ol class="steps" aria-label="Preparation steps">' +
+        ["Scope", "Evidence preview", "Human review", "Approved version"]
+          .map(
+            (s, i) =>
+              "<li" +
+              (i === active ? ' aria-current="step"' : "") +
+              ">" +
+              (i + 1) +
+              ". " +
+              s +
+              "</li>",
+          )
+          .join("") +
+        "</ol>";
+      const details = (d) =>
+        '<p class="scope">Claims triage · ' +
+        periods[d.period] +
+        "<br><small>" +
+        d.parts.map((k) => sections[k]).join(" · ") +
+        "</small></p>";
+      function recordList(rows) {
+        return rows
+          .map(
+            (r) =>
+              '<article class="record"><div class="row"><h3>' +
+              esc(r.name) +
+              "</h3>" +
+              tag(r.state) +
+              '</div><p class="meta">' +
+              esc(r.id) +
+              " · " +
+              esc(r.date) +
+              " · " +
+              esc(r.origin) +
+              "</p><p>" +
+              esc(r.detail) +
+              "</p></article>",
+          )
+          .join("");
+      }
+      function library() {
+        if (step === "browse")
+          return (
+            heading(
+              "Report library",
+              "Choose the document you need to prepare.",
+            ) +
+            '<article class="card"><div class="row"><div><h3>System assurance report</h3><p class="sub">Review one system’s controls, monitoring evidence and gaps for a chosen period.</p></div>' +
+            (draftStep
+              ? button("resume", "Resume draft", true)
+              : button("start", "Prepare report", true)) +
+            '</div><div class="foot"><small>For system owners and assurance reviewers</small><small>Available system · Claims triage</small></div></article>'
+          );
+        if (step === "scope")
+          return (
+            steps(0) +
+            heading("Choose report scope") +
+            '<div class="card"><div class="cols"><div><h3>System</h3><p>Claims triage</p><small>The only system in this example workspace.</small></div><div><label class="cap" for="period">Evidence period</label><select id="period">' +
+            Object.entries(periods)
+              .map(
+                ([k, v]) =>
+                  '<option value="' +
+                  k +
+                  '"' +
+                  (k === draft.period ? " selected" : "") +
+                  ">" +
+                  v +
+                  "</option>",
+              )
+              .join("") +
+            '</select></div><fieldset class="wide"><legend>Report sections</legend>' +
+            Object.entries(sections)
+              .map(
+                ([k, v]) =>
+                  '<label class="check"><input type="checkbox" name="part" value="' +
+                  k +
+                  '"' +
+                  (draft.parts.includes(k) ? " checked" : "") +
+                  "> " +
+                  v +
+                  "</label>",
+              )
+              .join("") +
+            '</fieldset></div><div class="foot">' +
+            button("library", "Back to library") +
+            button("preview", "Preview evidence", true) +
+            "</div></div>"
+          );
+        if (step === "preview")
+          return (
+            steps(1) +
+            heading(
+              "Evidence preview",
+              "Review the records included in this version.",
+            ) +
+            details(draft) +
+            '<div class="card">' +
+            recordList(byScope(draft)) +
+            '<div class="foot">' +
+            button("scope", "Change scope") +
+            button("review", "Continue to review", true) +
+            "</div></div>"
+          );
+        return (
+          steps(2) +
+          heading(
+            "Review report",
+            "Read the source records and approve the summary shown below.",
+          ) +
+          details(draft) +
+          '<div class="card"><p class="meta">Illustrative reviewer · ' +
+          reviewer +
+          '</p><details class="gap"><summary>Included records (' +
+          byScope(draft).length +
+          ")</summary>" +
+          recordList(byScope(draft)) +
+          '</details><div class="gap"><label class="cap" for="summary">Reviewer summary</label><textarea id="summary" maxlength="800">' +
+          esc(draft.summary) +
+          '</textarea></div><label class="check gap"><input id="approval" type="checkbox"' +
+          (draft.accepted ? " checked" : "") +
+          '> I reviewed the evidence and disclosed its gaps.</label><div class="foot">' +
+          button("preview", "Back to evidence") +
+          button("approve", "Approve example version", true) +
+          "</div></div>"
+        );
+      }
+      function history() {
+        if (step === "version") {
+          const v = versions.find((x) => x.id === current);
+          return (
+            steps(3) +
+            heading("Approved version " + v.id, "System assurance report") +
+            details(v) +
+            '<div class="card"><div class="row"><h3>Approved snapshot</h3>' +
+            tag("Approved") +
+            '</div><p class="meta gap">' +
+            esc(v.reviewer) +
+            " · " +
+            esc(v.date) +
+            '</p><p class="gap summary">' +
+            esc(v.summary) +
+            '</p><div class="gap">' +
+            recordList(v.records) +
+            '</div><div class="foot">' +
+            button("history", "Back to history") +
+            button(
+              "new",
+              draftStep ? "Resume draft" : "Prepare another report",
+            ) +
+            "</div></div>"
+          );
+        }
+        return (
+          heading(
+            "Report history",
+            "Approved versions retain the evidence and narrative reviewed at the time.",
+          ) +
+          '<div class="card">' +
+          versions
+            .slice()
+            .reverse()
+            .map(
+              (v) =>
+                '<article class="record"><div class="row"><div><h3>System assurance report · v' +
+                v.id +
+                "</h3><p>Claims triage · " +
+                periods[v.period] +
+                '</p><p class="meta">Approved ' +
+                esc(v.date) +
+                " · " +
+                esc(v.reviewer) +
+                "</p></div>" +
+                button("version-" + v.id, "View version " + v.id) +
+                "</div></article>",
+            )
+            .join("") +
+          "</div>"
+        );
+      }
+      function schedules() {
+        const next = nextOccurrence(schedule);
+        return (
+          heading(
+            "Report schedules",
+            "Review a recurring report and its last example run.",
+          ) +
+          '<div class="card"><div class="row"><div><h3>System assurance report</h3><p class="sub">Claims triage · Previous complete ' +
+          (schedule.cadence === "weekly" ? "week" : "month") +
+          "</p></div>" +
+          tag("Example schedule") +
+          '</div><div class="cols gap"><div><label class="cap" for="cadence">Recurrence</label><select id="cadence"><option value="monthly"' +
+          (scheduleEdit.cadence === "monthly" ? " selected" : "") +
+          '>Monthly · first day</option><option value="weekly"' +
+          (scheduleEdit.cadence === "weekly" ? " selected" : "") +
+          '>Weekly · Monday</option></select></div><div><label class="cap" for="zone">Time zone</label><select id="zone">' +
+          ["Asia/Kolkata", "Europe/London"]
+            .map(
+              (z) =>
+                "<option" +
+                (scheduleEdit.zone === z ? " selected" : "") +
+                ">" +
+                z +
+                "</option>",
+            )
+            .join("") +
+          '</select></div></div><div class="gap">' +
+          button("saveSchedule", "Save schedule changes") +
+          '</div><p class="note gap">Saved schedule as of 23 Nov 2026 at 12:00 UTC. Occurrences use the chosen local time zone.</p><dl class="facts"><div><dt>Next occurrence</dt><dd>' +
+          next +
+          "</dd></div><div><dt>Local time</dt><dd>09:00 · " +
+          schedule.zone +
+          "</dd></div><div><dt>Recipient</dt><dd>" +
+          schedule.recipient +
+          '</dd></div></dl></div><div class="card"><h3>Previous example run</h3><p class="sub">1 Nov 2026 · October evidence · Claims triage</p><dl class="facts"><div><dt>Generation</dt><dd>' +
+          tag("Draft generated") +
+          "</dd></div><div><dt>Approval</dt><dd>" +
+          tag("Awaiting review") +
+          "</dd></div><div><dt>Delivery</dt><dd>" +
+          tag("Held") +
+          '</dd></div></dl><p class="note">Delivery requires approval of this scheduled draft. Library versions are tracked separately.</p></div>'
+        );
+      }
+      function render(focus = true) {
+        document.querySelectorAll("[data-nav]").forEach((b) => {
+          if (b.dataset.nav === nav) b.setAttribute("aria-current", "page");
+          else b.removeAttribute("aria-current");
+        });
+        panel.innerHTML =
+          nav === "library"
+            ? library()
+            : nav === "history"
+              ? history()
+              : schedules();
+        const p = panel.querySelector("[data-act=preview]");
+        if (p && step === "scope") p.disabled = !draft.parts.length;
+        const a = panel.querySelector("[data-act=approve]");
+        if (a) a.disabled = !draft.accepted || !draft.summary.trim();
+        const save = panel.querySelector("[data-act=saveSchedule]");
+        if (save) save.disabled = !scheduleChanged();
+        if (focus) panel.querySelector("h2")?.focus();
+      }
+      function scheduleChanged() {
+        return (
+          schedule.cadence !== scheduleEdit.cadence ||
+          schedule.zone !== scheduleEdit.zone
+        );
+      }
+      function rememberDraft() {
+        if (nav === "library" && ["scope", "preview", "review"].includes(step))
+          draftStep = step;
+      }
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.nav) {
+          rememberDraft();
+          nav = b.dataset.nav;
+          step = "browse";
+          scheduleEdit = { ...schedule };
+          render();
+          return;
+        }
+        const action = b.dataset.act;
+        if (!action) return;
+        if (action.startsWith("version-")) {
+          current = Number(action.slice(8));
+          step = "version";
+          nav = "history";
+        } else if (action === "history" || action === "library") {
+          rememberDraft();
+          nav = action;
+          step = "browse";
+        } else if (action === "resume" && draftStep) {
+          nav = "library";
+          step = draftStep;
+        } else if (action === "saveSchedule") {
+          schedule = { ...scheduleEdit };
+          render(false);
+          panel.querySelector("h2").focus();
+          return;
+        } else if (action === "start" || action === "new") {
+          nav = "library";
+          if (draftStep) {
+            step = draftStep;
+          } else {
+            draft = newDraft();
+            step = "scope";
+          }
+        } else if (action === "approve") {
+          if (!draft.accepted || !draft.summary.trim()) return;
+          current = versions.length + 1;
+          versions.push({
+            id: current,
+            period: draft.period,
+            parts: [...draft.parts],
+            summary: draft.summary.trim(),
+            reviewer,
+            date: "23 Nov 2026",
+            records: byScope(draft).map((r) => ({ ...r })),
+          });
+          draftStep = null;
+          nav = "history";
+          step = "version";
+        } else {
+          step = action;
+          if (action === "review" && !draft.summary) {
+            const rows = byScope(draft),
+              gaps = rows.filter((r) => r.state === "Unavailable");
+            draft.summary =
+              "Claims triage has " +
+              (rows.length - gaps.length) +
+              " available evidence " +
+              (rows.length - gaps.length === 1 ? "record" : "records") +
+              " for this scope." +
+              (gaps.length
+                ? " The weekly monitoring sample is unavailable."
+                : " All selected records are available.");
+          }
+        }
+        render();
+      });
+      panel.addEventListener("change", (e) => {
+        const el = e.target;
+        if (el.id === "period" || el.name === "part") {
+          draft.period = document.getElementById("period").value;
+          draft.parts = Array.from(
+            panel.querySelectorAll("[name=part]:checked"),
+            (c) => c.value,
+          );
+          draft.summary = "";
+          draft.accepted = false;
+          panel.querySelector("[data-act=preview]").disabled =
+            !draft.parts.length;
+        } else if (el.id === "approval") {
+          draft.accepted = el.checked;
+          panel.querySelector("[data-act=approve]").disabled =
+            !draft.accepted || !draft.summary.trim();
+        } else if (el.id === "cadence" || el.id === "zone") {
+          scheduleEdit[el.id] = el.value;
+          panel.querySelector("[data-act=saveSchedule]").disabled =
+            !scheduleChanged();
+        }
+      });
+      panel.addEventListener("input", (e) => {
+        if (e.target.id === "summary") {
+          draft.summary = e.target.value;
+          draft.accepted = false;
+          document.getElementById("approval").checked = false;
+          panel.querySelector("[data-act=approve]").disabled = true;
+        }
+      });
+      render(false);
+    </script></body
+  ></html
+>

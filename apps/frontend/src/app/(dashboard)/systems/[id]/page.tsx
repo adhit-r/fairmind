@@ -26,6 +26,10 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
+import { recordParam } from '@/lib/assurance/evaluationLinks'
+import { CheckEvidenceLinks } from '@/components/workflow/CheckEvidenceLinks'
+import { HomeFailureEvidence, useHomeFailureRecord } from '@/components/workflow/HomeFailureEvidence'
 import { Button as Pill } from '@/components/ui/button'
 import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
@@ -52,6 +56,7 @@ import { LeavesOpen } from './LeavesOpen'
 import { HASH_PANEL, VerdictExplainer, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
 import { RetiredCard, VersionsCard } from './Lifecycle'
 import { useRetirement, useSystemChanges } from '@/lib/api/hooks/useLifecycle'
+import { SystemReviewHistory, SystemReviewTrail } from './SystemReviewTrail'
 
 // Environmental is left out: an attestation would shadow any later assessment, which the path recommends instead.
 const ATTESTABLE = new Set<string>(['data_governance', 'human_oversight', 'monitoring'])
@@ -72,7 +77,7 @@ const READINESS_LABEL: Record<string, string> = {
 const REQUEST_TONE = { not_requested: 'neutral', pending: 'orange', approved: 'green', rejected: 'red' } as const
 
 type Panel =
-  | { kind: 'monitoring' }
+  | { kind: 'monitoring'; findingId?: string | null }
   | { kind: 'fairness' | 'watch' | 'target' | 'analyses' | 'explain' | 'tier' | 'decide' | 'owner' }
   | { kind: 'attest'; check: AttestableCheck }
 
@@ -127,6 +132,7 @@ function SystemFileBody({ id }: { id: string }) {
   const failures = (gate?.checks ?? []).filter((check) => checkCell(check) === 'fails')
   const lead = failures[0]
   const gateSystemId = system?.id === id && gate?.systemId === id ? id : undefined
+  const proof = useHomeFailureRecord(gateSystemId, lead)
 
   const [panel, setPanel] = useState<Panel | null>(null)
   // The stage a person picked, or the one a link names with ?stage=; with neither, the system's own stage opens.
@@ -150,7 +156,8 @@ function SystemFileBody({ id }: { id: string }) {
     if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
     if (window.location.hash === '#operate') {
       setPicked('operate')
-      setPanel({ kind: 'monitoring' })
+      const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
+      setPanel({ kind: 'monitoring', findingId })
     }
   }, [])
 
@@ -295,7 +302,8 @@ function SystemFileBody({ id }: { id: string }) {
         {lead ? (
           <>
             <p className="fm-sf-context">{failures.length === 1 ? '1 failing release check' : `${failures.length} failing release checks`}</p>
-            {gate?.reasons[0] && <p className="fm-sf-context">{gate.reasons[0]}</p>}
+            {gateSystemId ? <HomeFailureEvidence systemId={gateSystemId} check={lead} {...proof} showGroupComparison={false} />
+              : <p className="fm-sf-context">Source record unavailable.</p>}
             {reviewDecision && <div className="fm-sf-release-action">{primary}</div>}
           </>
         ) : gate ? (
@@ -312,7 +320,8 @@ function SystemFileBody({ id }: { id: string }) {
           </div>
         )}
       </div>
-      <div className="fm-sf-readiness">
+      {lead && gateSystemId ? <SystemReviewTrail systemId={gateSystemId} check={lead} risks={risks} /> : (
+        <div className="fm-sf-readiness">
           <h2>Check status</h2>
           {gate && visibleChecks.length > 0 ? (
             <ul>
@@ -320,7 +329,8 @@ function SystemFileBody({ id }: { id: string }) {
                 <span className="fm-sf-check-state" data-state={checkCell(check)}>{CHECK_STATE[checkCell(check)]}</span></li>)}
             </ul>
           ) : <p className="fm-sf-context">Check results are unavailable for this system.</p>}
-      </div>
+        </div>
+      )}
     </section>
   )
 
@@ -444,7 +454,9 @@ function SystemFileBody({ id }: { id: string }) {
       case 'monitoring': {
         if (retired || s.lifecycleStage === 'retired') return <Text>This system is retired.</Text>
         const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={fairnessRuns.length > 0} />
-        return form
+        return panel.findingId === undefined ? form : (
+          <FindingRetestDraft systemId={id} findingId={panel.findingId} source="fairmind.watch">{form}</FindingRetestDraft>
+        )
       }
       case 'watch': return <WatchPanel systemId={id} policy={monitoringPolicy} runs={monitoringRuns} live={file.liveRuns} save={file.saveMonitoringPolicy} />
       case 'target': return <TargetPanel systemId={id} />
@@ -581,6 +593,7 @@ function SystemFileBody({ id }: { id: string }) {
                       <div>
                         <h3>{c.label}</h3>
                         {c.evidenceClass && <p>{classLabel(c.evidenceClass)}{c.stale ? ' · Out of date' : ''}</p>}
+                        {(c.evidenceId || cell === 'fails') && <CheckEvidenceLinks systemId={gateSystemId} check={c} failed={cell === 'fails'} showRecordId={false} />}
                       </div>
                       <span className="fm-sf-check-state" data-state={cell}>{CHECK_STATE[cell]}</span>
                       {c.key === 'human_oversight' && reasons && (
@@ -855,12 +868,14 @@ function SystemFileBody({ id }: { id: string }) {
         ) : mainFile)}
         {tab === 'requirements' && (
           <div className="fm-sf-embed">
-            <RequirementsTab confirmed={applicability?.frameworks ?? clauseMap?.confirmed ?? []} clauseMap={clauseMap} />
+            <RequirementsTab confirmed={applicability?.frameworks ?? clauseMap?.confirmed ?? []} clauseMap={clauseMap}
+              onConfirmRules={retired ? undefined : () => setPanel({ kind: 'tier' })} />
           </div>
         )}
         {tab === 'record' && (
           <div className="fm-sf-main fm-sf-embed">
             <RecordTab seals={seals} approval={approval} />
+            <SystemReviewHistory systemId={id} risks={risks} />
           </div>
         )}
       </VStack>

@@ -20,6 +20,8 @@ test.describe('Frameworks grid', () => {
     await expect(page.getByRole('complementary', { name: 'Needs work' }).getByText('9.1')).toBeVisible()
     await square.click()
     await expect(page).toHaveURL(new RegExp(`/frameworks/${GRID_FW}/9\\.1`))
+    await expect(page.getByRole('heading', { name: 'Choose a system' })).toBeVisible()
+    await page.getByRole('navigation', { name: 'AI system' }).getByRole('link', { name: 'Grid system A' }).click()
     await expect(page.getByRole('region', { name: /^Trace/ })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByText('FMC-MON-01 Monitoring')).toBeVisible()
   })
