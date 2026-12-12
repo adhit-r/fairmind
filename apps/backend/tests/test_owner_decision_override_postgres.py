@@ -1002,7 +1002,31 @@ def test_normal_decision_and_override_share_one_verdict_cas(
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         normal = pool.submit(decide_normal)
-        assert org_locked.wait(timeout=10)
+        if not org_locked.wait(timeout=10):
+            # DIAGNOSTIC (temporary): dump state straight to the job log.
+            import sys
+            import traceback
+
+            def dump(*parts):
+                print(*parts, file=sys.__stderr__, flush=True)
+
+            for tid, frame in sys._current_frames().items():
+                dump("THREADDBG", tid, "".join(traceback.format_stack(frame)))
+            dump("POOLDBG", factory.kw["bind"].pool.status(), normal.done())
+            if normal.done():
+                dump("EXCDBG", repr(normal.exception()))
+            obs = factory()
+            dump("PGDBG", obs.execute(text(
+                "SELECT pid, application_name, state, wait_event_type, wait_event, "
+                "xact_start, left(query, 200) FROM pg_stat_activity "
+                "WHERE datname=current_database()"
+            )).all())
+            dump("LOCKDBG", obs.execute(text(
+                "SELECT locktype, classid, objid, relation::regclass::text, pid, "
+                "mode, granted FROM pg_locks WHERE NOT granted OR locktype='advisory'"
+            )).all())
+            obs.close()
+            raise AssertionError("normal decision did not reach the org lock")
         override = pool.submit(
             _owner_worker,
             factory,
