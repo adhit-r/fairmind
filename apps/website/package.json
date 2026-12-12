@@ -24,9 +24,9 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.6",
-    "astro": "^7.4.13",
-    "posthog-js": "^1.454.7",
+    "@astrojs/sitemap": "^3.7.7",
+    "astro": "^7.4.14",
+    "posthog-js": "^1.458.0",
     "three": "^0.187.0"
   },
   "overrides": {
