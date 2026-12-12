@@ -431,9 +431,10 @@ function ScopedEvaluationRunsPage({
     return () => { current = false }
   }, [evaluations.loadPreflight, preflightScopeKey, selectedPlan?.id, selectedPlan?.status, selectedPlan?.updatedAt])
 
-  const focusActionError = () => {
-    window.requestAnimationFrame(() => actionAlertRef.current?.focus())
-  }
+  // Focus the alert once it is on screen; a frame callback can run before React draws it.
+  useEffect(() => {
+    if (actionError) actionAlertRef.current?.focus()
+  }, [actionError])
 
   const runAction = async (action: () => Promise<void>) => {
     setActionBusy(true)
@@ -443,7 +444,6 @@ function ScopedEvaluationRunsPage({
       await action()
     } catch (reason) {
       setActionError(reason instanceof Error ? reason : new Error('Evaluation action failed.'))
-      focusActionError()
     } finally {
       setActionBusy(false)
     }
