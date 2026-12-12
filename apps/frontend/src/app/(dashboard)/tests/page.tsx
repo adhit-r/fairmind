@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { BTN, BTN_P, LABEL, MUTED, Pill } from '@/components/packs/parts'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
+import { SystemPicker } from '@/components/workflow/SystemPicker'
 import { useOrg, type Organization } from '@/context/OrgContext'
 import {
   allowedLegacyDeliveryModes,
@@ -317,7 +318,7 @@ function RunsTable({ runs, plans }: { runs: EvaluationRun[]; plans: EvaluationPl
               <td className="px-2 py-3">{sentenceLabel(run.trigger)}</td>
               <td className={`px-2 py-3 ${MUTED}`}>{timestampLabel(run.createdAt)}</td>
               <td className="px-2 py-3 text-right">
-                <Link href={`/tests/${run.id}`} aria-label={`Open run ${run.id}`} className={cn(BTN, 'h-8 px-3.5 text-[12px]')}>
+                <Link href={`/tests/${run.id}?system=${encodeURIComponent(run.systemId)}`} aria-label={`Open run ${run.id}`} className={cn(BTN, 'h-8 px-3.5 text-[12px]')}>
                   Open
                 </Link>
               </td>
@@ -430,9 +431,10 @@ function ScopedEvaluationRunsPage({
     return () => { current = false }
   }, [evaluations.loadPreflight, preflightScopeKey, selectedPlan?.id, selectedPlan?.status, selectedPlan?.updatedAt])
 
-  const focusActionError = () => {
-    window.requestAnimationFrame(() => actionAlertRef.current?.focus())
-  }
+  // Focus the alert once it is on screen; a frame callback can run before React draws it.
+  useEffect(() => {
+    if (actionError) actionAlertRef.current?.focus()
+  }, [actionError])
 
   const runAction = async (action: () => Promise<void>) => {
     setActionBusy(true)
@@ -442,7 +444,6 @@ function ScopedEvaluationRunsPage({
       await action()
     } catch (reason) {
       setActionError(reason instanceof Error ? reason : new Error('Evaluation action failed.'))
-      focusActionError()
     } finally {
       setActionBusy(false)
     }
@@ -483,14 +484,17 @@ function ScopedEvaluationRunsPage({
         <div className="min-w-0">
           <h1 className="mt-1.5 text-[30px] font-semibold leading-[1.1] tracking-[-.03em]">Evaluation Runs</h1>
           <p className={`mt-2 max-w-[640px] text-[15px] ${MUTED}`}>
-            Plan evaluations for {realSystem ? realSystem.name : 'an AI system'}, check each plan can run, and link the evidence a run produces. A finished run is not an approval: the governance verdict is kept separate.
+            Plan evaluations, check each plan can run, and link the evidence a run produces. A finished run is not an approval: the governance verdict is kept separate.
           </p>
         </div>
-        {ready && evaluations.plansLoaded && evaluations.plans.length > 0 && (
-          <button type="button" onClick={() => setShowCreatePlan((current) => !current)} className={BTN}>
-            {showCreatePlan ? 'Close form' : 'New plan'}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SystemPicker />
+          {ready && evaluations.plansLoaded && evaluations.plans.length > 0 && (
+            <button type="button" onClick={() => setShowCreatePlan((current) => !current)} className={BTN}>
+              {showCreatePlan ? 'Close form' : 'New plan'}
+            </button>
+          )}
+        </div>
       </header>
 
       {!selectedOrg && !initialLoading ? (
@@ -505,7 +509,7 @@ function ScopedEvaluationRunsPage({
         <section className="fm-card grid content-start justify-items-start gap-3 p-6">
           <h2 className="text-[15px] font-semibold">Choose an AI system</h2>
           <p className={`max-w-[560px] text-[13px] ${MUTED}`}>
-            Select or register a real AI system before loading plans or evaluation evidence. Placeholder systems are never evaluated.
+            Pick a system in For system above, or register one. Placeholder systems are never evaluated.
           </p>
           <Link href="/onboard" className={BTN_P}>Register an AI system</Link>
         </section>

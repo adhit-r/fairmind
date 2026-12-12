@@ -1215,3 +1215,18 @@ test('keeps legacy report history and preview pinned to the system in the addres
   await expect(studio).not.toContainText('Selected preview · Underwriting assurance snapshot')
   await expect(studio).not.toContainText('Underwriting assurance snapshot')
 })
+
+test('the framework and governance pages name their system in a For system picker', async ({ page }) => {
+  await mockWorkbench(page)
+  await page.goto('/compliance-dashboard?system=system-2')
+  const picker = page.getByRole('combobox', { name: 'For system' })
+  await expect(picker).toContainText('Underwriting Copilot')
+
+  await picker.click()
+  await page.getByRole('option', { name: 'Claims Review Agent' }).click()
+  await expect(page).toHaveURL(/[?&]system=system-1/)
+  await expect(picker).toContainText('Claims Review Agent')
+
+  await page.goto('/ai-governance?system=system-2')
+  await expect(page.getByRole('combobox', { name: 'For system' })).toContainText('Underwriting Copilot')
+})
