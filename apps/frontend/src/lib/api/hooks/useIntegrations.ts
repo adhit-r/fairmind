@@ -25,6 +25,7 @@ export type IntegrationKind =
   | 'intune'
   | 'defender'
   | 'crowdstrike'
+  | 'defender_cloud_apps'
   | 'chrome'
   | 'fleet'
   | 'laptop_script'
