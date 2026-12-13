@@ -1010,7 +1010,7 @@ def nudge(body: FindingAction, http: Request, db: Session = Depends(get_db), who
 # ---------------------------------------------------------------------------
 
 CATEGORIES = ("chat", "dev", "meeting", "writing", "media", "local", "api", "platform")
-_REASON_ORDER = ("like", "vendor", "api", "word", "host")
+_REASON_ORDER = ("like", "category", "vendor", "api", "word", "host")
 
 
 def org_catalogue(db: Session, org: str) -> Tuple[Dict[str, Service], Dict[Tuple[str, str], str]]:
@@ -1053,6 +1053,15 @@ def apply_org_matches(facts_json: str, matches: Dict[Tuple[str, str], str]) -> s
         d["unknown"] = keep
     # shortcut: a host matched here leaves the queue; its traffic is counted from the next proxy log upload.
     facts["unknown_hosts"] = [h for h in facts.get("unknown_hosts") or [] if not _match(h, matches)]
+    # Cloud Discovery apps the organisation has named count as that tool's traffic straight away (matched by name).
+    keep = []
+    for u in facts.get("unknown_services") or []:
+        svc = _match({"name": u["name"]}, matches)
+        if svc:
+            facts.setdefault("traffic", []).extend({"device_id": None, "name": None, "user": p, "service": svc, "requests": 0} for p in u.get("users") or [])
+        else:
+            keep.append(u)
+    facts["unknown_services"] = keep
     return json.dumps(facts)
 
 
@@ -1089,6 +1098,13 @@ def unknown_apps(facts: List[tuple], fleet: Fleet) -> Dict[str, Dict[str, Any]]:
                 e["laptops"].add(laptop)
                 if d.get("user"):
                     e["people"].add(d["user"].lower())
+        for u in f.get("unknown_services") or []:
+            e = entry("app:" + _app_name(u["name"]), u["name"], u["reason"], u.get("like"))
+            e["hosts"] |= set(u.get("hosts") or [])
+            s = e["sources"].setdefault(source, {"laptops": set(), "kinds": set(), "requests": 0})
+            s["kinds"].add("traffic")
+            s["requests"] += int(u.get("requests") or 0)
+            e["people"] |= {p.lower() for p in u.get("users") or []}
         for h in f.get("unknown_hosts") or []:
             e = entry("host:" + h["host"], h["host"], "host", None)
             e["hosts"].add(h["host"])

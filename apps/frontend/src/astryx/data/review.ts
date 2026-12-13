@@ -225,7 +225,7 @@ export interface UnknownApp {
   key: string
   name: string
   kind: 'app' | 'host'
-  reason: 'like' | 'word' | 'vendor' | 'api' | 'host'
+  reason: 'like' | 'category' | 'word' | 'vendor' | 'api' | 'host'
   like: { key: string; label: string; vendor: string } | null
   bundles: string[]
   versions: string[]

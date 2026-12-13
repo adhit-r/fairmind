@@ -128,3 +128,21 @@ def test_queue_and_decisions(env):  # noqa: F811
     assert c.post("/api/v1/shadow-ai/unknown-apps/decide", json={"key": "app:gpt4all", "action": "add", "label": "GPT4All", "category": "nonsense"}).status_code == 422
     assert c.post("/api/v1/shadow-ai/unknown-apps/decide", json={"key": "app:gpt4all", "action": "count"}).status_code == 422  # resembles no tool
     assert c.put("/api/v1/shadow-ai/tools/org_not_this_orgs_tool", json={"status": "approved"}).status_code == 404
+
+
+def test_cloud_discovery_feeds_the_queue(env):  # noqa: F811
+    c, factory, _ = env
+    mdca = _integration(c, "defender_cloud_apps", tenant_id="t", client_id="c")
+    _raw_facts(factory, mdca, "defender_cloud_apps", {"traffic": [], "unknown_services": [
+        {"name": "Acme Writer", "reason": "category", "like": None, "hosts": ["acmewriter.com"], "users": ["arjun@acme.com", "priya@acme.com"], "devices": 0, "requests": 40},
+    ]})
+    item = next(u for u in c.get("/api/v1/shadow-ai/unknown-apps").json()["open"] if u["key"] == "app:acme writer")
+    assert item["reason"] == "category" and item["people"] == 2 and item["laptops"] == 0 and item["hosts"] == ["acmewriter.com"]
+    assert item["sources"][0]["kinds"] == ["traffic"] and item["sources"][0]["requests"] == 40
+
+    # Added as a tool that is not allowed: the people who reached it count straight away.
+    r = c.post("/api/v1/shadow-ai/unknown-apps/decide", json={"key": "app:acme writer", "action": "add", "label": "Acme Writer", "category": "writing", "stance": {"status": "not_allowed"}})
+    assert r.status_code == 200, r.text
+    key = r.json()["toolKey"]
+    assert "app:acme writer" not in {u["key"] for u in c.get("/api/v1/shadow-ai/unknown-apps").json()["open"]}
+    assert f"not_allowed:{key}" in {f["key"] for f in c.get("/api/v1/shadow-ai").json()["findings"]}

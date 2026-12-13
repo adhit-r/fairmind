@@ -16,8 +16,9 @@ An app or web host is listed when one of these holds:
 | The app ID is under an AI vendor's namespace (com.openai., com.anthropic.) or starts with ai. | ChatGPT Atlas |
 | A program called a known AI API (Defender for Endpoint only; browsers are left out) | goose.exe |
 | In proxy logs, a host on a .ai domain or naming GPT or LLM | api.fal.ai |
+| Defender for Cloud Apps files the app under an AI category: generative AI, AI model provider, MCP server or AI client app | Any app in those categories |
 
-The list fills from Jamf, Intune, Fleet, Defender for Endpoint and uploaded proxy logs. The laptop script, the FairMind agent and CrowdStrike still report only tools on FairMind's list. Other installed apps are never stored.
+The list fills from Jamf, Intune, Fleet, Defender for Endpoint, Defender for Cloud Apps and uploaded proxy logs. Defender for Cloud Apps also applies the name and .ai host tests to the apps it discovers, and gives people, not laptops. The laptop script, the FairMind agent and CrowdStrike still report only tools on FairMind's list. Other installed apps are never stored.
 
 ## Decide
 
