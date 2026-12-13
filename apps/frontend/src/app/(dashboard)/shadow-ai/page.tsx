@@ -76,17 +76,19 @@ const SEV_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium' } as co
 const CONF = ['possible', 'likely', 'confirmed'] as const
 const STANCE_LABEL: Record<Stance, string> = { approved: 'Approved', limited: 'Approved for some teams', not_allowed: 'Not allowed', not_reviewed: 'Not reviewed' }
 
+const cloudDiscovery = (c: ShadowAI['coverage']) => !!c.sourceKinds?.includes('defender_cloud_apps')
+
 /** What each check needs, for the coverage list. */
 const CHECKS: { type: FindingType; needs: string; on: (c: ShadowAI['coverage']) => boolean }[] = [
   {
     type: 'personal_account',
-    needs: 'the laptop script and an approved tool; or a seat list (Cursor, Copilot or ChatGPT Enterprise) with proxy logs or a laptop source; or proxy logs with a user column, Okta, and an approved tool marked "company accounts sign in through Okta"',
-    on: (c) => (c.proxyLogs && c.okta && c.ssoTools > 0) || (c.seatLists.length > 0 && (c.proxyLogs || c.laptops > 0)) || (!!c.laptopScript && c.approvedTools > 0),
+    needs: 'the laptop script and an approved tool; or a seat list (Cursor, Copilot or ChatGPT Enterprise) with proxy logs, Defender for Cloud Apps or a laptop source; or proxy logs with a user column, Okta, and an approved tool marked "company accounts sign in through Okta"',
+    on: (c) => (c.proxyLogs && c.okta && c.ssoTools > 0) || (c.seatLists.length > 0 && (c.proxyLogs || cloudDiscovery(c) || c.laptops > 0)) || (!!c.laptopScript && c.approvedTools > 0),
   },
   { type: 'leaver_key', needs: 'OpenAI Admin API or LiteLLM, and Okta or Entra ID with the people step on', on: (c) => c.people > 0 },
   { type: 'leaver_seat', needs: 'a seat list, and Okta or Entra ID with the people step on', on: (c) => c.seatLists.length > 0 && c.people > 0 },
   { type: 'gateway_bypass', needs: 'proxy logs and a LiteLLM gateway', on: (c) => c.proxyLogs && c.gateway },
-  { type: 'not_allowed', needs: 'any sign-in, traffic or laptop source, and a tool marked not allowed', on: (c) => (c.proxyLogs || c.okta || c.entra || c.laptops > 0) && c.approvedTools > 0 },
+  { type: 'not_allowed', needs: 'any sign-in, traffic or laptop source, and a tool marked not allowed', on: (c) => (c.proxyLogs || cloudDiscovery(c) || c.okta || c.entra || c.laptops > 0) && c.approvedTools > 0 },
   { type: 'self_consent', needs: 'Entra ID', on: (c) => c.entra },
   { type: 'unregistered_mcp', needs: 'an MCP registry, and GitHub or the laptop script', on: (c) => c.mcpRegistry && (!!c.sourceKinds?.includes('github') || !!c.laptopScript) },
 ]
@@ -771,7 +773,7 @@ function cell(r: EvidenceRow, k: 'onLaptop' | 'traffic'): { cls: string; label: 
     k === 'onLaptop' && r.onLaptop
       ? `${r.onLaptop.kinds.map((x) => (x === 'used' ? 'run' : x === 'extension' ? 'browser extension' : 'installed')).join(', ')}, seen by ${r.onLaptop.sources.join(', ')}`
       : r.traffic
-        ? `${r.traffic.requests} connections, seen by ${r.traffic.sources.join(', ')}`
+        ? `${r.traffic.requests ? `${r.traffic.requests} connections` : 'Reached'}, seen by ${r.traffic.sources.join(', ')}`
         : ''
   return { cls: approved ? 'co' : 'un', label: `${approved ? '' : 'Not approved: '}${how}` }
 }

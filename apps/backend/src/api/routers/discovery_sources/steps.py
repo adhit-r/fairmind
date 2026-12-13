@@ -34,6 +34,7 @@ STEPS: Dict[str, List[tuple]] = {
     "jamf": [("devices", "AI apps on Macs, for Shadow AI", "GET /api/v3/computers-inventory?section=APPLICATIONS")],
     "intune": [("devices", "AI apps on managed devices, for Shadow AI", "GET /deviceManagement/detectedApps")],
     "defender": [("devices", "AI apps run, AI traffic and AI extensions per laptop, for Shadow AI", "POST /security/runHuntingQuery")],
+    "defender_cloud_apps": [("apps", "AI apps in Cloud Discovery and who reached them, for Shadow AI", "GET beta /security/dataDiscovery/cloudAppDiscovery/uploadedStreams + aggregatedAppsDetails + users")],
     "crowdstrike": [("devices", "AI apps per host, for Shadow AI", "GET /discover/combined/applications/v1 + /devices/entities/devices/v2")],
     "fleet": [("devices", "AI apps and extensions per host, for Shadow AI", "GET /api/v1/fleet/hosts?populate_software")],
     "osquery_agent": [("agent", "FairMind agent on laptops, for Shadow AI", "osquery enrol, config and log, from each laptop")],
