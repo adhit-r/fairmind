@@ -191,6 +191,9 @@ credentials*
 !apps/backend/src/api/routers/pack_catalogue_data/*.json
 !apps/backend/reference_data/frameworks/*.json
 !apps/eval-runner/seccomp/sandbox.json
+# The browser extension's manifest and managed-settings schema are source.
+!apps/browser-extension/manifest.json
+!apps/browser-extension/schema.json
 !tsconfig.json
 !next.config.js
 !tailwind.config.ts
@@ -358,6 +361,8 @@ test-results/
 !docs/assets/issues/*.png
 !assets/logo/*.png
 !assets/diagrams/*.png
+!apps/browser-extension/icons/*.png
+!apps/browser-extension/store/*.png
 
 # Temporary documentation files
 .temp-docs/
