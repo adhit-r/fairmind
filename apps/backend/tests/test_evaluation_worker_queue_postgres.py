@@ -49,8 +49,6 @@ def worker_queue_session_factory(postgres_013k_session_factory):
         for migration_name in (
             "013l_delegated_separation_override_grant_integrity.sql",
             "013m_worker_execution_foundation.sql",
-            "013n_evaluation_artifact_input_store.sql",
-            "013o_worker_completion_binding.sql",
         ):
             session.execute(
                 text(

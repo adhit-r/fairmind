@@ -103,8 +103,6 @@ _FROZEN_013M_CHECKSUM = "ddd4818d6e8390a7be2c69540e13951098f9853d7794985005645a6
 FROZEN_013M_OPERATOR_CHECKSUM = "1f7b0f7e56a27b8469638b3ccb5292cbe6d29d6e402d2f16f53dffb334e0dcfd"
 _FROZEN_013N_CHECKSUM = "159dc53245b277f9d7e649b353dfc60af0ddf2ff188cfd232eb4e3747e62dd6c"
 FROZEN_013N_OPERATOR_CHECKSUM = "a42aebbebcc70303003a26320024d45bb8bedc7562fcda9fde2d9da03ece6e52"
-_FROZEN_013O_CHECKSUM = "f2918c27e6242c3827dc70c0eca49be462f2aafec25d3449c312d88f47996e49"
-FROZEN_013O_OPERATOR_CHECKSUM = "1759d54204d55cb257bdc4f2552f1ccc6a55046c25974a0bbbb8b02835cc90bc"
 
 FROZEN_ASSURANCE_MIGRATIONS = (
     FrozenMigration(
@@ -181,11 +179,6 @@ FROZEN_ASSURANCE_MIGRATIONS = (
         "013m-to-013n-evaluation-artifact-input-store-v1",
         _FROZEN_013N_CHECKSUM,
         _MIGRATIONS / "013n_evaluation_artifact_input_store.sql",
-    ),
-    FrozenMigration(
-        "013n-to-013o-worker-completion-binding-v1",
-        _FROZEN_013O_CHECKSUM,
-        _MIGRATIONS / "013o_worker_completion_binding.sql",
     ),
 )
 
@@ -281,8 +274,6 @@ POSTGRESQL_ASSURANCE_FUNCTIONS = frozenset(
         "guard_governance_evaluation_suite_attempt_013m",
         "guard_governance_evaluation_artifact_013m",
         "guard_governance_evaluation_artifact_013n",
-        "guard_governance_evaluation_suite_attempt_completion_013o",
-        "guard_governance_evaluation_worker_suite_evidence_013o",
         "fairmind_validate_separation_override_grant_audit_013l",
         "fairmind_validate_delegated_decision_audit_013l",
         "fairmind_initial_layer_verdicts_v1_for_run",
@@ -413,8 +404,6 @@ POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS = frozenset(
         "governance_evaluation_cancellations_no_update_013m",
         "governance_evaluation_cancellations_no_delete_013m",
         "governance_evaluation_artifacts_guard_013n",
-        "governance_evaluation_suite_attempts_guard_completion_013o",
-        "governance_evaluation_suite_executions_worker_evidence_013o",
     }
 )
 
@@ -424,7 +413,7 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
     required_triggers=POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS,
 )
 
-# Measured from two independent full operator-chain installations through 013o on
+# Measured from two independent full operator-chain installations through 013n on
 # PostgreSQL 14 and cross-checked against a direct-payload installation. The
 # PostgreSQL major is part of the canonical catalog payload because PostgreSQL
 # deparser output can change across major versions.
@@ -448,16 +437,12 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
 # schema and function ACLs to Neon; only the role authority graph differs, because
 # a plain server has no Neon-managed roles. The schema owner is the sole login
 # role (POSTGRES_USER=fairmind). Adding or removing a role changes this digest too.
-#
-# Neither PostgreSQL 18 digest covers 013o yet: after applying 013o to the
-# production server, re-measure there before setting assurance_v2_enabled;
-# until then startup with assurance on fails closed.
 FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = MappingProxyType(
     {
         14: FrozenPostgreSQLCatalog(
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
             postgresql_major=14,
-            digest=("aea434310d3ca690090e9cbfe6bc70ea09b5629c3ad7c8e18b26d0fbd3c2ee9e"),
+            digest=("dbfbd6391e5deac1ae98b3bbbf9f3e1a3c72f0e59e7b2540aa767749674811a0"),
         ),
         18: FrozenPostgreSQLCatalog(
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
