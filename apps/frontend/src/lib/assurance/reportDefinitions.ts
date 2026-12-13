@@ -24,6 +24,10 @@ export function reportHref(systemId: string, versionId?: string, definitionId?: 
   return query.size ? `/reports/system?${query}` : '/reports/system'
 }
 
+export function reportVersionPath(definitionId: string, reportId: string) {
+  return `/reports/${encodeURIComponent(definitionId)}/versions/${encodeURIComponent(reportId)}`
+}
+
 export function scheduledReportHref(systemId: string, definitionId: string, runId: string) {
   return `/reports/system?${new URLSearchParams({ system: systemId, definition: definitionId, run: runId })}`
 }

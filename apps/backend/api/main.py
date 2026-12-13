@@ -543,6 +543,7 @@ _include_router("api.routes.framework_scope", prefix="/api/v1/ai-governance", ta
 _include_router("api.routes.internal_audits", prefix="/api/v1/ai-governance", tags=["internal-audits"], required=True)
 _include_router("api.routes.evidence_packs", prefix="/api/v1/ai-governance", tags=["evidence-packs"], required=True)
 _include_router("api.routes.evidence_packs", prefix="/api/v1/public", tags=["evidence-packs-public"], attr="public_router", required=True)
+_include_router("api.routes.report_versions", prefix="/api/v1/ai-governance", tags=["report-versions"], required=True)
 _include_router("api.routes.governance_assurance", prefix="/api/v1/ai-governance", tags=["governance-assurance"], required=True)
 _include_router("api.routes.policy_center", prefix="/api/v1/ai-governance", tags=["policies"], required=True)
 if settings.assurance_v2_enabled:
@@ -680,6 +681,7 @@ else:
 _include_router("api.routes.packs", prefix="/api/v1/packs", tags=["packs"], required=True)
 _include_router("api.routes.shared_views", prefix="/api/v1/packs", tags=["shared-views"], required=True)
 _include_router("api.routes.shared_views", prefix="/api/v1/public", tags=["shared-views-public"], attr="public_router", required=True)
+_include_router("api.routes.search", prefix="/api/v1", tags=["search"], required=True)
 _include_router("api.routes.evaluation_runs", prefix="/api/v1/packs", tags=["packs"], required=True)
 _include_router("api.routes.system_targets", prefix="/api/v1/packs", tags=["packs"], required=True)
 _include_router("api.routes.agent_traces", prefix="/api/v1/packs", tags=["packs"], required=True)
@@ -739,9 +741,17 @@ async def list_audit_logs(
     offset: int = 0,
     action: str = None,
     resource_type: str = None,
+    system_id: str = None,
+    actor: str = None,
+    since: datetime = None,
     m: OrgMembership = Depends(org_member),
 ):
     """Retrieve this organisation's audit logs for compliance reporting.
+
+    system_id matches rows whose resource_id is that system; the request-level
+    writer records the route's system_id there (rows written before it did never
+    match). actor is the user id; since is a lower bound on
+    created_at. Every filter narrows the organisation's own rows.
 
     audit_logs is migrations/001_initial_schema.sql's shape (created_at, no
     status) plus 019's org_id, the organisation each request acted in.
@@ -758,16 +768,28 @@ async def list_audit_logs(
         if resource_type:
             filters.append("resource_type = :resource_type")
             params["resource_type"] = resource_type
+        if system_id:
+            filters.append("resource_id = :system_id")
+            params["system_id"] = system_id
+        if actor:
+            filters.append("CAST(user_id AS TEXT) = :actor")
+            params["actor"] = actor
+        if since:
+            filters.append("created_at >= :since")
+            params["since"] = since
 
+        where = " AND ".join(filters)
+        count_params = {k: v for k, v in params.items() if k not in ("limit", "offset")}
         query = (
             "SELECT id, user_id, action, resource_type, resource_id, "
             "ip_address, user_agent, details, created_at "
-            f"FROM audit_logs WHERE {' AND '.join(filters)} "
+            f"FROM audit_logs WHERE {where} "
             "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
         )
 
         async with get_db_connection() as conn:
             rows = await conn.fetch_all(query, params)
+            counted = await conn.fetch_one(f"SELECT COUNT(*) AS n FROM audit_logs WHERE {where}", count_params)
             logs = [
                 {
                     "id": str(row["id"]),
@@ -786,7 +808,7 @@ async def list_audit_logs(
                 }
                 for row in rows
             ]
-            return {"logs": logs}
+            return {"logs": logs, "total": counted["n"] if counted else len(logs)}
 
     except Exception as e:
         # Never an empty list on failure: an audit trail that looks empty when it

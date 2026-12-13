@@ -3,6 +3,7 @@ Resend email service for FairMind transactional emails.
 Handles admin approval notifications and user status emails.
 """
 
+import base64
 import logging
 from html import escape
 import httpx
@@ -38,6 +39,26 @@ class ResendEmailService:
         except Exception as e:
             logger.error(f"Email send failed: {e}")
             return False
+
+    async def send_report_pdf(self, to: str, subject: str, html: str, filename: str, pdf: bytes) -> Optional[str]:
+        """Send one report as an attachment. Returns None on success, else the reason it was not sent."""
+        if not self.api_key:
+            return "Email is not configured"
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                resp = await client.post(
+                    self.API_URL,
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    json={"from": self.from_email, "to": [to], "subject": subject, "html": html,
+                          "attachments": [{"filename": filename, "content": base64.b64encode(pdf).decode()}]},
+                )
+        except Exception as e:
+            logger.error(f"Report email failed: {e}")
+            return "The email service could not be reached"
+        if resp.status_code in (200, 201):
+            return None
+        logger.error(f"Resend API error {resp.status_code}: {resp.text}")
+        return f"The email service refused the message (status {resp.status_code})"
 
     async def send_policy_alert(self, to: str, subject: str, html: str) -> bool:
         """A published policy rule started failing; the caller builds and escapes the message."""

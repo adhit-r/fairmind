@@ -12,7 +12,7 @@ import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { resolveFrameworkAssignments, useAllFrameworkVersions, useFrameworkAssignments, useGovernanceCatalog } from '@/lib/api/hooks/useGovernanceAssurance'
 import { useOrgResource, withOrg } from '@/lib/api/hooks/usePacks'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
-import { isReportDefinition, reportHref, reportSchedulesHref, type ReportDefinition } from '@/lib/assurance/reportDefinitions'
+import { isReportDefinition, reportHref, reportSchedulesHref, reportVersionPath, type ReportDefinition } from '@/lib/assurance/reportDefinitions'
 import { ReportOutline, ReportReview } from './ReportReview'
 import { ScheduledAssuranceReview } from './ScheduledAssuranceReview'
 import { downloadApprovedReport, type ReportFormat } from './report-export'
@@ -414,6 +414,9 @@ function AssuranceWorkspace({ orgId, system, choices, systemsLoading, systemRead
             <Link className="sar-version-link" href={reportHref(systemId, report.id, report.config.definitionId)} aria-current={versionId === report.id ? 'page' : undefined}>
               Open approved version <ArrowRight size={14} aria-hidden />
             </Link>
+            {report.config.definitionId && <Link className="sar-version-link" href={reportVersionPath(report.config.definitionId, report.id)}>
+              Version page and delivery <ArrowRight size={14} aria-hidden />
+            </Link>}
           </li>)}
         </ol>}
     </section>
