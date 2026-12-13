@@ -4,7 +4,8 @@ osquery's official builds are signed with Apple's Endpoint Security entitlement,
 start on macOS; Windows checks the process list every minute. It also sees MCP servers start (their package
 name only, cut from the command on the laptop), which account Cursor is signed in with (work or personal,
 compared on the laptop), and new edge models. The organisation's rules decide what happens for each. FairMind sends only its own queries, and only
-what matches the catalogue is kept. It never reads prompts, files, keystrokes or command-line arguments.
+what matches the catalogue is kept, with the names of other apps that look like AI for the organisation to review.
+It never reads prompts, files, keystrokes or command-line arguments.
 
 osquery talks to (public, authenticated by the enrol secret, then by the per-laptop node key):
 POST /public/osquery/enroll    enrol secret -> node key
@@ -36,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
-from api.routes.discovery_sources.catalog import APPS, by_installed
+from api.routes.discovery_sources.catalog import AI_WORD_LIST, AI_WORDS, APPS, VENDOR_BUNDLES, ai_looking, by_installed
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
 
@@ -80,6 +81,15 @@ def _sql_list(values: List[str]) -> str:
 
 def _mac_app_paths() -> str:
     return " OR ".join(f"lower(path) LIKE '%/{n}.app/contents/macos/%'" for n in _NAMES)
+
+
+# Apps outside the catalogue whose bundle name has an AI word or GPT/LLM in it, or whose bundle ID is under an AI
+# vendor's namespace (catalog.ai_looking's word and vendor tests; the server checks each again).
+_MAC_AI = (
+    f"regex_match(lower(path), '/([^/]*[^a-z/])?({AI_WORD_LIST})([^a-z/][^/]*)?\\.app/contents/macos/', 0) IS NOT NULL OR "
+    "regex_match(lower(path), '/[^/]*(gpt|llm)[^/]*\\.app/contents/macos/', 0) IS NOT NULL OR "
+    + " OR ".join(f"lower(signing_id) LIKE '{p}%'" for p in VENDOR_BUNDLES)
+)
 
 
 # Edge AI models: what local runtimes downloaded. Names and sizes only; files are never read.
@@ -148,7 +158,7 @@ def _schedule(platform: str) -> Dict[str, Any]:
     if platform == "darwin":
         started = (
             "SELECT path, signing_id, username, time FROM es_process_events WHERE event_type = 'exec' AND "
-            f"(lower(signing_id) IN ({_sql_list(_BUNDLES)}) OR {_mac_app_paths()});"
+            f"(lower(signing_id) IN ({_sql_list(_BUNDLES)}) OR {_mac_app_paths()} OR {_MAC_AI});"
         )
         return {
             "fm_ai_started": {"query": started, "interval": 60, "removed": False},
@@ -156,7 +166,10 @@ def _schedule(platform: str) -> Dict[str, Any]:
         }
     names = _NAMES + [n + ".exe" for n in _NAMES]
     return {
-        "fm_ai_started": {"query": f"SELECT name, path, start_time FROM processes WHERE lower(name) IN ({_sql_list(names)});", "interval": 60, "removed": False},
+        "fm_ai_started": {
+            "query": f"SELECT name, path, start_time FROM processes WHERE lower(name) IN ({_sql_list(names)}) OR regex_match(lower(name), '{AI_WORDS}', 0) IS NOT NULL;",
+            "interval": 60, "removed": False,
+        },
         "fm_models": {"query": _models_query("windows"), "interval": 21600, "snapshot": True},
     }
 
@@ -349,6 +362,9 @@ def log(body: LogRequest, db: Session = Depends(get_db)):
                 svc = _service(cols)
                 if svc:
                     seen.append(("app_started", svc, {"user": user, "app": _app_name(cols)}))
+                elif hit := ai_looking(_app_name(cols), str(cols.get("signing_id") or "") or None):
+                    app = re.sub(r"\.(app|exe)$", "", _app_name(cols), flags=re.I)[:200]
+                    seen.append(("unknown_app", None, {"user": user, "name": app, "bundle": str(cols.get("signing_id") or "")[:200] or None, "reason": hit[0], "like": hit[1]}))
     laptop = sets.get("name") or (state[2] if state else None) or "a laptop"
     if seen:
         _record(db, node, seen, laptop, now)
@@ -462,19 +478,24 @@ def agent_as_facts(db: Session, org: str) -> List[tuple]:
     if not nodes:
         return []
     started: Dict[str, set] = {}
+    unknown: Dict[str, Dict[str, Dict[str, Any]]] = {}
     mcp: Dict[str, Dict[str, str]] = {}
     for node_id, kind, svc, detail in db.execute(
-        text("SELECT node_id, kind, service, detail_json FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started')"), {"org": org, "cut": cut}
+        text("SELECT node_id, kind, service, detail_json FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started', 'unknown_app')"), {"org": org, "cut": cut}
     ).fetchall():
         if kind == "app_started" and svc:
             started.setdefault(node_id, set()).add(svc)
         elif kind == "mcp_started":
             d = json.loads(detail)
             mcp.setdefault(node_id, {})[d["server"]] = d.get("program") or ""
+        elif kind == "unknown_app":
+            d = json.loads(detail)
+            unknown.setdefault(node_id, {})[d["name"]] = {"name": d["name"], "bundle": d.get("bundle"), "version": None, "kind": "used", "reason": d["reason"], "like": d.get("like")}
     devices = [
         {
             "serial": n[1], "name": n[2], "device_id": None, "user": (n[3] or "").lower() or None,
             "apps": [{"service": s, "name": s, "version": None, "kind": "used"} for s in sorted(started.get(n[0], ()))],
+            "unknown": sorted(unknown.get(n[0], {}).values(), key=lambda u: u["name"]),
             "models": json.loads(n[4] or "[]"),
             "accounts": [{"service": svc, "class": cls} for svc, by in json.loads(n[5] or "{}").items() for who, cls in by.items() if who == (n[3] or "").lower()],
             "mcp": [{"name": name, "client": "FairMind agent", "command": prog or None} for name, prog in sorted(mcp.get(n[0], {}).items())],

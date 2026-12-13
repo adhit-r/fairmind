@@ -822,16 +822,20 @@ async def _read_facts(db: Session, org: str, row: Any, config: Dict[str, Any], t
         except Exception:  # enrichment only: the apps were read; keep the facts from the last good read
             logger.warning("Directory facts could not be read for %s (%s)", kind, row[0], exc_info=True)
             return {}
-    db.execute(text("DELETE FROM governance_source_facts WHERE integration_id = :id"), {"id": row[0]})
-    db.execute(
-        text("INSERT INTO governance_source_facts (integration_id, org_id, source, facts_json, read_at) VALUES (:id, :org, :src, :facts, :now)"),
-        {"id": row[0], "org": org, "src": kind, "facts": json.dumps(facts), "now": _now()},
-    )
+    _store_facts(db, org, row, facts)
     return {
         "people": len(facts.get("people") or {}),
         "seats": sum(len(v) for v in (facts.get("seats") or {}).values()),
         "devices": len(facts.get("devices") or []),
     }
+
+
+def _store_facts(db: Session, org: str, row: Any, facts: Dict[str, Any]) -> None:
+    db.execute(text("DELETE FROM governance_source_facts WHERE integration_id = :id"), {"id": row[0]})
+    db.execute(
+        text("INSERT INTO governance_source_facts (integration_id, org_id, source, facts_json, read_at) VALUES (:id, :org, :src, :facts, :now)"),
+        {"id": row[0], "org": org, "src": row[2], "facts": json.dumps(facts), "now": _now()},
+    )
 
 
 def _finish(
@@ -930,8 +934,13 @@ def upload_logs(integration_id: str, body: LogUpload, http: Request, db: Session
     row = _get_integration(db, org, integration_id)
     if row[2] != "proxy_logs":
         raise HTTPException(status_code=400, detail="Only a proxy logs connector takes an upload")
+    from api.routes.shadow_ai import org_hosts
+
     started = _now()
-    return _finish(db, org, row, "upload", started, proxy_logs.parse(body.text), _load_json_value(row[4], {}))
+    extra = org_hosts(db, org)
+    # Unknown hosts that look like AI go to Shadow AI's unknown-app queue; the last upload replaces them.
+    _store_facts(db, org, row, {"unknown_hosts": proxy_logs.unknown_hosts(body.text, extra)})
+    return _finish(db, org, row, "upload", started, proxy_logs.parse(body.text, extra), _load_json_value(row[4], {}))
 
 
 async def sweep(session_factory: Any, limit: int = 20) -> int:

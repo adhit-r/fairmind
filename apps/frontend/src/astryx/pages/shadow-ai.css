@@ -66,3 +66,15 @@
 .sh-proxy { border-top: 1px solid var(--color-border); padding-top: 16px; margin-top: 4px; }
 .sh-rule { display: flex; flex-direction: column; gap: 6px; }
 .sh-code { display: block; padding: 10px 12px; border-radius: 8px; background: var(--color-overlay-hover); font-family: var(--font-family-mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+/* Unknown apps: the queue beside the selected app. */
+.sh-unk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; align-items: start; }
+.sh-unk-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sh-unk-stats .n { display: block; font-size: 22px; font-weight: 700; line-height: 1.2; }
+.sh-unk-src { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--color-border); font-size: 13px; }
+.sh-unk-like { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-element); background: var(--color-background-muted); }
+.sh-unk-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) {
+  .sh-unk, .sh-unk-form { grid-template-columns: minmax(0, 1fr); }
+  .sh-unk-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sh-unk-src { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

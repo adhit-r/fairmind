@@ -169,6 +169,7 @@ export interface Finding {
 export type Stance = 'approved' | 'limited' | 'not_allowed' | 'not_reviewed'
 
 export interface ShadowAI {
+  unknownApps?: number
   findings: Finding[]
   resolved: { key: string; firstSeen: string; lastSeen: string }[]
   stories: Story[]
@@ -185,6 +186,7 @@ export interface ToolStance {
   label: string
   vendor: string
   category: string
+  own?: boolean
   stance: { status: Exclude<Stance, 'not_reviewed'>; teams: string[]; sso_required: boolean; note: string | null; updatedAt: string; tenantIds?: string[] } | null
 }
 
@@ -216,6 +218,40 @@ export async function listTools() {
 
 export async function setToolStance(key: string, body: { status: Exclude<Stance, 'not_reviewed'> | null; teams: string[]; sso_required: boolean; tenant_ids?: string[] }) {
   return unwrap(await apiClient.put<{ key: string }>(`${S}/tools/${encodeURIComponent(key)}`, body))
+}
+
+/** An app or host the sources saw that FairMind's catalogue does not know but that looks like AI. */
+export interface UnknownApp {
+  key: string
+  name: string
+  kind: 'app' | 'host'
+  reason: 'like' | 'word' | 'vendor' | 'api' | 'host'
+  like: { key: string; label: string; vendor: string } | null
+  bundles: string[]
+  versions: string[]
+  publishers: string[]
+  hosts: string[]
+  sources: { source: string; laptops: number; kinds: string[]; requests: number }[]
+  laptops: number
+  people: number
+  status: 'open' | 'not_ai'
+  firstSeen: string
+  lastSeen: string
+  decidedBy: string | null
+  decidedAt: string | null
+}
+
+export type UnknownDecision =
+  | { action: 'count'; service_key?: string }
+  | { action: 'add'; label: string; vendor: string; category: string; stance?: { status: Exclude<Stance, 'not_reviewed'>; teams: string[]; sso_required: boolean } }
+  | { action: 'not_ai' | 'reopen' }
+
+export async function listUnknownApps() {
+  return unwrap(await apiClient.get<{ open: UnknownApp[]; notAi: UnknownApp[]; categories: string[] }>(`${S}/unknown-apps`))
+}
+
+export async function decideUnknownApp(key: string, decision: UnknownDecision) {
+  return unwrap(await apiClient.post<{ key: string; status: string; toolKey: string | null }>(`${S}/unknown-apps/decide`, { key, ...decision }))
 }
 
 export async function markExpected(key: string, reason: string) {

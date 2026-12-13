@@ -1,9 +1,11 @@
 """Laptop sources: device management, endpoint security and managed browsers. Which AI apps and extensions
 are on which company laptop, whose it is, and (endpoint security) which laptop talked to which AI service.
-Only what matches the catalogue is kept; the rest of an inventory is never stored.
+Only what matches the catalogue is kept, and app names that look like AI (catalogue.ai_looking) for the
+organisation to review; the rest of an inventory is never stored.
 
 Each reader returns (assets, facts): one discovered tool per AI service with its laptop count, and facts
-{"devices": [{"serial", "name", "device_id", "user", "apps": [{"service", "name", "version", "kind"}]}],
+{"devices": [{"serial", "name", "device_id", "user", "apps": [{"service", "name", "version", "kind"}],
+              "unknown": [{"name", "bundle", "version", "kind", "reason", "like", ...}]}],
  "traffic": [{"device_id", "name", "user", "service", "requests"}]}. app kind: installed | used | extension.
 Shadow AI merges laptops reported by several sources on serial number or Microsoft device ID.
 
@@ -32,7 +34,7 @@ import httpx
 from fastapi import HTTPException
 
 from . import TIMEOUT_S, asset, get_json, microsoft_token, need, need_token, odata_pages, post_form, post_json, public_url
-from .catalog import APPS, SERVICES, asset_kind, by_app_name, by_extension_id, by_host, by_installed
+from .catalog import AI_WORDS, APPS, SERVICES, ai_looking, asset_kind, by_app_name, by_extension_id, by_host, by_installed
 from .gcp import _access_token as google_token
 
 _BY_KEY = {s.key: s for s in SERVICES}
@@ -48,7 +50,7 @@ def _clean(v: Any) -> Optional[str]:
 
 
 def _result(devices: List[Dict[str, Any]], traffic: Optional[List[Dict[str, Any]]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    devices = [d for d in devices if d["apps"]]
+    devices = [d for d in devices if d["apps"] or d.get("unknown")]
     traffic = traffic or []
     laptops: Dict[str, set] = defaultdict(set)
     people: Dict[str, set] = defaultdict(set)
@@ -79,6 +81,20 @@ def _result(devices: List[Dict[str, Any]], traffic: Optional[List[Dict[str, Any]
 def _app(name: Any, bundle: Any = None, version: Any = None, kind: str = "installed") -> Optional[Dict[str, Any]]:
     s = by_installed(str(name or ""), str(bundle or "") or None)
     return {"service": s.key, "name": str(name or s.label), "version": _clean(version), "kind": kind} if s else None
+
+
+def _keep(rec: Dict[str, Any], name: Any, bundle: Any = None, version: Any = None, kind: str = "installed", **extra: Any) -> None:
+    """The app if the catalogue knows it, else its name if it looks like AI; anything else is dropped."""
+    app = _app(name, bundle, version, kind)
+    if app:
+        _add(rec, app)
+        return
+    hit = ai_looking(str(name or ""), str(bundle or "") or None)
+    if not hit:
+        return
+    u = {"name": str(name).strip()[:200], "bundle": _clean(bundle), "version": _clean(version), "kind": kind, "reason": hit[0], "like": hit[1], **extra}
+    if all((x["name"], x["kind"]) != (u["name"], u["kind"]) for x in rec.setdefault("unknown", [])):
+        rec["unknown"].append(u)
 
 
 def _extension(name: Any, version: Any = None) -> Optional[Dict[str, Any]]:
@@ -115,17 +131,17 @@ async def jamf(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[Dict[
             data = await get_json(client, path, "Jamf Pro", params=sections + [("page", page), ("page-size", 200)]) or {}
             rows = data.get("results") or []
             for r in rows:
-                apps = [a for x in r.get("applications") or [] if (a := _app(x.get("name"), x.get("bundleId"), x.get("version")))]
                 who = r.get("userAndLocation") or {}
-                devices.append(
-                    {
-                        "serial": _clean((r.get("hardware") or {}).get("serialNumber")),
-                        "name": _clean((r.get("general") or {}).get("name")),
-                        "device_id": None,
-                        "user": _clean(who.get("email")) and who["email"].strip().lower(),
-                        "apps": apps,
-                    }
-                )
+                rec = {
+                    "serial": _clean((r.get("hardware") or {}).get("serialNumber")),
+                    "name": _clean((r.get("general") or {}).get("name")),
+                    "device_id": None,
+                    "user": _clean(who.get("email")) and who["email"].strip().lower(),
+                    "apps": [],
+                }
+                for x in r.get("applications") or []:
+                    _keep(rec, x.get("name"), x.get("bundleId"), x.get("version"))
+                devices.append(rec)
             if not rows or (page + 1) * 200 >= int(data.get("totalCount") or 0):
                 break
             page += 1
@@ -140,10 +156,10 @@ async def intune(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[Dic
     async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
         bearer = await microsoft_token(client, tenant, client_id, secret, "https://graph.microsoft.com/.default")
         headers = {"Authorization": f"Bearer {bearer}"}
-        detected = await odata_pages(client, f"{GRAPH}/deviceManagement/detectedApps?$select=id,displayName,version", "Microsoft Intune", MAX_DEVICES, headers=headers)
+        detected = await odata_pages(client, f"{GRAPH}/deviceManagement/detectedApps?$select=id,displayName,version,publisher", "Microsoft Intune", MAX_DEVICES, headers=headers)
         for app in detected:
-            hit = _app(app.get("displayName"), None, app.get("version"))
-            if not hit:
+            # Laptops are asked for only for apps worth keeping: a catalogue app or a name that looks like AI.
+            if not _app(app.get("displayName")) and not ai_looking(str(app.get("displayName") or "")):
                 continue
             url = f"{GRAPH}/deviceManagement/detectedApps/{app['id']}/managedDevices?$select=id,deviceName,serialNumber,userPrincipalName,emailAddress,azureADDeviceId"
             for d in await odata_pages(client, url, "Microsoft Intune", MAX_DEVICES, headers=headers):
@@ -157,8 +173,8 @@ async def intune(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[Dic
                         "apps": [],
                     },
                 )
-                if all(a["service"] != hit["service"] for a in rec["apps"]):
-                    rec["apps"].append(hit)
+                extra = {"publisher": _clean(app.get("publisher"))} if _clean(app.get("publisher")) else {}
+                _keep(rec, app.get("displayName"), None, app.get("version"), **extra)
     return _result(list(by_device.values()))
 
 
@@ -171,6 +187,7 @@ _PROCESS_NAMES = sorted({n for names, _ in APPS.values() for n in names} | {n + 
 _DOMAINS = sorted({d for s in SERVICES for d in s.domains})
 # Words that pre-filter extension names in the query; the catalogue then decides. Common words are left out.
 _EXTENSION_WORDS = sorted({w for s in SERVICES for w in re.findall(r"[a-z0-9]{4,}", s.label.lower())} - {"enterprise", "chat", "copy", "face", "meta", "microsoft", "github", "azure", "character", "hugging", "studio", "labs", "together", "writer", "runway", "gamma", "bolt"})
+_BROWSER_PROGRAMS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "arc.exe", "vivaldi.exe", "iexplore.exe", "msedgewebview2.exe"}
 _AAD = "| join kind=leftouter (DeviceInfo | summarize arg_max(Timestamp, AadDeviceId) by DeviceId | project DeviceId, AadDeviceId) on DeviceId"
 
 
@@ -181,7 +198,7 @@ def _kql_list(values: List[str]) -> str:
 DEFENDER_QUERIES = {
     "apps": (
         "DeviceProcessEvents | where Timestamp > ago(30d) "
-        f"| where FileName in~ ({_kql_list(_PROCESS_NAMES)}) "
+        f"| where FileName in~ ({_kql_list(_PROCESS_NAMES)}) or FileName matches regex @\"(?i){AI_WORDS}\" "
         "| summarize Runs = count(), Version = take_any(ProcessVersionInfoProductVersion) by DeviceId, DeviceName, FileName, Upn = tolower(AccountUpn) "
         f"{_AAD} | project DeviceId, AadDeviceId, DeviceName, FileName, Upn, Version, Runs | take 50000"
     ),
@@ -189,8 +206,8 @@ DEFENDER_QUERIES = {
         "DeviceNetworkEvents | where Timestamp > ago(30d) | where isnotempty(RemoteUrl) "
         '| extend Host = tolower(tostring(split(replace_regex(RemoteUrl, @"^[a-zA-Z]+://", ""), "/")[0])) '
         f"| where Host has_any ({_kql_list(_DOMAINS)}) "
-        "| summarize Requests = count() by DeviceId, DeviceName, Host, Upn = tolower(InitiatingProcessAccountUpn) "
-        f"{_AAD} | project DeviceId, AadDeviceId, DeviceName, Host, Upn, Requests | take 50000"
+        "| summarize Requests = count() by DeviceId, DeviceName, Host, Upn = tolower(InitiatingProcessAccountUpn), Program = tolower(InitiatingProcessFileName) "
+        f"{_AAD} | project DeviceId, AadDeviceId, DeviceName, Host, Upn, Program, Requests | take 50000"
     ),
     "extensions": (
         f"DeviceTvmBrowserExtensions | where ExtensionName has_any ({_kql_list(_EXTENSION_WORDS)}) "
@@ -223,7 +240,7 @@ async def defender(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[D
 
         for r in await hunt("apps"):
             rec = device(r)
-            _add(rec, _app(r.get("FileName"), None, r.get("Version"), "used"))
+            _keep(rec, r.get("FileName"), None, r.get("Version"), "used")
             if r.get("Upn"):
                 users[r["DeviceId"]][r["Upn"]] += int(r.get("Runs") or 1)
         for r in await hunt("traffic"):
@@ -235,6 +252,15 @@ async def defender(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[D
                 k, {"device_id": _clean(r.get("AadDeviceId")), "name": _clean(r.get("DeviceName")), "user": _clean(r.get("Upn")), "service": s.key, "requests": 0}
             )
             t["requests"] += int(r.get("Requests") or 0)
+            prog = str(r.get("Program") or "").strip()
+            # A program the catalogue does not know that calls an AI API (not a site a browser opens).
+            if s.category == "api" and prog and prog not in _BROWSER_PROGRAMS and not by_installed(prog):
+                rec = device(r)
+                u = next((x for x in rec.setdefault("unknown", []) if x["name"] == prog and x["reason"] == "api"), None)
+                if not u:
+                    u = {"name": prog, "bundle": None, "version": None, "kind": "used", "reason": "api", "like": None, "host": str(r.get("Host") or "").lower(), "requests": 0}
+                    rec["unknown"].append(u)
+                u["requests"] += int(r.get("Requests") or 0)
         for r in await hunt("extensions"):
             _add(device(r), _extension(r.get("ExtensionName"), r.get("ExtensionVersion")))
     for dev_id, rec in by_device.items():
@@ -374,7 +400,7 @@ async def fleet(config: Dict[str, Any], token: Optional[str]) -> Tuple[List[Dict
                         s = by_extension_id(str(name or "")) or by_app_name(str(name or ""))
                         _add(rec, {"service": s.key, "name": str(name), "version": _clean(sw.get("version")), "kind": "extension"} if s else None)
                     else:
-                        _add(rec, _app(name, sw.get("bundle_identifier"), sw.get("version")))
+                        _keep(rec, name, sw.get("bundle_identifier"), sw.get("version"))
                 users = h.get("end_users") or []
                 emails = [u.get("idp_username") for u in users] + [e.get("email") for u in users for e in (u.get("other_emails") or [])]
                 rec["user"] = next((str(e).strip().lower() for e in emails if e and "@" in str(e)), None)

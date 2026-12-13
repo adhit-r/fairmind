@@ -30,6 +30,9 @@ have not reviewed. We use FairMind for this.
 What is checked on your company laptop
 - Which AI apps and editor extensions are installed, from FairMind's list of AI tools, and the apps'
   versions.
+- The name, version and app ID of other installed apps whose name looks like an AI tool (it has a
+  word such as AI, GPT or Copilot in it, or comes from an AI vendor), so {Organisation} can decide
+  whether each is one.
 - Whether an AI app (Cursor, Claude Code) is signed in with a company account or another one. The
   address is compared on the laptop; only "company" or "other" is sent.
 - The names of MCP servers your AI apps are set up to use, and the program that starts them.
@@ -37,8 +40,8 @@ What is checked on your company laptop
   and, if the agent is installed, their sizes and whose account folder they are in.
 - The laptop's serial number and name, the operating system version, and your account name on the
   laptop (or your company email address, if an AI app is signed in with it).
-- {If the agent is installed:} which AI apps from that list start, and when, and the names of MCP
-  servers as they start.
+- {If the agent is installed:} which AI apps from that list, or apps whose names look like AI, start,
+  and when, and the names of MCP servers as they start.
 - {If you upload web proxy logs:} visits to AI services' websites, and how many requests each
   person made.
 - {If the browser extension is installed:} in Chrome and Edge, on AI sites only (ChatGPT, Claude,
@@ -51,7 +54,7 @@ What is never checked or sent
 - Your prompts, the replies, your files or your screen.
 - Your keystrokes, or your browsing beyond the AI services listed above.
 - Your personal email address, passwords, cookies or sign-in tokens.
-- Anything about apps that are not AI tools.
+- Anything about other apps whose names do not look like AI.
 
 Nothing is blocked. You can keep working as you do today.
 
@@ -155,3 +158,15 @@ Each person can open the FairMind button in the toolbar to see what it checks an
 ## Check it
 
 On **Laptops**, open a laptop. **Every AI tool on this laptop** shows what each source saw. A laptop reported by both the script and the agent appears once, matched by serial number.
+
+## Review apps FairMind does not know
+
+**Unknown apps** lists apps and web hosts your sources saw that are not in FairMind's list of AI tools but look like AI: the name holds a known tool's name (Grok Bot), has an AI word in it (Read AI, GPT4All), comes from an AI vendor's app ID (com.openai., ai.), called a known AI API (Defender for Endpoint only), or, in proxy logs, is a host on a .ai domain. Other installed apps are never stored.
+
+For each one, choose:
+
+- **Count it as** a known tool, when it is one under another name. Your stance on that tool then applies.
+- **Add as an AI tool**, with its vendor, kind and stance. It joins **Approved tools**, and every Shadow AI check covers it from the next read.
+- **Not AI**, and it stops appearing. You can undo this from the hidden list.
+
+The tests miss AI apps whose names say nothing about AI (Goose, Cline, Devin). Tested on the 4,307 macOS apps in Homebrew's catalogue, they found about one AI app in five, and about seven in ten of the apps they flagged were AI. Connect Defender for Endpoint to also catch programs that call an AI API, whatever their name.
