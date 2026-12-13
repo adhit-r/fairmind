@@ -136,9 +136,19 @@ def _app_name(name: str) -> str:
     return n
 
 
+# App names other vendors use too: with a bundle ID, the name counts only under the tool vendor's namespace
+# (a budgeting app is also called "Copilot").
+_NAME_VENDOR = {"copilot": "com.microsoft."}
+
+
 def by_installed(name: str, bundle_id: Optional[str] = None) -> Optional[Service]:
     """The service an installed app belongs to, by bundle ID first, then by exact app name."""
-    return _BUNDLES.get((bundle_id or "").strip().lower()) or _APP_NAMES.get(_app_name(name))
+    bundle, n = (bundle_id or "").strip().lower(), _app_name(name)
+    if bundle in _BUNDLES:
+        return _BUNDLES[bundle]
+    if bundle and n in _NAME_VENDOR and not bundle.startswith(_NAME_VENDOR[n]):
+        return None
+    return _APP_NAMES.get(n)
 
 
 def by_extension_id(ext_id: str) -> Optional[Service]:

@@ -3,8 +3,7 @@ The FairMind laptop script: a read-only check the organisation's device manageme
 laptop. It reports AI apps, editor extensions, MCP server names and, per app, whether it is signed in with a
 work or personal account. The script compares the account's domain on the laptop; only the answer leaves it.
 It also lists edge AI models that local runtimes downloaded (Ollama, LM Studio, the Hugging Face cache), by name.
-It never reads prompts, files, tokens or MCP server settings. It sends AI apps the catalogue knows and the names of
-other apps that look like AI (catalog.ai_looking), which Shadow AI lists for the organisation to review.
+It never reads prompts, files, tokens or MCP server settings, and it sends only what matches the catalogue.
 
 GET  /shadow-ai/laptop-script              whether it is set up, its company domains, how many laptops reported
 PUT  /shadow-ai/laptop-script              set the company domains (creates the source on first use)
@@ -31,7 +30,7 @@ from sqlalchemy.orm import Session
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
 from api.routes.discovery_sources.catalog import _BY_KEY as SERVICES_BY_KEY
-from api.routes.discovery_sources.catalog import AI_WORDS, APPS, EXTENSIONS, SERVICES, VENDOR_BUNDLES, ai_looking, by_extension_id, by_installed
+from api.routes.discovery_sources.catalog import APPS, EXTENSIONS, by_extension_id, by_installed
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
 
@@ -39,7 +38,7 @@ router = APIRouter(prefix="/shadow-ai/laptop-script", tags=["shadow-ai"], depend
 public_router = APIRouter(tags=["shadow-ai"])
 
 KIND = "laptop_script"
-SCRIPT_VERSION = "2"
+SCRIPT_VERSION = "1"
 _DOMAIN = re.compile(r"^(?=.{3,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$")
 ACCOUNT_APPS = ("cursor", "claude")  # apps whose signed-in account the script can read without a token
 
@@ -117,16 +116,12 @@ class LaptopReport(BaseModel):
 
 
 def device_record(r: LaptopReport) -> Dict[str, Any]:
-    """The report as a laptop record Shadow AI merges with other sources. Apps outside the catalogue are kept only
-    if their name looks like AI; the script filters on the laptop and this checks again."""
+    """The report as a laptop record Shadow AI merges with other sources; anything outside the catalogue is dropped."""
     apps: List[Dict[str, Any]] = []
-    unknown: List[Dict[str, Any]] = []
     for a in r.apps:
         s = by_installed(a.name, a.bundle_id)
         if s and all(x["service"] != s.key or x["kind"] != "installed" for x in apps):
             apps.append({"service": s.key, "name": a.name, "version": a.version, "kind": "installed"})
-        elif not s and (hit := ai_looking(a.name, a.bundle_id)) and all(x["name"] != a.name.strip() for x in unknown):
-            unknown.append({"name": a.name.strip(), "bundle": (a.bundle_id or "").strip() or None, "version": a.version, "kind": "installed", "reason": hit[0], "like": hit[1]})
     for e in r.extensions:
         s = by_extension_id(e.id)
         if s and all(x["service"] != s.key or x["kind"] != "extension" for x in apps):
@@ -140,7 +135,6 @@ def device_record(r: LaptopReport) -> Dict[str, Any]:
         "device_id": None,
         "user": user,
         "apps": apps,
-        "unknown": unknown,
         "accounts": [{"service": k, "class": v} for k, v in sorted(accounts.items())],
         "mcp": [{"name": n, "client": c, "command": (cmd or "").split("/")[-1].split("\\")[-1][:120] or None} for (n, c), cmd in sorted(mcp.items())],
         "os": r.os,
@@ -173,7 +167,7 @@ def receive_report(body: LaptopReport, http: Request, db: Session = Depends(get_
     )
     db.execute(text("UPDATE governance_integrations SET last_synced_at = :now WHERE id = :i"), {"now": now, "i": row[0]})
     db.commit()
-    return {"received": True, "apps": len(record["apps"]), "unknownApps": len(record["unknown"]), "accounts": len(record["accounts"]), "mcpServers": len(record["mcp"])}
+    return {"received": True, "apps": len(record["apps"]), "accounts": len(record["accounts"]), "mcpServers": len(record["mcp"])}
 
 
 def reports_as_facts(db: Session, org: str, max_age_days: int = 30) -> List[tuple]:
@@ -242,9 +236,7 @@ def new_token(http: Request, db: Session = Depends(get_db), who: Any = Depends(o
 def script_config(domains: List[str], url: str) -> Dict[str, Any]:
     names = sorted({n for names, _ in APPS.values() for n in names})
     bundles = sorted({b for _, bundles in APPS.values() for b in bundles})
-    # The same tests as catalog.ai_looking, for the script to run on the laptop; the server checks again.
-    ai = {"like": [s.app_name for s in SERVICES if s.app_name != "(?!)"], "words": AI_WORDS, "bundles": list(VENDOR_BUNDLES)}
-    return {"url": url, "domains": domains, "names": names, "bundles": bundles, "extensions": sorted(EXTENSIONS), "ai": ai, "version": SCRIPT_VERSION}
+    return {"url": url, "domains": domains, "names": names, "bundles": bundles, "extensions": sorted(EXTENSIONS), "version": SCRIPT_VERSION}
 
 
 @router.get("/download")
@@ -269,9 +261,9 @@ def download(os: Literal["macos", "windows"], http: Request, db: Session = Depen
 
 MACOS = r"""#!/bin/zsh
 # FairMind laptop check. Read-only; run by your device management as root, once a day.
-# Reports AI apps, the names of other apps that look like AI, editor extensions, MCP server names and, per
-# app, whether it is signed in with a work or personal account. The account's domain is compared here; the
-# address never leaves the laptop. It never reads prompts, files, tokens or MCP server settings.
+# Reports AI apps, editor extensions, MCP server names and, per app, whether it is signed in with a
+# work or personal account. The account's domain is compared here; the address never leaves the laptop.
+# It never reads prompts, files, tokens or MCP server settings.
 # Usage: fairmind-laptop-check.sh <ingest token>    (Jamf: put the token in script parameter 4)
 TOKEN="${4:-$1}"
 [ -z "$TOKEN" ] && { echo "Pass the FairMind ingest token"; exit 1; }
@@ -285,7 +277,6 @@ function read(p) { const s = $.NSString.stringWithContentsOfFileEncodingError(p,
 function json(p) { const t = read(p); if (!t) return null; try { return JSON.parse(t) } catch (e) { return null } }
 function ls(d) { const a = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(d, null); return a.isNil() ? [] : ObjC.deepUnwrap(a) }
 function norm(n) { let p = null; n = String(n || '').trim().toLowerCase(); while (n !== p) { p = n; n = n.replace(/\.(app|exe)$/, '').replace(/\s*\((user|machine|x64|x86|arm64)\)$/, '').replace(/\s+(version\s+)?v?\d+(\.\d+)*$/, '').trim() } return n }
-function looksAi(n, b) { const r = (x) => new RegExp(x, 'i'); return CONFIG.ai.like.some(x => r(x).test(n)) || r(CONFIG.ai.words).test(n) || /[a-z0-9]AI(?![a-z])/.test(n) || CONFIG.ai.bundles.some(p => b.toLowerCase().startsWith(p)) }
 function domainOf(email) { const m = /^[^@\s]+@([^@\s]+)$/.exec(String(email || '').trim().toLowerCase()); if (!m) return null; return CONFIG.domains.some(d => m[1] === d || m[1].endsWith('.' + d)) ? 'work' : 'personal' }
 function run(argv) {
   const token = argv[0]
@@ -297,7 +288,7 @@ function run(argv) {
       if (!f.endsWith('.app')) continue
       const plist = dir + '/' + f + '/Contents/Info'
       const bundle = sh('defaults read ' + q(plist) + ' CFBundleIdentifier')
-      if (!CONFIG.names.includes(norm(f)) && !CONFIG.bundles.includes(bundle.toLowerCase()) && !looksAi(f.replace(/\.app$/, ''), bundle)) continue
+      if (!CONFIG.names.includes(norm(f)) && !CONFIG.bundles.includes(bundle.toLowerCase())) continue
       report.apps.push({ name: f.replace(/\.app$/, ''), bundle_id: bundle, version: sh('defaults read ' + q(plist) + ' CFBundleShortVersionString') })
     }
   }
@@ -340,9 +331,9 @@ JXA
 """
 
 WINDOWS = r"""# FairMind laptop check. Read-only; run by your device management as SYSTEM, once a day.
-# Reports AI apps, the names of other apps that look like AI, editor extensions, MCP server names and, per
-# app, whether it is signed in with a work or personal account. The account's domain is compared here; the
-# address never leaves the laptop. It never reads prompts, files, tokens or MCP server settings.
+# Reports AI apps, editor extensions, MCP server names and, per app, whether it is signed in with a
+# work or personal account. The account's domain is compared here; the address never leaves the laptop.
+# It never reads prompts, files, tokens or MCP server settings.
 # Usage: powershell -ExecutionPolicy Bypass -File fairmind-laptop-check.ps1 -Token <ingest token>
 param([string]$Token = $env:FAIRMIND_TOKEN)
 if (-not $Token) { Write-Error 'Pass the FairMind ingest token'; exit 1 }
@@ -350,7 +341,6 @@ $Config = ConvertFrom-Json @'
 __CONFIG__
 '@
 function Norm([string]$n) { $p = $null; $n = "$n".Trim().ToLower(); while ($n -ne $p) { $p = $n; $n = ($n -replace '\.(app|exe)$', '' -replace '\s*\((user|machine|x64|x86|arm64)\)$', '' -replace '\s+(version\s+)?v?\d+(\.\d+)*$', '').Trim() }; $n }
-function LooksAi([string]$n) { foreach ($p in $Config.ai.like) { if ($n -match $p) { return $true } }; ($n -match $Config.ai.words) -or ($n -cmatch '[a-z0-9]AI(?![a-z])') }
 function DomainOf([string]$email) { if ("$email" -notmatch '^[^@\s]+@([^@\s]+)$') { return $null }; $d = $Matches[1].ToLower(); foreach ($c in $Config.domains) { if ($d -eq $c -or $d.EndsWith(".$c")) { return 'work' } }; 'personal' }
 function ReadJson([string]$p) { if (Test-Path -LiteralPath $p) { try { Get-Content -LiteralPath $p -Raw | ConvertFrom-Json } catch { $null } } }
 $account = (Get-CimInstance Win32_ComputerSystem).UserName
@@ -360,7 +350,7 @@ $report = [ordered]@{ serial = (Get-CimInstance Win32_BIOS).SerialNumber; name =
 $keys = @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
 if ($account) { try { $sid = (New-Object System.Security.Principal.NTAccount($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value; $keys += "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" } catch {} }
 $seen = @{}
-foreach ($k in $keys) { foreach ($a in (Get-ItemProperty -Path $k -ErrorAction SilentlyContinue)) { $n = Norm $a.DisplayName; if ($n -and ($Config.names -contains $n -or (LooksAi "$($a.DisplayName)")) -and -not $seen[$n]) { $seen[$n] = $true; $report.apps += @{ name = $a.DisplayName; version = $a.DisplayVersion } } } }
+foreach ($k in $keys) { foreach ($a in (Get-ItemProperty -Path $k -ErrorAction SilentlyContinue)) { $n = Norm $a.DisplayName; if ($n -and $Config.names -contains $n -and -not $seen[$n]) { $seen[$n] = $true; $report.apps += @{ name = $a.DisplayName; version = $a.DisplayVersion } } } }
 foreach ($pair in @(@('VS Code', "$homeDir\.vscode\extensions"), @('Cursor', "$homeDir\.cursor\extensions"), @('Windsurf', "$homeDir\.windsurf\extensions"))) {
   if (Test-Path -LiteralPath $pair[1]) { foreach ($d in Get-ChildItem -LiteralPath $pair[1] -Directory) { $id = $d.Name.ToLower() -replace '-\d+(\.\d+)*(-[a-z0-9-]+)?$', ''; if ($Config.extensions -contains $id) { $report.extensions += @{ id = $id; editor = $pair[0] } } } }
 }

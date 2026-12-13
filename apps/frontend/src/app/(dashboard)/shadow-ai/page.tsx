@@ -913,7 +913,7 @@ function LaptopScriptCard() {
               Laptop script
             </Heading>
             <Text size="sm" color="secondary">
-              Read-only, once a day, pushed by your device management. It reports AI apps, the names of other apps that look like AI (for Unknown apps), editor extensions, MCP server names and whether each app is signed in with a work or personal account. The address never leaves the laptop.
+              Read-only, once a day, pushed by your device management. It reports AI apps, editor extensions, MCP server names and whether each app is signed in with a work or personal account. The address never leaves the laptop.
             </Text>
           </div>
           {st.connected && <span className="dv-chip">{st.laptops ? `${st.laptops} ${st.laptops === 1 ? 'laptop' : 'laptops'} reporting, last ${ago(st.lastReportAt)}` : 'No laptop has reported yet'}</span>}
@@ -1044,7 +1044,7 @@ function AgentCard() {
               FairMind agent
             </Heading>
             <Text size="sm" color="secondary">
-              osquery&apos;s official package, reporting to FairMind. It sees AI apps, and apps whose names look like AI, start as it happens on macOS and every minute on Windows, and lists edge AI models. It never blocks and never reads content.
+              osquery&apos;s official package, reporting to FairMind. It sees AI apps start as it happens on macOS and every minute on Windows, and lists edge AI models. It never blocks and never reads content.
             </Text>
           </div>
           {st.connected && <span className="dv-chip">{st.laptops ? `${st.laptops} ${st.laptops === 1 ? 'laptop' : 'laptops'} enrolled` : 'No laptop enrolled yet'}</span>}

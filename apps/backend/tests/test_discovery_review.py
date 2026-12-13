@@ -580,7 +580,7 @@ def test_laptop_script_end_to_end(env):
     assert c.post("/api/v1/public/laptop-report", json=report).status_code == 401
     assert c.post("/api/v1/public/laptop-report", json=report, headers={"Authorization": "Bearer fmls_wrong_token_value_123"}).status_code == 401
     r = c.post("/api/v1/public/laptop-report", json=report, headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code == 200 and r.json() == {"received": True, "apps": 2, "unknownApps": 0, "accounts": 1, "mcpServers": 2}
+    assert r.status_code == 200 and r.json() == {"received": True, "apps": 2, "accounts": 1, "mcpServers": 2}
     assert c.post("/api/v1/public/laptop-report", json=report, headers={"Authorization": f"Bearer {token}"}).status_code == 200  # replaces, not adds
     assert c.get("/api/v1/shadow-ai/laptop-script").json()["laptops"] == 1
 

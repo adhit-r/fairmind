@@ -4,8 +4,7 @@
 import json
 
 from api.routes.discovery_sources import devices, proxy_logs
-from api.routes.discovery_sources.catalog import ai_host, ai_looking
-from api.routes.laptop_reports import LaptopReport, device_record
+from api.routes.discovery_sources.catalog import ai_host, ai_looking, by_installed
 from tests.test_discovery_review import _integration, _raw_facts, env  # noqa: F401
 from tests.test_discovery_sources import fake_http, ms_token, run  # noqa: F401
 
@@ -73,10 +72,10 @@ def test_proxy_logs_keep_unknown_ai_hosts():
     assert proxy_logs.unknown_hosts(log) == [{"host": "api.fal.ai", "requests": 2, "users": ["arjun", "priya"]}]
 
 
-def test_laptop_report_keeps_only_ai_looking_unknowns():
-    record = device_record(LaptopReport(serial="C02X", apps=[{"name": "Cursor"}, {"name": "Grok Bot", "version": "1.4"}, {"name": "Slack"}]))
-    assert [a["service"] for a in record["apps"]] == ["cursor"]
-    assert record["unknown"] == [{"name": "Grok Bot", "bundle": None, "version": "1.4", "kind": "installed", "reason": "like", "like": "grok"}]
+def test_copilot_budgeting_app_is_not_microsoft_copilot():
+    assert by_installed("Copilot", "com.copilot.production") is None
+    assert by_installed("Copilot", "com.microsoft.copilot-mac").key == "microsoft_copilot"
+    assert by_installed("Copilot").key == "microsoft_copilot"  # Windows reports no bundle ID
 
 
 def test_queue_and_decisions(env):  # noqa: F811
@@ -129,21 +128,3 @@ def test_queue_and_decisions(env):  # noqa: F811
     assert c.post("/api/v1/shadow-ai/unknown-apps/decide", json={"key": "app:gpt4all", "action": "add", "label": "GPT4All", "category": "nonsense"}).status_code == 422
     assert c.post("/api/v1/shadow-ai/unknown-apps/decide", json={"key": "app:gpt4all", "action": "count"}).status_code == 422  # resembles no tool
     assert c.put("/api/v1/shadow-ai/tools/org_not_this_orgs_tool", json={"status": "approved"}).status_code == 404
-
-
-def test_agent_reports_unknown_ai_apps(env):  # noqa: F811
-    c, _, _ = env
-    assert c.put("/api/v1/shadow-ai/agent").json()["connected"] is True
-    secret = c.post("/api/v1/shadow-ai/agent/secret").json()["secret"]
-    details = {"system_info": {"hardware_serial": "C02X", "computer_name": "LT-1"}, "os_version": {"platform": "darwin"}}
-    node = c.post("/api/v1/public/osquery/enroll", json={"enroll_secret": secret, "host_identifier": "u1", "host_details": details}).json()["node_key"]
-    cfg = c.post("/api/v1/public/osquery/config", json={"node_key": node}).json()
-    assert "regex_match(lower(path)" in cfg["schedule"]["fm_ai_started"]["query"]
-    deco = {"serial": "C02X", "computer": "LT-1", "console_user": "arjun"}
-    lines = [
-        {"name": "fm_ai_started", "action": "added", "decorations": deco, "columns": {"path": "/Applications/Read AI.app/Contents/MacOS/Read AI", "signing_id": "com.readai.desktop", "username": "arjun"}},
-        {"name": "fm_ai_started", "action": "added", "decorations": deco, "columns": {"path": "/Applications/Slack.app/Contents/MacOS/Slack", "signing_id": "com.tinyspeck.slackmacgap"}},
-    ]
-    assert c.post("/api/v1/public/osquery/log", json={"node_key": node, "log_type": "result", "data": lines}).json() == {"node_invalid": False}
-    [item] = c.get("/api/v1/shadow-ai/unknown-apps").json()["open"]
-    assert item["name"] == "Read AI" and item["bundles"] == ["com.readai.desktop"] and item["sources"][0]["kinds"] == ["used"]
