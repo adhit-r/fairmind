@@ -1358,6 +1358,7 @@ const KIND_LABEL: Record<string, string> = {
 
 function reasonLabel(u: UnknownApp): string {
   if (u.reason === 'like') return `Looks like ${u.like?.label ?? 'a known tool'}`
+  if (u.reason === 'category') return 'Microsoft lists it as AI'
   if (u.reason === 'vendor') return u.like ? `Publisher of ${u.like.label}` : 'Vendor on a .ai domain'
   if (u.reason === 'api') return 'Called an AI API'
   if (u.reason === 'host') return 'Web: AI-looking host'
@@ -1367,6 +1368,7 @@ function reasonLabel(u: UnknownApp): string {
 function reasonText(u: UnknownApp): string {
   const req = u.sources.reduce((n, s) => n + s.requests, 0)
   if (u.reason === 'like') return `The name holds ${u.like?.label ?? 'a known tool'}'s name but is not one of its known app names.`
+  if (u.reason === 'category') return 'Defender for Cloud Apps files it under an AI category (generative AI, AI model provider, MCP server or AI client app). Cloud Discovery gives people, not laptops.'
   if (u.reason === 'vendor') return u.like ? `The bundle ID is under ${u.like.vendor}'s namespace, which the catalogue knows from ${u.like.label}.` : 'The bundle ID starts with ai., so the vendor publishes from a .ai domain. This test is the noisiest.'
   if (u.reason === 'api') return `A program with this name sent ${req.toLocaleString()} requests to ${u.hosts.join(', ') || 'a known AI API'}. Its name alone would not have brought it here.`
   if (u.reason === 'host') return 'Traffic to a host the catalogue does not know, on a .ai domain or naming GPT or LLM. Proxy logs give people, not laptops.'

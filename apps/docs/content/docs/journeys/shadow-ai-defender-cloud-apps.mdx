@@ -3,7 +3,7 @@ title: Connect Defender for Cloud Apps to Shadow AI
 description: Read which AI apps Cloud Discovery saw in your traffic, and who reached them, with an app registration in Microsoft Entra ID.
 ---
 
-Microsoft Defender for Cloud Apps groups your network traffic into apps through **Cloud Discovery**. FairMind reads that list once per sync, keeps only the apps in its AI catalogue, and for each one keeps the people who reached it in the last 30 days. Other apps are never stored.
+Microsoft Defender for Cloud Apps groups your network traffic into apps through **Cloud Discovery**. FairMind reads that list once per sync, keeps the apps in its AI catalogue, and for each one keeps the people who reached it in the last 30 days. Apps not in the catalogue that Microsoft files under an AI category, or whose name or domain looks like AI, go to [Unknown apps](/docs/journeys/shadow-ai-unknown-apps) for a person to decide. Other apps are never stored.
 
 <Callout title="Early access">This source reads Microsoft Graph's Cloud Discovery API, which Microsoft publishes in beta only. It has not been run against a real Defender for Cloud Apps tenant yet; it is built and tested on the response shapes in Microsoft's documentation.</Callout>
 
@@ -57,5 +57,5 @@ All calls are `GET` requests to Microsoft Graph beta, with an app-only token for
 | Call | What for |
 | --- | --- |
 | `/security/dataDiscovery/cloudAppDiscovery/uploadedStreams` | The Cloud Discovery reports, and whether each anonymises users |
-| `.../uploadedStreams/{id}/microsoft.graph.security.aggregatedAppsDetails(period=duration'P30D')` | The apps in a report over 30 days; FairMind keeps those in its AI catalogue, matched by domain, then by name |
+| `.../uploadedStreams/{id}/microsoft.graph.security.aggregatedAppsDetails(period=duration'P30D')` | The apps in a report over 30 days; FairMind keeps those in its AI catalogue, matched by domain, then by name, and AI-looking ones for Unknown apps. Sent with `Prefer: include-unknown-enum-members` so the newer AI categories come through |
 | `.../aggregatedAppsDetails(period=duration'P30D')/{appId}/users` | The people who reached one AI app |

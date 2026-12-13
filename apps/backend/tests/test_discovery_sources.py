@@ -522,6 +522,34 @@ def test_defender_cloud_apps_users_per_ai_app(fake_http):
     assert not any(str(u).endswith("/777/users") for u in calls) and not any("/999/users" in str(u) for u in calls)
 
 
+def test_defender_cloud_apps_keeps_ai_looking_unknown_apps(fake_http):
+    seen_prefer = []
+
+    def handler(r):
+        if t := ms_token(r):
+            return t
+        seen_prefer.append(r.headers.get("Prefer"))
+        path = r.url.path
+        if path.endswith("/uploadedStreams"):
+            return (200, {"value": [_MDCA_STREAM]})
+        if path.endswith("/users"):
+            return (200, {"value": [{"@odata.type": "#microsoft.graph.security.discoveredCloudAppUser", "userIdentifier": "Priya@acme.com"}]})
+        return (200, {"value": [
+            _mdca_app("1", "Acme Writer", "acmewriter.com", category="generativeAi"),  # Microsoft files it as AI
+            _mdca_app("2", "Fal", "fal.ai", category="developmentTools"),  # .ai domain
+            _mdca_app("3", "Example App", "example.com", category="productivity"),  # neither: never stored
+        ]})
+
+    fake_http(handler)
+    tools, facts = run(cloud_apps.defender_cloud_apps({"tenant_id": "t", "client_id": "c"}, "s"))
+    assert tools == [] and facts["traffic"] == []
+    got = {u["name"]: u for u in facts["unknown_services"]}
+    assert set(got) == {"Acme Writer", "Fal"}
+    assert got["Acme Writer"]["reason"] == "category" and got["Acme Writer"]["users"] == ["priya@acme.com"] and got["Acme Writer"]["hosts"] == ["acmewriter.com"]
+    assert got["Fal"]["reason"] == "host" and got["Fal"]["requests"] == 20
+    assert set(seen_prefer) == {"include-unknown-enum-members"}
+
+
 def test_defender_cloud_apps_rejects_a_missing_secret():
     with pytest.raises(HTTPException) as e:
         run(cloud_apps.defender_cloud_apps({"tenant_id": "t", "client_id": "c"}, None))
