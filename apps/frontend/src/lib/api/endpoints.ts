@@ -9,6 +9,9 @@ export const API_ENDPOINTS = {
   healthReady: '/health/ready',
   healthLive: '/health/live',
 
+  // Palette search across one organisation's records (send org_id and q)
+  search: '/api/v1/search',
+
   // Authentication
   auth: {
     login: '/api/v1/auth/login',
@@ -118,6 +121,10 @@ export const API_ENDPOINTS = {
     report: (id: string) => `/api/v1/ai-governance/reports/${encodeURIComponent(id)}`,
     systemAssuranceDefinitions: '/api/v1/ai-governance/reports/system-assurance/definitions',
     systemAssuranceDefinition: (id: string) => `/api/v1/ai-governance/reports/system-assurance/definitions/${encodeURIComponent(id)}`,
+    systemAssuranceVersions: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/definitions/${encodeURIComponent(definitionId)}/versions`,
+    systemAssuranceDeliveries: (reportId: string) => `/api/v1/ai-governance/reports/system-assurance/versions/${encodeURIComponent(reportId)}/deliveries`,
+    retrySystemAssuranceDelivery: (deliveryId: string) => `/api/v1/ai-governance/reports/system-assurance/deliveries/${encodeURIComponent(deliveryId)}/retry`,
+    systemAssuranceAuditorPack: (reportId: string) => `/api/v1/ai-governance/reports/system-assurance/versions/${encodeURIComponent(reportId)}/auditor-pack`,
     systemAssuranceSchedules: '/api/v1/ai-governance/reports/system-assurance/schedules',
     previewSystemAssuranceSchedule: '/api/v1/ai-governance/reports/system-assurance/schedules/preview',
     systemAssuranceSchedule: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/schedules/${encodeURIComponent(definitionId)}`,

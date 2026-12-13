@@ -15,7 +15,6 @@ import { Item } from '@astryxdesign/core/Item'
 import { Avatar } from '@astryxdesign/core/Avatar'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Layout, LayoutContent, LayoutPanel } from '@astryxdesign/core/Layout'
-import { createStaticSource } from '@astryxdesign/core/Typeahead'
 import { useMediaQuery } from '@astryxdesign/core/hooks'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
@@ -23,10 +22,12 @@ import { DEMO_FLAG } from '@/lib/api/api-client'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useAIProvider, useRuns } from '@/lib/api/hooks/usePacks'
 import { useNeedsYou } from './data/needsYou'
+import { UNAVAILABLE_ID, createPaletteSource, renderPaletteItem } from './data/paletteSearch'
 import { useRisks } from '@/lib/api/hooks/useRisks'
 import { CandidateQueueContext, useCandidateQueue, useShadowAI } from './data/review'
 import { fairmindTheme } from './theme'
 import { ALL, NAV, SETTINGS, groupOf, isOn, type Place } from './nav'
+import { PageHelp } from './PageHelp'
 import { WhatsNewButton } from '@/components/whatsnew/WhatsNew'
 
 /** Live counts for the menu, read from the API. A count the API cannot give is left out, never guessed. */
@@ -203,15 +204,8 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Search covers every page and every system in the estate.
-  const source = useMemo(
-    () =>
-      createStaticSource([
-        ...ALL.map((p) => ({ id: p.href, label: p.label })),
-        ...systems.map((s) => ({ id: `/systems/${encodeURIComponent(s.id)}`, label: s.name })),
-      ]),
-    [systems],
-  )
+  // Search covers every system and, after a pause in typing, the organisation's checks, findings, evidence and approved reports; pages come last.
+  const source = useMemo(() => createPaletteSource(selectedOrg?.id, ALL, systems), [selectedOrg?.id, systems])
 
   const SettingsIcon = SETTINGS.icon
   const strip = (
@@ -249,7 +243,10 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
   const panel = (
     <nav className="fm-panel" aria-label={group?.title ?? 'FairMind'}>
       <OrgName />
-      <Button label="Search or ask" icon={<Search size={16} />} width="100%" onClick={() => setPaletteOpen(true)} />
+      <div className="fm-search-row">
+        <Button label="Search or ask" icon={<Search size={16} />} width="100%" onClick={() => setPaletteOpen(true)} />
+        <PageHelp />
+      </div>
       {group && <div className="fm-list">
         <div className="fm-group-title">
           <Heading level={2}>{group.title}</Heading>
@@ -300,6 +297,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
                   <OrgName />
                   <span className="fm-grow" />
                   <Button label="Search" icon={<Search size={16} />} isIconOnly variant="ghost" onClick={() => setPaletteOpen(true)} />
+                  <PageHelp />
                   <Link className="fm-chip" href={SETTINGS.href} aria-current={isOn(pathname, SETTINGS) ? 'page' : undefined}>
                     Settings
                   </Link>
@@ -351,10 +349,11 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
         isOpen={isPaletteOpen}
         onOpenChange={setPaletteOpen}
         searchSource={source}
+        renderItem={renderPaletteItem}
         label="Search FairMind"
         onValueChange={(v: unknown) => {
           const id = typeof v === 'string' ? v : (v as { id?: string } | null)?.id
-          if (id) router.push(id)
+          if (id && id !== UNAVAILABLE_ID) router.push(id)
           setPaletteOpen(false)
         }}
       />

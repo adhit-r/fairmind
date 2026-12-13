@@ -7,8 +7,12 @@
 
 "use client";
 
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { apiClient as api } from "@/lib/api/api-client";
+import { useOrg } from "@/context/OrgContext";
+import { useSystemContext } from "@/components/workflow/SystemContext";
+import { useMembers } from "@/astryx/data/settings";
 import { IconDownload } from "@tabler/icons-react";
 
 interface AuditLog {
@@ -25,17 +29,47 @@ interface AuditLog {
   error_message?: string;
 }
 
+const RANGES = ["7", "30", "90"];
+const selectClass = "rounded-[10px] border border-[var(--fm-line)] bg-white px-3 py-2 text-sm";
+
 export default function AdminAuditLogPage() {
+  return (
+    <Suspense fallback={null}>
+      <AuditLogView />
+    </Suspense>
+  );
+}
+
+function AuditLogView() {
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<{
-    action?: string;
-    status?: string;
-    resource_type?: string;
-  }>({});
-  const [page, setPage] = useState(1);
   const [limit] = useState(25);
+
+  // Every filter lives in the query string, so a link, a reload and Back all show the same slice.
+  const pathname = usePathname();
+  const query = useSearchParams();
+  const system = query.get("system") ?? "";
+  const who = query.get("who") ?? "";
+  const days = RANGES.includes(query.get("days") ?? "") ? (query.get("days") as string) : "";
+  const page = Math.max(1, Number(query.get("page")) || 1);
+  const setParam = (changes: Record<string, string>) => {
+    // Read the address itself: two quick changes must not overwrite each other from a stale render.
+    const next = new URLSearchParams(window.location.search);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    // Next's useSearchParams follows history.pushState, and the address changes at once.
+    window.history.pushState(null, "", `${pathname}${next.size ? `?${next}` : ""}`);
+  };
+  const setFilter = (key: string, value: string) => setParam({ [key]: value, page: "" });
+  const setPage = (n: number) => setParam({ page: n > 1 ? String(n) : "" });
+
+  const { selectedOrg } = useOrg();
+  const { systems } = useSystemContext();
+  const members = useMembers(selectedOrg?.id).data;
 
   // Fetch audit logs on mount and filter change
   useEffect(() => {
@@ -45,12 +79,12 @@ export default function AdminAuditLogPage() {
         const params = new URLSearchParams({
           limit: limit.toString(),
           offset: ((page - 1) * limit).toString(),
-          ...(filter.action && { action: filter.action }),
-          ...(filter.status && { status: filter.status }),
-          ...(filter.resource_type && { resource_type: filter.resource_type }),
+          ...(system && { system_id: system }),
+          ...(who && { actor: who }),
+          ...(days && { since: new Date(Date.now() - Number(days) * 86_400_000).toISOString() }),
         });
 
-        const response = await api.get<{ logs: AuditLog[] }>(
+        const response = await api.get<{ logs: AuditLog[]; total?: number }>(
           `/api/v1/audit-logs?${params}`
         );
         if (!response.success) {
@@ -60,6 +94,7 @@ export default function AdminAuditLogPage() {
           return;
         }
         setLogs(response.data?.logs || []);
+        setTotal(response.data?.total ?? null);
         setError(null);
       } catch (err) {
         setLogs([]);
@@ -70,7 +105,7 @@ export default function AdminAuditLogPage() {
     };
 
     fetchLogs();
-  }, [filter, page, limit]);
+  }, [system, who, days, page, limit]);
 
   const getStatusColor = (status: string) => {
     return status === "success"
@@ -132,6 +167,40 @@ export default function AdminAuditLogPage() {
             <IconDownload size={20} />
             Export as CSV
           </button>
+        </div>
+
+        {/* Filters */}
+        <div className="mb-6 flex flex-wrap items-end gap-4">
+          <label className="grid gap-1 text-sm text-[var(--fm-ink2)]">
+            System
+            <select className={selectClass} value={system} onChange={(e) => setFilter("system", e.target.value)}>
+              <option value="">All systems</option>
+              {systems.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm text-[var(--fm-ink2)]">
+            Who
+            <select className={selectClass} value={who} onChange={(e) => setFilter("who", e.target.value)}>
+              <option value="">Everyone</option>
+              {members.map((m) => (
+                <option key={m.user_id} value={m.user_id}>{m.name || m.email || m.user_id}</option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm text-[var(--fm-ink2)]">
+            When
+            <select className={selectClass} value={days} onChange={(e) => setFilter("days", e.target.value)}>
+              <option value="">All time</option>
+              {RANGES.map((d) => (
+                <option key={d} value={d}>Last {d} days</option>
+              ))}
+            </select>
+          </label>
+          <p role="status" className="pb-2 text-sm text-[var(--fm-ink2)]">
+            {total === null ? "" : `${total} ${total === 1 ? "entry" : "entries"}`}
+          </p>
         </div>
 
         {/* Content */}
@@ -214,8 +283,8 @@ export default function AdminAuditLogPage() {
         {logs.length > 0 && (
           <div className="mt-6 flex items-center justify-between">
             <p className="text-gray-600">
-              Page {page} • Showing {Math.min(limit, logs.length)} of{" "}
-              {logs.length} logs
+              Page {page} • Showing {logs.length}
+              {total !== null && ` of ${total}`} entries
             </p>
             <div className="flex gap-2">
               <button
