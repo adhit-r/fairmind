@@ -32,6 +32,7 @@ from api.routes.discovery_sources import (
     aws,
     azure,
     claude_enterprise,
+    cloud_apps,
     devices,
     entra,
     gcp,
@@ -481,6 +482,7 @@ _READERS = {
     "intune": devices.intune,
     "defender": devices.defender,
     "crowdstrike": devices.crowdstrike,
+    "defender_cloud_apps": cloud_apps.defender_cloud_apps,
     "chrome": devices.chrome,
     "fleet": devices.fleet,
 }

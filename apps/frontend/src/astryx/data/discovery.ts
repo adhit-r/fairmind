@@ -382,6 +382,17 @@ export const SOURCES: Record<IntegrationKind, SourceSpec> = {
     token: 'Master key',
     tokenDescription: SECRET_NOTE,
   },
+  defender_cloud_apps: {
+    label: 'Defender for Cloud Apps',
+    mark: 'DC',
+    lane: 'traffic',
+    permissions: ['CloudApp-Discovery.Read.All'],
+    reads:
+      'AI apps in Cloud Discovery over the last 30 days, and the people who reached each one, through Microsoft Graph (beta). It does not say which account was used, so on its own a finding stays likely. Other apps are never stored.',
+    fields: MS_FIELDS,
+    token: 'Client secret',
+    tokenDescription: `The app needs CloudApp-Discovery.Read.All (application), with admin consent. ${SECRET_NOTE}`,
+  },
   proxy_logs: {
     label: 'Proxy or firewall logs',
     mark: 'Log',

@@ -1,5 +1,10 @@
 {
   "name": "fairmind-browser-extension",
   "private": true,
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "test": "node --test",
+    "pack": "mkdir -p dist && rm -f dist/fairmind-browser-extension.zip && zip -qrX dist/fairmind-browser-extension.zip manifest.json schema.json *.js *.html icons -x '*.DS_Store'",
+    "store": "npm run pack && node store/screenshots.mjs"
+  },
+  "devDependencies": { "playwright": "^1.65.1" }
 }

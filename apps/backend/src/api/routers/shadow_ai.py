@@ -17,7 +17,8 @@ Checks, each from sources that already exist:
 - personal account: traffic to an approved tool whose company accounts sign in through Okta,
   by someone with no Okta sign-in to it in 30 days (proxy logs + Okta); or use of a tool, seen in
   traffic or installed on the person's laptop, by someone with no company seat (seat list + proxy
-  logs or a device inventory). Traffic plus no seat is confirmed.
+  logs or a device inventory). Traffic plus no seat is confirmed, unless the only traffic is from Defender for
+  Cloud Apps, which names the app but not the account or the requests: that stays likely.
 - leaver's seat: a company seat still held by someone who has left (seat list + Okta or Entra)
 - leaver's key: a vendor or gateway key owned by someone who has left (OpenAI or LiteLLM + Okta or Entra)
 - skips the gateway: direct calls to a model API while a LiteLLM gateway is in use (proxy logs + LiteLLM)
@@ -264,14 +265,19 @@ def _laptops_detail(laptops: List[Dict[str, Any]], svc: str) -> str:
     return f"Installed on {shown}, seen by {', '.join(sources)}"
 
 
+def _network_only(t: Dict[str, Any]) -> bool:
+    return set(t["sources"]) <= set(NETWORK_ONLY)
+
+
 def _laptop_traffic(s: Any, t: Dict[str, Any]) -> Dict[str, str]:
     where = sorted(t["laptops"])
     shown = ", ".join(where[:3]) + (f" and {len(where) - 3} more" if len(where) > 3 else "")
     n = t["requests"]
-    return {
-        "source": "devices", "title": "Laptop traffic",
-        "detail": f"{n} connection{'s' if n != 1 else ''} to {s.label}" + (f" from {shown}" if shown else "") + f", seen by {', '.join(sorted(hub_label(x) for x in t['sources']))}",
-    }
+    what = f"{n} connection{'s' if n != 1 else ''} to {s.label}" if n else f"Reached {s.label} in 30 days"
+    by = ", ".join(sorted(hub_label(x) for x in t["sources"]))
+    if _network_only(t):
+        return {"source": NETWORK_ONLY[0], "title": "Cloud Discovery", "detail": f"{what}, seen by {by}"}
+    return {"source": "devices", "title": "Laptop traffic", "detail": what + (f" from {shown}" if shown else "") + f", seen by {by}"}
 
 
 def _signed_in_detail(s: Any, a: Dict[str, Any]) -> str:
@@ -283,6 +289,8 @@ def _signed_in_detail(s: Any, a: Dict[str, Any]) -> str:
 
 _RANK = {"possible": 0, "likely": 1, "confirmed": 2}
 LAPTOP_SOURCES = ("jamf", "intune", "defender", "crowdstrike", "chrome", "fleet", "laptop_script", "osquery_agent")
+# Sources that see only network traffic, mapped to apps by the vendor: alone they make a finding likely, never confirmed.
+NETWORK_ONLY = ("defender_cloud_apps",)
 
 
 def _finding(key: str, kind: str, title: str, severity: str, confidence: str, subject: str, evidence: List[Dict[str, str]], verdict: str, **extra: Any) -> Dict[str, Any]:
@@ -353,7 +361,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
         for who, t in sorted(fleet.traffic.get(svc, {}).items()):
             email = people.resolve(who)
             if email and not fleet.holds(svc, email):
-                candidate(svc, who, email, "confirmed", [_laptop_traffic(s, t), no_seat])
+                candidate(svc, who, email, "likely" if _network_only(t) else "confirmed", [_laptop_traffic(s, t), no_seat])
         for who, by_svc in fleet.installs.items():
             email = people.resolve(who)
             if svc in by_svc and email and not fleet.holds(svc, email):
@@ -377,7 +385,9 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
         else:
             verdict = f"Likely a personal account: {s.label} is in use, but not through your company account. Work sent there is outside your agreement with {s.vendor}."
             confirm = (
-                f"Traffic from this person to {s.label} would confirm it." if fleet.compared(svc)
+                f"Cloud Discovery does not say which account was used. Proxy logs or a laptop source naming this person would confirm it."
+                if any(e["title"] == "Cloud Discovery" for e in c["evidence"])
+                else f"Traffic from this person to {s.label} would confirm it." if fleet.compared(svc)
                 else f"A {s.label} seat list, or a web gateway that reports the account's domain, would confirm it."
             )
         email = c["email"]
@@ -469,7 +479,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
     opened = {k for k in fleet.visits if (stance.get(k) or {}).get("status") == "not_allowed"}
     for key in sorted(set(seen) | set(installed) | talked | opened):
         s = _BY_KEY[key]
-        evidence = [{"source": a["source"], "title": hub_label(a["source"]), "detail": _seen_detail(a)} for a in seen[key] if a["source"] not in LAPTOP_SOURCES]
+        evidence = [{"source": a["source"], "title": hub_label(a["source"]), "detail": _seen_detail(a)} for a in seen[key] if a["source"] not in LAPTOP_SOURCES + NETWORK_ONLY]
         if installed[key]:
             evidence.append({"source": "devices", "title": "Laptops", "detail": _laptops_detail(installed[key], key)})
         for t in fleet.traffic.get(key, {}).values():
@@ -479,7 +489,12 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
             who = fleet.visits[key]
             browsers = sorted({b for bs in who.values() for b in bs})
             evidence.append({"source": "devices", "title": "Browsers", "detail": f"Opened in {', '.join(browsers)} by {len(who)} {'person' if len(who) == 1 else 'people'} in 30 days, seen by the browser extension"})
-        out.append(_finding(f"not_allowed:{key}", "not_allowed", f"{s.label} is in use, and you do not allow it", "high", "confirmed", s.label, evidence, f"Ask the people using {s.label} to stop, and block it at your gateway.", service=key))
+        only_network = (
+            not installed[key] and key not in opened and all(a["source"] in NETWORK_ONLY for a in seen[key]) and all(_network_only(t) for t in fleet.traffic.get(key, {}).values())
+        )
+        if not evidence:  # nobody named in Cloud Discovery: say what it saw of the app itself
+            evidence = [{"source": a["source"], "title": "Cloud Discovery", "detail": _seen_detail(a)} for a in seen[key] if a["source"] in NETWORK_ONLY]
+        out.append(_finding(f"not_allowed:{key}", "not_allowed", f"{s.label} is in use, and you do not allow it", "high", "likely" if only_network else "confirmed", s.label, evidence, f"Ask the people using {s.label} to stop, and block it at your gateway.", service=key))
 
     # People consenting to an AI app on their own, for an app the organisation has not approved.
     for a in assets:
@@ -542,6 +557,8 @@ def _seen_detail(a: Dict[str, Any]) -> str:
         return f"{m.get('requests', 0)} requests" + (f" by {m.get('distinct_users')} people" if m.get("distinct_users") else "")
     if a["source"] == "okta":
         return f"{m.get('distinct_users_30_days', 0)} people signed in through Okta in 30 days"
+    if a["source"] in NETWORK_ONLY:
+        return f"{m.get('people', 0)} people reached {', '.join(m.get('apps') or [a['name']])} in 30 days, seen by {hub_label(a['source'])}"
     if a["source"] == "entra":
         return f"{m.get('users_who_consented', 0)} people consented"
     if "seats" in m:
