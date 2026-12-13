@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import uuid
 from datetime import datetime, timezone
 from html import escape
@@ -44,7 +43,14 @@ router = APIRouter(tags=["report-versions"], dependencies=[Depends(_enforce_org_
 
 _BASE = "/reports/system-assurance"
 _COLUMNS = "id, org_id, report_id, recipient, channel, status, reason, pack_id, attempted_at, delivered_at, created_by, created_at"
-_EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+_NOT_IN_EMAIL = set(" \t\r\n,;<>")
+
+
+def _is_email(value: str) -> bool:
+    """One @, a dotted domain, no spaces or list separators. No regex: user input must not drive backtracking."""
+    local, at, domain = value.partition("@")
+    return (bool(at) and bool(local) and len(value) <= 254 and "@" not in domain and not _NOT_IN_EMAIL & set(value)
+            and "." in domain and not domain.startswith(".") and not domain.endswith("."))
 
 
 class RecipientRequest(BaseModel):
@@ -125,7 +131,7 @@ def list_deliveries(
 
 def _send_pdf(db: Session, row: Any, recipient: str, current_user: TokenData) -> Optional[str]:
     """Email the approved PDF of this exact version. Returns None when sent, else why not."""
-    from src.infrastructure.email.resend_service import email_service
+    from src.application.services.api_boundary_dependencies import email_service
 
     if not email_service.api_key:
         return "Email is not configured"
@@ -169,7 +175,7 @@ def add_recipient(
     row = _approved_version(db, http, report_id, current_user)
     _require_org_mutator(db, row.org_id, current_user)
     email = body.email.strip()
-    if not _EMAIL.match(email):
+    if not _is_email(email):
         raise HTTPException(status_code=422, detail="Enter a valid email address")
     delivery_id = str(uuid.uuid4())
     created = db.execute(

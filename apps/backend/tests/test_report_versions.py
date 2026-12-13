@@ -93,3 +93,11 @@ def test_auditor_pack_delivery_links_the_pack(scope, monkeypatch):
     delivery = made.json()["delivery"]
     assert (delivery["channel"], delivery["status"], delivery["packId"]) == ("auditor_pack", "shared", made.json()["packId"])
     assert made.json()["token"] and viewer.get(f"{PREFIX}/versions/{report['id']}/deliveries").json() == [delivery]
+
+
+def test_recipient_addresses_are_checked_without_a_regex():
+    from api.routes.report_versions import _is_email
+
+    assert _is_email("risk@acme.example")
+    for bad in ("", "acme.example", "a@b", "a@@b.c", "a b@c.d", "a@b.", "a@.b", "a@b.c,d@e.f", "!@!." + "!." * 50000):
+        assert not _is_email(bad), bad
