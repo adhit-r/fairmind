@@ -157,3 +157,21 @@ requires every new row to start `quarantined` and keeps `scan_policy`
 immutable. Replay is a no-op once the ledger row exists. After applying it on
 Neon, re-measure the PostgreSQL 18 catalog digest there before setting
 `assurance_v2_enabled`.
+
+## Evaluation input artifact store 013n to worker completion binding 013o
+
+Run `013n_to_013o_worker_completion_binding.sql` after the exact 013n ledger row
+is present. It is one transaction under an advisory lock and stops if any
+`governance_evaluation_suite_attempts` row is already `succeeded`: such a row has
+no recorded evidence link and terminal attempts are immutable. It replaces the
+013b run guard so that a worker job that failed, timed out or was cancelled (it
+never receives a link) no longer blocks its run from terminalizing; every other
+run rule is unchanged. It adds `suite_evidence_link_id` to attempts with a
+composite foreign key to the link, requires it exactly when the attempt
+succeeded, and adds two `ENABLE ALWAYS` guards: a succeeded attempt's link and
+admission must name the attempt's own active worker within the lease, and a
+worker-attempted suite can gain evidence or succeed only through its latest
+succeeded attempt (checked at commit). Replay is a no-op once the ledger row
+exists. After applying it on the production server (self-hosted PostgreSQL 18,
+deploy/lightsail/db), re-measure the PostgreSQL 18 catalog digest there before
+setting `assurance_v2_enabled`.
