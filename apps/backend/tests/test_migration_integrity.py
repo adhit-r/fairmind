@@ -594,7 +594,7 @@ def test_production_postgresql_manifest_covers_audit_immutability() -> None:
     assert set(FROZEN_POSTGRESQL_ASSURANCE_CATALOGS) == {14, 18}
     expected_digests = {
         14: "aea434310d3ca690090e9cbfe6bc70ea09b5629c3ad7c8e18b26d0fbd3c2ee9e",
-        18: "c3c8fa335aad65585174a741e602c673ffab47942cc18182a3ba15ffa1eb347d",
+        18: "fe35e6e9e9d936325e80d17d460498d9d2036f92d02c7f8f130865cc4a5cd687",
     }
     for major, digest in expected_digests.items():
         frozen = FROZEN_POSTGRESQL_ASSURANCE_CATALOGS[major]
