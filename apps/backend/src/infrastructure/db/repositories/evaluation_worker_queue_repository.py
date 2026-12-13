@@ -47,6 +47,7 @@ from src.application.ports.evaluation_worker_queue import (
     AdmittedWorkerEvidence,
     CompletionReceipt,
     HeartbeatReceipt,
+    InputGrant,
     JobTransitionReceipt,
     LeaseCredential,
     WorkerLease,
@@ -62,6 +63,9 @@ from src.domain.assurance.evidence_passport_v2 import (
     normalize_evidence_passport_v2,
     parse_evidence_passport_v2,
 )
+from src.infrastructure.db.repositories.evaluation_artifact_repository import (
+    SqlAlchemyEvaluationArtifactRepository,
+)
 from src.infrastructure.db.repositories.evaluation_audit_chain import (
     EvaluationAuditAppend,
     append_evaluation_audit_event,
@@ -72,6 +76,7 @@ _WORKER_FORBIDDEN = "No active worker identity is bound to this service principa
 _WORKER_INACTIVE = "The bound worker identity is not active."
 _LEASE_LOST = "The lease is expired, superseded, foreign, or no longer active."
 _JOB_CANCELLED = "The evaluation job was cancelled."
+_INPUT_UNAVAILABLE = "The requested input is not an available artifact of this job."
 _EVIDENCE_REJECTED = "The signed completion evidence was rejected."
 _PERSISTENCE_ERROR = "The worker queue could not complete the requested operation."
 _LEASE_EXPIRED_CODE = "worker_lease_expired"
@@ -841,6 +846,55 @@ class PostgresEvaluationWorkerQueue:
                 technical_status="running",
                 transitioned_at=now,
             )
+
+        return self._transaction(operation)
+
+    def resolve_input(
+        self,
+        principal: WorkerQueuePrincipal,
+        credential: LeaseCredential,
+        role: str,
+    ) -> InputGrant:
+        """Only a running lease reads inputs, and only the digests its envelope froze."""
+
+        def operation(session: Session) -> InputGrant:
+            row, now = self._locked_live_attempt(
+                session, principal, credential, frozenset({"running"})
+            )
+            envelope = _stored_envelope(session.scalar(
+                text("SELECT envelope_json FROM governance_evaluation_runs "
+                     "WHERE id=:run_id AND org_id=:org_id"), row,
+            )).to_dict()
+            suite = next(
+                (item for item in envelope.get("suites") or []
+                 if isinstance(item, dict)
+                 and item.get("suiteExecutionId") == row["suite_execution_id"]),
+                {},
+            )
+            inputs = suite.get("inputs")
+            descriptor = inputs.get(role) if isinstance(inputs, dict) else None
+            digest = descriptor.get("sha256") if isinstance(descriptor, dict) else None
+            artifact = (
+                SqlAlchemyEvaluationArtifactRepository(session).find(
+                    organization_id=principal.organization_id, sha256=digest
+                )
+                if isinstance(digest, str) else None
+            )
+            if (
+                artifact is None
+                or artifact.state != "available"
+                or descriptor.get("mediaType", artifact.media_type) != artifact.media_type
+            ):
+                raise WorkerQueueError("input_unavailable", _INPUT_UNAVAILABLE)
+            _append_worker_audit(
+                session,
+                principal=principal,
+                action="evaluation_v2.worker.input_granted",
+                attempt_id=credential.attempt_id,
+                details={"role": role, "sha256": digest, "artifactId": artifact.artifact_id},
+                now=now,
+            )
+            return InputGrant(role, digest, artifact.media_type, artifact.size_bytes)
 
         return self._transaction(operation)
 

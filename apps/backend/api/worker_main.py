@@ -1,7 +1,7 @@
 """Internal evaluation worker listener (port 8100); never the public :8000 app.
 
 Run: ``uvicorn api.worker_main:app --host 0.0.0.0 --port 8100``. It serves only
-the worker job routes and, when enabled, the expired-lease recovery loop.
+the worker job routes (including the lease-bound input broker) and, when enabled, the expired-lease recovery loop.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from api.composition.evaluation_worker_jobs import (
 )
 from config.migration_integrity import verify_assurance_migration_integrity
 from config.settings import settings
+from src.application.ports.evaluation_artifacts import ArtifactStoreError
+from src.infrastructure.storage.s3_artifact_store import build_s3_artifact_store
 from src.api.routers.evaluation_worker import (
     WorkerRetry,
     WorkerStop,
@@ -50,6 +52,7 @@ async def recovery_loop(queue, *, interval_seconds: int, limit: int) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.evaluation_worker_queue = None
+    app.state.evaluation_artifact_store = None
     if not (settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled):
         logger.info("Evaluation worker API is disabled")
         yield
@@ -65,6 +68,10 @@ async def lifespan(app: FastAPI):
         )
         queue = build_evaluation_worker_queue(factory)
         app.state.evaluation_worker_queue = queue
+        try:
+            app.state.evaluation_artifact_store = build_s3_artifact_store(settings)
+        except ArtifactStoreError:
+            logger.info("Evaluation artifact store is not configured; input reads answer stop")
         if settings.evaluation_worker_recovery_enabled:
             sweep = asyncio.create_task(
                 recovery_loop(
@@ -78,6 +85,7 @@ async def lifespan(app: FastAPI):
         if sweep is not None:
             sweep.cancel()
         app.state.evaluation_worker_queue = None
+        app.state.evaluation_artifact_store = None
         engine.dispose()
 
 
