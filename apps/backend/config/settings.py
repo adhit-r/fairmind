@@ -119,18 +119,6 @@ class Settings(BaseSettings):
     evaluation_artifact_aws_access_key_id: Optional[str] = None
     evaluation_artifact_aws_secret_access_key: Optional[SecretStr] = None
     evaluation_artifact_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=1073741824)
-    # Worker API: served only by api.worker_main on the internal :8100 listener,
-    # never by the :8000 app. Off until enabled with the master switch.
-    evaluation_worker_api_enabled: bool = False
-    # Expired-lease recovery loop inside the worker app; a database advisory
-    # lock keeps concurrent worker processes from double-running a sweep.
-    evaluation_worker_recovery_enabled: bool = False
-    evaluation_worker_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
-    evaluation_worker_recovery_limit: int = Field(default=100, ge=1, le=1000)
-    # Worker-route database sessions fail fast instead of outliving the 60 s lease.
-    evaluation_worker_db_connect_timeout_seconds: int = Field(default=5, ge=1, le=30)
-    evaluation_worker_db_statement_timeout_ms: int = Field(default=10000, ge=100, le=60000)
-    evaluation_worker_db_lock_timeout_ms: int = Field(default=3000, ge=100, le=60000)
     # Generic Evidence Hub URLs and direct entity links are untrusted until a
     # reviewed deployment explicitly enables this compatibility capability.
     untrusted_external_evidence_linking_enabled: bool = False

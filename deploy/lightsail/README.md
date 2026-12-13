@@ -154,51 +154,6 @@ the newest dump into it. Upgrading Postgres across major versions needs a dump a
 Before the first customer signs in, apply the WAF, rate-limit, cache and Access rules in
 [cloudflare.md](cloudflare.md).
 
-## Evaluation worker API (internal :8100)
-
-`worker-api` runs `api.worker_main:app` from the backend image on port 8100. The
-worker routes (`/worker/v1/claim`, `/worker/v1/attempts/{id}/start|heartbeat|fail|complete`)
-exist only there, never on `backend:8000`, because the frontend proxy forwards any
-path to `backend:8000`. The container is on the internal `worker` network shared
-only with cloudflared, plus an `egress` network for its connection to the database instance; no host port is published.
-
-Everything is off by default. To enable, set in `backend.env`:
-`ASSURANCE_V2_ENABLED=true`, `EVALUATION_WORKER_API_ENABLED=true`, and
-`EVALUATION_WORKER_RECOVERY_ENABLED=true` for the 30 s expired-lease sweep (one
-sweep runs at a time across processes, under a database advisory lock). Worker
-database sessions use a 5 s connect timeout and per-transaction
-`statement_timeout` (10 s) and `lock_timeout` (3 s); tune them with
-`EVALUATION_WORKER_DB_*`. A database timeout answers `503 {"code":"retry"}`; every
-other rejection answers `409 {"code":"stop"}`.
-
-Route a dedicated worker hostname through the tunnel, never through `app.fairmind.xyz`:
-
-```bash
-cloudflared tunnel route dns fairmind worker.fairmind.xyz
-```
-
-Then add this rule to `tunnel.yml` above the final `http_status:404` rule, put a
-Cloudflare Access service-token policy on `worker.fairmind.xyz` (pending owner
-decision; do not route the hostname without it), and `docker compose up -d`:
-
-```yaml
-  - hostname: worker.fairmind.xyz
-    service: http://worker-api:8100
-```
-
-Mint the worker host's service token on the instance (operator only; it needs
-`JWT_SECRET` and database access, and refuses unless an active worker identity is
-registered for that organization and subject). The token is printed to stdout only:
-
-```bash
-docker compose run --rm --no-deps worker-api \
-  python scripts/mint_worker_token.py --org-id <org-id> --subject <worker-subject> --ttl-hours 168
-```
-
-The worker sends it as `Authorization: Bearer <token>` and the lease token only in
-the `X-FairMind-Lease-Token` header. Re-mint before expiry; there is no rotation
-service yet.
-
 ## Cloudflare free-plan limits
 
 - 100 MB request body: larger dataset uploads fail at the edge.
