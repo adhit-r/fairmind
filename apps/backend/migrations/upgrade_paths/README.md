@@ -172,6 +172,14 @@ succeeded, and adds two `ENABLE ALWAYS` guards: a succeeded attempt's link and
 admission must name the attempt's own active worker within the lease, and a
 worker-attempted suite can gain evidence or succeed only through its latest
 succeeded attempt (checked at commit). Replay is a no-op once the ledger row
-exists. After applying it on the production server (self-hosted PostgreSQL 18,
-deploy/lightsail/db), re-measure the PostgreSQL 18 catalog digest there before
-setting `assurance_v2_enabled`.
+exists. The frozen PostgreSQL 18 digest already covers 013o (measured on
+postgres:18-alpine, which reproduces the production server's 013n digest).
+
+## Applied by setup_db on an existing database
+
+`scripts/setup_db.py` (the deploy's `migrate` step) applies the operator
+wrappers an existing database lacks, in order, when they are the missing tail of
+the chain: a wrapper counts as applied when a ledger key starts with its
+`<from>-to-<to>-` prefix. It stops, changing nothing, when the database has no
+ledger rows or the missing wrappers leave a gap; those databases are upgraded by
+hand as above. The backend image carries `psql` for this.

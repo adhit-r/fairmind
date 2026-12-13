@@ -101,8 +101,10 @@ production: `DATABASE_URL=<production url> uv run python scripts/setup_db.py ver
 
 - `missing table` / `missing column`: rerun `docker compose up -d`; setup adds what is missing.
 - `controls not loaded`: the reference data step failed; the log above it says why.
-- `migration ledger`: the database is behind the operator chain. Apply the listed
-  `migrations/upgrade_paths/` files in order with `psql -v ON_ERROR_STOP=1 -f <file>`, then rerun.
+- `migration ledger`: the database is behind the operator chain. Setup applies the
+  missing `migrations/upgrade_paths/` wrappers itself when they are the tail of the
+  chain (each is one transaction); it stops with "upgrade by hand" when there is a gap.
+  Then apply the listed files in order with `psql -v ON_ERROR_STOP=1 -f <file>` and rerun.
 
 There is no flag to skip the step: a backend on a schema that failed verify is the
 failure this step exists to prevent. The previous backend keeps serving meanwhile.

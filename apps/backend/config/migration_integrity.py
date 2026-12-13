@@ -438,20 +438,15 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
 # role is a member of neon_superuser: adding or removing a project role changes
 # this digest, and startup then fails closed until it is re-measured.
 #
-# The PostgreSQL 18 digest below was measured through 013n from two clean
-# setup_db installs on a branch of Neon production (2026-11-08). It includes the
-# Neon role graph, so it cannot be reproduced on a local PostgreSQL 18.
-#
-# The second PostgreSQL 18 digest is the self-hosted server (postgres:18-alpine on
-# its own Lightsail instance, deploy/lightsail/db). It was measured on 2026-12-01
-# from the restored production copy after matching the schema owner and the
-# schema and function ACLs to Neon; only the role authority graph differs, because
-# a plain server has no Neon-managed roles. The schema owner is the sole login
-# role (POSTGRES_USER=fairmind). Adding or removing a role changes this digest too.
-#
-# Neither PostgreSQL 18 digest covers 013o yet: after applying 013o to the
-# production server, re-measure there before setting assurance_v2_enabled;
-# until then startup with assurance on fails closed.
+# The PostgreSQL 18 digest is the self-hosted server (postgres:18-alpine on its
+# own Lightsail instance, deploy/lightsail/db), whose schema owner is the sole
+# login role (POSTGRES_USER=fairmind); adding or removing a role changes it. The
+# 013n digest measured there on 2026-12-01 from the restored production copy
+# (6c2a97e4...) is reproduced exactly by a clean setup_db install on
+# postgres:18-alpine with POSTGRES_USER=fairmind. This 013o digest was measured
+# on 2026-12-14 from two such databases: one clean install, and one installed
+# through 013n and then upgraded by setup_db (as the deploy upgrades production).
+# The Neon digest is gone with the Neon project (deleted 2026-12-04).
 FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = MappingProxyType(
     {
         14: FrozenPostgreSQLCatalog(
@@ -462,8 +457,7 @@ FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = Ma
         18: FrozenPostgreSQLCatalog(
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
             postgresql_major=18,
-            digest=("c3c8fa335aad65585174a741e602c673ffab47942cc18182a3ba15ffa1eb347d"),
-            also_accepted=("6c2a97e443e10e6dc28b3c43ff84f4d7b1b32ec3176d49a45fbf6b451d6f5122",),
+            digest=("fe35e6e9e9d936325e80d17d460498d9d2036f92d02c7f8f130865cc4a5cd687"),
         ),
     }
 )
