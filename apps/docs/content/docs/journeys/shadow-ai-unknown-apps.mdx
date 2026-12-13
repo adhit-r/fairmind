@@ -1,0 +1,34 @@
+---
+title: Review AI apps FairMind does not know
+description: Decide once whether an app your sources saw is an AI tool, so Shadow AI checks it like any other.
+---
+
+Shadow AI matches what your sources report against FairMind's list of AI tools. **Unknown apps** lists what they saw that is not on the list but looks like AI, so a new tool does not go unnoticed.
+
+## What is listed
+
+An app or web host is listed when one of these holds:
+
+| Test | Example |
+| --- | --- |
+| The name holds a known tool's name but is not one of its app names | Grok Bot |
+| The name has an AI word in it: AI, GPT, LLM, Llama, Copilot, OpenAI, Whisper, Diffusion, Chatbot or GenAI | Read AI, GPT4All |
+| The app ID is under an AI vendor's namespace (com.openai., com.anthropic.) or starts with ai. | ChatGPT Atlas |
+| A program called a known AI API (Defender for Endpoint only; browsers are left out) | goose.exe |
+| In proxy logs, a host on a .ai domain or naming GPT or LLM | api.fal.ai |
+
+The list fills from Jamf, Intune, Fleet, Defender for Endpoint and uploaded proxy logs. The laptop script, the FairMind agent and CrowdStrike still report only tools on FairMind's list. Other installed apps are never stored.
+
+## Decide
+
+Open an app to see why it is listed, which sources saw it, on how many laptops, for how many people, and when it was first and last seen. Then choose:
+
+- **Count it as** a known tool, when it is one under another name. Your stance on that tool then applies.
+- **Add as an AI tool**, with its vendor, kind and stance. It joins **Approved tools**, and every Shadow AI check covers it from the next read. A host added as a tool is read as that tool from the next proxy log upload.
+- **Not AI**, and it stops appearing. You can undo this from the hidden list.
+
+Each decision is saved with who made it and when.
+
+## What it misses
+
+The tests miss AI apps whose names say nothing about AI (Goose, Cline, Devin). Tested on the 4,307 macOS apps in Homebrew's catalogue, they found about one AI app in five, and about seven in ten of the apps they flagged were AI. Connect Defender for Endpoint to also catch programs that call an AI API, whatever their name.
