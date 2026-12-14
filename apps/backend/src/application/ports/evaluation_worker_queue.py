@@ -96,6 +96,16 @@ class JobTransitionReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class InputGrant:
+    """One admitted input a running lease may read, named by its job envelope."""
+
+    role: str
+    sha256: str
+    media_type: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class AdmittedWorkerEvidence:
     """Verified and linked Passport identities produced inside the job transaction."""
 
@@ -150,6 +160,19 @@ class EvaluationWorkerQueuePort(Protocol):
         raw_passport: bytes,
     ) -> CompletionReceipt: ...
 
+    def resolve_input(
+        self,
+        principal: WorkerQueuePrincipal,
+        credential: LeaseCredential,
+        role: str,
+    ) -> InputGrant:
+        """The available artifact for ``role`` in a running lease's envelope.
+
+        Raises ``WorkerQueueError("input_unavailable")`` when the role is not in
+        the envelope or its digest has no available artifact in the tenant.
+        """
+        ...
+
     def recover_expired(self, organization_id: str, *, limit: int = 100) -> int: ...
 
     def recover_all_expired(self, *, limit: int = 100) -> int | None:
@@ -165,6 +188,7 @@ __all__ = [
     "EvaluationWorkerQueuePort",
     "HEARTBEAT_INTERVAL_SECONDS",
     "HeartbeatReceipt",
+    "InputGrant",
     "JobTransitionReceipt",
     "LEASE_DURATION_SECONDS",
     "LEASE_EXPIRED_PROJECTION",

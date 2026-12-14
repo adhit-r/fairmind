@@ -159,7 +159,8 @@ Before the first customer signs in, apply the WAF, rate-limit, cache and Access 
 ## Evaluation worker API (internal :8100)
 
 `worker-api` runs `api.worker_main:app` from the backend image on port 8100. The
-worker routes (`/worker/v1/claim`, `/worker/v1/attempts/{id}/start|heartbeat|fail|complete`)
+worker routes (`/worker/v1/claim`, `/worker/v1/attempts/{id}/start|heartbeat|fail|complete`,
+and the input broker `GET /worker/v1/attempts/{id}/inputs/{role}`)
 exist only there, never on `backend:8000`, because the frontend proxy forwards any
 path to `backend:8000`. The container is on the internal `worker` network shared
 only with cloudflared, plus an `egress` network for its connection to the database instance; no host port is published.
@@ -172,6 +173,13 @@ database sessions use a 5 s connect timeout and per-transaction
 `statement_timeout` (10 s) and `lock_timeout` (3 s); tune them with
 `EVALUATION_WORKER_DB_*`. A database timeout answers `503 {"code":"retry"}`; every
 other rejection answers `409 {"code":"stop"}`.
+
+The input broker serves a running lease the verified bytes of an input its job
+envelope names, only once that upload is admitted (`available`). It reads them
+from the artifact bucket with the same `EVALUATION_ARTIFACT_S3_*` and
+`EVALUATION_ARTIFACT_AWS_*` settings as the upload route, so workers never hold
+bucket credentials or a URL. With those unset every input read answers `stop`;
+an unreachable bucket answers `retry`.
 
 Route a dedicated worker hostname through the tunnel, never through `app.fairmind.xyz`:
 
