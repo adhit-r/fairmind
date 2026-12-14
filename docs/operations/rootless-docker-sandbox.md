@@ -5,7 +5,7 @@ rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`)
 been run. Do it by hand, in order, and check each step before going on.
 
 The trade-off was accepted knowingly: a kernel exploit from inside a sandbox lands on the box that
-holds the Neon production credentials. What this setup does guarantee is that the sandbox runs as
+holds the production database credentials. What this setup does guarantee is that the sandbox runs as
 an unprivileged host user, cannot reach the network, cannot see the app's Docker daemon, and can
 never take memory from the backend.
 
@@ -145,7 +145,12 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
    ```
 
 10. Pull the runner image by digest (the launcher runs with `--pull=never` and only accepts
-    allowlisted digests):
+    allowlisted digests). The `Eval runner image` workflow (`.github/workflows/eval-runner-image.yml`)
+    pushes it on every published release, or run it by hand from the Actions tab; its job summary
+    prints the digest. The same digest goes in `SANDBOX_RUNNER_DIGESTS` (step 11) and in the suite
+    version's `runnerImageDigest`. A new ghcr package starts private: make
+    `fairmind-eval-runner` public once in its package settings, or `docker login ghcr.io` as
+    `fmsandbox` with a read-only token.
 
    ```bash
    sudo machinectl shell fmsandbox@ /bin/bash -lc \
@@ -240,9 +245,8 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     against the admission rules before KMS signs it, and passes on only the adapter's allowlisted
     metric names. If the lease is lost mid-run the sandbox still runs to its own wall clock.
 
-    Known gap: the Passport does not yet bind the attempt (attempt id, attempt number, worker
-    identity). The P1 job-state spec calls for that binding, and the closed Passport schema needs a
-    server change first.
+    Each Passport's signed `passportId` is the attempt id, and completion refuses a Passport signed
+    for any other attempt (`docs/architecture/evidence-passport-v2-signing.md`).
 
 ## Kill switches and removal
 
