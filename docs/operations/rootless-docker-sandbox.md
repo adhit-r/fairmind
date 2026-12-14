@@ -154,7 +154,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
 
 11. Launcher settings go in `/etc/fairmind/worker.env`, owned by root with mode 0600. systemd reads
     it for the supervisor's unit (`User=fmworker`, `EnvironmentFile=/etc/fairmind/worker.env`; the
-    unit ships with S5), so the service token and the KMS IAM key that S5 adds there stay out of
+    unit is `deploy/lightsail/fairmind-supervisor.service`, step 12), so the service token and the KMS IAM key that S5 adds there stay out of
     `fmsandbox`'s reach. Never put any of it in the app's `.env`.
 
     ```bash
@@ -179,14 +179,83 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     and it refuses to launch while one survives, so a failed cleanup cannot leak memory into the
     next run.
 
+12. The supervisor (P1 S5). It claims one attempt at a time from the worker API, fetches the
+    attempt's inputs through the input broker, runs the suite's runner image in the sandbox, and
+    signs an Evidence Passport with an AWS KMS Ed25519 key before completing the attempt. A timeout,
+    OOM, crash, invalid runner output, refused budget or unreachable dependency becomes one of the
+    queue's fixed failure codes instead. Only suites whose adapter it knows run
+    (`ADAPTERS` in `src/infrastructure/worker/supervisor.py`; today `ev-tst-01` 1.0.0 for EV-TST-01).
+
+    a. Signing key: in KMS create an asymmetric key, usage `SIGN_VERIFY`, key spec
+       `ECC_NIST_EDWARDS25519`. Give a dedicated IAM user only `kms:Sign` and `kms:GetPublicKey` on
+       that key ARN. Its access key goes in `worker.env`, nowhere else.
+
+    b. Code: a root-owned checkout that `fmworker` can read but not change:
+
+       ```bash
+       sudo git clone https://github.com/adhit-r/fairmind /opt/fairmind
+       cd /opt/fairmind/apps/backend && sudo uv sync --frozen --no-dev
+       ```
+
+    c. Add to `/etc/fairmind/worker.env` (still root, 0600):
+
+       ```bash
+       FAIRMIND_WORKER_API_URL=https://worker.fairmind.xyz
+       FAIRMIND_WORKER_SERVICE_TOKEN=<from scripts/mint_worker_token.py>
+       FAIRMIND_WORKER_ACCESS_CLIENT_ID=<Cloudflare Access service token id, once the policy is on>
+       FAIRMIND_WORKER_ACCESS_CLIENT_SECRET=<its secret>
+       FAIRMIND_WORKER_KMS_KEY_ID=<key ARN from a>
+       FAIRMIND_WORKER_ISSUER_ID=<issuer key from d>
+       FAIRMIND_WORKER_KEY_ID=<key id from d>
+       FAIRMIND_WORKER_EVALUATOR_ID=<evaluator id from d>
+       AWS_REGION=us-east-1
+       AWS_ACCESS_KEY_ID=<the IAM user from a>
+       AWS_SECRET_ACCESS_KEY=<its secret>
+       ```
+
+    d. Trust: print the key's public JWK, then register it in the app as an admin. Create an
+       issuer of type `fairmind_worker` (`POST /api/v1/ai-governance/organizations/{org}/evaluation-v2/trust/issuers`),
+       add the key with that JWK (`.../trust/issuers/{issuer}/keys`), and register the evaluator for
+       the adapter tuple and key (`/api/v1/ai-governance/organizations/{org}/evaluation-v2/evaluator-catalog/registrations`);
+       an owner approves it.
+
+       ```bash
+       sudo sh -c 'set -a; . /etc/fairmind/worker.env; cd /opt/fairmind/apps/backend && \
+         .venv/bin/python scripts/run_worker_supervisor.py --print-public-jwk'
+       ```
+
+    e. Install and start the unit, then watch it claim:
+
+       ```bash
+       sudo install -o root -g root -m 0644 /opt/fairmind/deploy/lightsail/fairmind-supervisor.service /etc/systemd/system/
+       sudo systemctl daemon-reload && sudo systemctl enable --now fairmind-supervisor
+       journalctl -u fairmind-supervisor -f
+       ```
+
+    Upgrades: `cd /opt/fairmind && sudo git pull && cd apps/backend && sudo uv sync --frozen --no-dev
+    && sudo systemctl restart fairmind-supervisor`. Auto-deploy does not touch this checkout.
+
+    The supervisor checks the sandbox daemon before every claim and claims nothing while it fails,
+    because a claimed attempt that then fails or expires is terminal. It validates the Passport
+    against the admission rules before KMS signs it, and passes on only the adapter's allowlisted
+    metric names. If the lease is lost mid-run the sandbox still runs to its own wall clock.
+
+    Known gap: the Passport does not yet bind the attempt (attempt id, attempt number, worker
+    identity). The P1 job-state spec calls for that binding, and the closed Passport schema needs a
+    server change first.
+
 ## Kill switches and removal
 
 - Stop all sandboxes now: `sudo systemctl stop user@$(id -u fmsandbox).service`.
-- Stop new ones: set `SANDBOX_LAUNCHER_ENABLED=false` and restart the supervisor.
+- Stop new ones: `sudo systemctl stop fairmind-supervisor`. The attempt in hand finishes first (up
+  to about 6 minutes); a hard kill leaves it to expire, and an expired running attempt is terminal, or set `SANDBOX_LAUNCHER_ENABLED=false` so the supervisor refuses to start
+  (systemd retries it every 30 s).
 - Remove: as `fmsandbox`, `systemctl --user disable --now docker && dockerd-rootless-setuptool.sh uninstall`,
   then `sudo loginctl disable-linger fmsandbox`, `sudo systemctl revert user-$(id -u fmsandbox).slice`,
   and delete `/etc/apparmor.d/usr.bin.rootlesskit` and `/etc/systemd/system/user@.service.d/delegate.conf`.
-  Once the supervisor unit is gone, `sudo userdel --remove fmworker` and delete `/etc/fairmind/worker.env`.
+  Then `sudo systemctl disable --now fairmind-supervisor`, delete
+  `/etc/systemd/system/fairmind-supervisor.service` and `/opt/fairmind`, schedule the KMS key's
+  deletion, `sudo userdel --remove fmworker` and delete `/etc/fairmind/worker.env`.
 
 ## What CI proves and what it does not
 

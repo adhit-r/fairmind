@@ -194,6 +194,7 @@ cannot enter formal evidence review or governance decision authority.
 - [ ] Per public modality: freeze manifests; use at least 100 benign and 100 adversarial independently labelled cases across at least two target families; repeat stochastic cases three times; require kappa >= 0.70, macro-F1 >= 0.80, per-class recall >= 0.70, and benign false-positive rate <= 5%.
 - [ ] Gate A private control-plane pilot: two organizations, 100 workflows, 14 days, zero isolation/integrity failures, automatic enforcement off.
 - [ ] Gate B worker alpha: one real signed sandboxed suite end to end with failure injection and human approval only.
+  - Partial 2026-12-14 (P1 S5): `src/infrastructure/worker/supervisor.py` claims, starts, heartbeats, fetches inputs through the broker, runs the sandbox and signs an Ed25519 Passport in AWS KMS, or fails the attempt with a fixed code; `tests/test_worker_supervisor_postgres.py` drives the real worker API and admission end to end with the sandbox and KMS stood in. Open: the host setup has not been run, only EV-TST-01 has an adapter, and the Passport does not bind the attempt.
 - [ ] Gate C modality beta: each exposed capability independently passes benchmark and sandbox gates with visible limits.
 - [ ] Gate D public execution: GA adapter, reports, independent red team, 30-day soak, zero open integrity/isolation/Critical/High defect.
 - [ ] Keep “FairMind Verified,” certification, automatic compliance, and automatic enforcement prohibited pending a separate independent safety program.
