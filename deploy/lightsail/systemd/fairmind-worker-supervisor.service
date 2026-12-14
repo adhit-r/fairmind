@@ -1,0 +1,21 @@
+[Unit]
+Description=FairMind evaluation worker supervisor (P1 S5)
+Documentation=file:///opt/fairmind/docs/operations/rootless-docker-sandbox.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=fmworker
+Group=fmworker
+EnvironmentFile=/etc/fairmind/worker.env
+WorkingDirectory=/opt/fairmind/apps/backend
+ExecStart=/opt/fairmind/apps/backend/.venv/bin/python -m src.infrastructure.sandbox.supervisor
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

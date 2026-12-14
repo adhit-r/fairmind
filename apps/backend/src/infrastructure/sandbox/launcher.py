@@ -7,8 +7,9 @@ network, a read-only root, a small noexec tmpfs, no capabilities, the repository
 UID 65532, cgroup limits with memory-swap equal to memory, and a wall-clock kill. The docker socket
 stays with the launcher; nothing is mounted into the container.
 
-This runs on the worker host only (docs/operations/rootless-docker-sandbox.md) and is off unless
-SANDBOX_LAUNCHER_ENABLED is set; SandboxConfig.from_settings fails closed on any gap.
+This runs on the worker host only (docs/operations/rootless-docker-sandbox.md), configured by
+supervisor.WorkerHostSettings, and is off unless SANDBOX_LAUNCHER_ENABLED is set;
+SandboxConfig.from_settings fails closed on any gap.
 """
 
 from __future__ import annotations

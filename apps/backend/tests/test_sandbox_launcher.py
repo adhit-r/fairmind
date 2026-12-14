@@ -201,7 +201,7 @@ def test_from_settings_is_off_by_default_and_checks_the_profile_exists():
 
 
 def test_settings_defaults_keep_the_launcher_off():
-    from config.settings import Settings
+    from src.infrastructure.sandbox.supervisor import WorkerHostSettings as Settings
 
     assert Settings.model_fields["sandbox_launcher_enabled"].default is False
     assert Settings.model_fields["sandbox_require_rootless"].default is True

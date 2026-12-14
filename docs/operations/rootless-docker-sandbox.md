@@ -21,8 +21,8 @@ never take memory from the backend.
 The app's compose file never mounts the rootless socket, and neither `fmsandbox` nor `fmworker` is
 in the `docker` group, so the sandbox daemon and the app daemon cannot reach each other.
 
-The supervisor holds the service token, the lease credential and the IAM access key that may call
-`kms:Sign`, so it must not share a host UID with the rootless daemon. Under rootless Docker,
+The supervisor holds the service token, the lease credential and the Ed25519 key that signs
+Passports, so it must not share a host UID with the rootless daemon. Under rootless Docker,
 container root and the daemon both map to host UID `fmsandbox`: a sandbox that escapes to container
 root through a runc or containerd bug is `fmsandbox` on the host. If the supervisor ran as
 `fmsandbox` too, that attacker could read its `/proc/<pid>/environ` and memory and sign forged
@@ -154,8 +154,8 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
 
 11. Launcher settings go in `/etc/fairmind/worker.env`, owned by root with mode 0600. systemd reads
     it for the supervisor's unit (`User=fmworker`, `EnvironmentFile=/etc/fairmind/worker.env`; the
-    unit ships with S5), so the service token and the KMS IAM key that S5 adds there stay out of
-    `fmsandbox`'s reach. Never put any of it in the app's `.env`.
+    unit is `deploy/lightsail/systemd/fairmind-worker-supervisor.service`), so the service token and
+    the signing key path stay out of `fmsandbox`'s reach. Never put any of it in the app's `.env`.
 
     ```bash
     SANDBOX_LAUNCHER_ENABLED=true
@@ -179,10 +179,67 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     and it refuses to launch while one survives, so a failed cleanup cannot leak memory into the
     next run.
 
+12. The supervisor (`src/infrastructure/sandbox/supervisor.py`, P1 S5). It claims one attempt at
+    a time from the worker API, reads its inputs through the lease-bound broker, runs one sandbox,
+    signs an Evidence Passport V2 with an Ed25519 key and completes the attempt, or fails it with
+    one of the queue's fixed codes. It never touches the database.
+
+    a. A root-owned, read-only copy of the backend for `fmworker` to run, with its own venv:
+
+    ```bash
+    sudo git clone --depth 1 https://github.com/adhit-r/fairmind.git /opt/fairmind
+    sudo sh -c 'cd /opt/fairmind/apps/backend && uv sync --frozen'
+    ```
+
+    b. The signing key, readable only by `fmworker`, and its public JWK:
+
+    ```bash
+    sudo install -d -o root -g fmworker -m 0750 /etc/fairmind/worker-key
+    sudo sh -c 'umask 0277 && openssl genpkey -algorithm ed25519 -out /etc/fairmind/worker-key/ed25519.pem'
+    sudo chown fmworker /etc/fairmind/worker-key/ed25519.pem
+    sudo -u fmworker env WORKER_SUPERVISOR_SIGNING_KEY_PATH=/etc/fairmind/worker-key/ed25519.pem \
+      /opt/fairmind/apps/backend/.venv/bin/python -m src.infrastructure.sandbox.supervisor --public-jwk
+    ```
+
+    Register that JWK through the trust administration API as a signing key of a `fairmind_worker`
+    issuer, approve an evaluator registration for exactly that issuer, key id and evaluator id, and
+    register the worker identity whose subject the service token names.
+
+    c. Add to `/etc/fairmind/worker.env`:
+
+    ```bash
+    WORKER_SUPERVISOR_API_URL=<the worker API base URL, reachable from the host>
+    WORKER_SUPERVISOR_SERVICE_TOKEN=<from scripts/mint_worker_token.py>
+    WORKER_SUPERVISOR_SIGNING_KEY_PATH=/etc/fairmind/worker-key/ed25519.pem
+    WORKER_SUPERVISOR_ISSUER_ID=<issuer key>
+    WORKER_SUPERVISOR_KEY_ID=<key id>
+    WORKER_SUPERVISOR_EVALUATOR_ID=<approved evaluator id>
+    ```
+
+    The worker API publishes no host port today (`deploy/lightsail/docker-compose.yml`); the
+    supervisor cannot reach it until either a `127.0.0.1:8100` publish or the tunnel hostname
+    with its Access policy is decided.
+
+    d. Install and start the unit:
+
+    ```bash
+    sudo cp /opt/fairmind/deploy/lightsail/systemd/fairmind-worker-supervisor.service /etc/systemd/system/
+    sudo systemctl daemon-reload && sudo systemctl enable --now fairmind-worker-supervisor
+    ```
+
+    Suites name their sandbox engine in the configuration (`{"engine": "EV-TST-01", ...}`; every
+    other key is an engine parameter), and each input role is the engine slot it fills. Every
+    ending other than a runner result fails the attempt: timeout and OOM as
+    `worker_resource_exhausted`, a crash or runner error as `worker_execution_failed`, malformed
+    output as `worker_output_invalid`, a missing input or disallowed image as
+    `worker_dependency_unavailable`. A broken host (`SandboxUnavailable`) fails the attempt and
+    stops the supervisor, so systemd restarts it and the host check runs again.
+
 ## Kill switches and removal
 
 - Stop all sandboxes now: `sudo systemctl stop user@$(id -u fmsandbox).service`.
-- Stop new ones: set `SANDBOX_LAUNCHER_ENABLED=false` and restart the supervisor.
+- Stop new ones: `sudo systemctl stop fairmind-worker-supervisor` (or set
+  `SANDBOX_LAUNCHER_ENABLED=false`, which makes it refuse to start).
 - Remove: as `fmsandbox`, `systemctl --user disable --now docker && dockerd-rootless-setuptool.sh uninstall`,
   then `sudo loginctl disable-linger fmsandbox`, `sudo systemctl revert user-$(id -u fmsandbox).slice`,
   and delete `/etc/apparmor.d/usr.bin.rootlesskit` and `/etc/systemd/system/user@.service.d/delegate.conf`.
