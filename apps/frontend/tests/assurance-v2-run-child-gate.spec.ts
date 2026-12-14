@@ -116,7 +116,13 @@ const decidedLayeredRun: EvaluationRunV2 = {
 
 async function mockDashboardContext(
   page: Page,
-  options: { run?: EvaluationRunV2; v2Requests?: string[] } = {},
+  options: {
+    run?: EvaluationRunV2
+    v2Requests?: string[]
+    jobs?: unknown
+    permissions?: string[]
+    posts?: { path: string; body: unknown; idempotencyKey?: string }[]
+  } = {},
 ) {
   let resolveSystemResponse: (() => void) | undefined
   const systemResponseCompleted = new Promise<void>((resolve) => {
@@ -132,6 +138,17 @@ async function mockDashboardContext(
     const path = new URL(route.request().url()).pathname.replace('/api/proxy', '')
     if (path.includes('/evaluation-v2/')) {
       options.v2Requests?.push(path)
+      if (route.request().method() === 'POST') {
+        options.posts?.push({
+          path,
+          body: route.request().postDataJSON(),
+          idempotencyKey: route.request().headers()['idempotency-key'],
+        })
+        return route.fulfill({ status: 201, contentType: 'application/json', body: '{}' })
+      }
+      if (options.jobs && path.endsWith(`/runs/${options.run?.id}/jobs`)) {
+        return fulfillJson(route, options.jobs)
+      }
       if (options.run && path.endsWith(`/runs/${options.run.id}`)) {
         return fulfillJson(route, options.run)
       }
@@ -156,7 +173,7 @@ async function mockDashboardContext(
           owner_id: 'user-1',
           created_at: '2026-08-28T08:00:00Z',
           role: 'admin',
-          permissions: [],
+          permissions: options.permissions ?? [],
         }],
       })
     }
@@ -269,4 +286,125 @@ test('enabled run child gate preserves every layered verdict and one overall rev
   await expect(layeredVerdicts).toContainText('The governance verdict above is the single overall reviewer verdict.')
   await expect(panel.getByText('Governance verdict', { exact: true })).toHaveCount(1)
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+const liveRun: EvaluationRunV2 = {
+  ...scopedRun,
+  technicalStatus: 'running',
+  evidenceOutcome: 'pending',
+  completedAt: null,
+  suiteExecutions: [
+    {
+      ...scopedRun.suiteExecutions[0],
+      ordinal: 0,
+      technicalStatus: 'running',
+      evidenceResultStatus: 'pending',
+      admissionStatus: 'pending',
+      evidenceTrust: null,
+    },
+    {
+      ...scopedRun.suiteExecutions[0],
+      id: 'suite-execution-2',
+      ordinal: 1,
+      technicalStatus: 'timed_out',
+      evidenceResultStatus: 'unavailable',
+      admissionStatus: 'pending',
+      evidenceTrust: null,
+      failureCode: 'worker_lease_expired',
+      failureMessage: 'The evaluation worker lease expired.',
+    },
+  ],
+  envelope: {
+    ...scopedRun.envelope,
+    suites: [
+      { ...scopedRun.envelope.suites[0], suiteRef: 'fairmind/task-accuracy@1.0.0', inputRoles: ['predictions'] },
+      { suiteExecutionId: 'suite-execution-2', suiteVersionId: 'suite-version-1', ownerScope: 'organization', suiteRef: 'fairmind/answer-consistency@1.0.0', inputRoles: [] },
+    ],
+  },
+}
+
+const now = Date.now()
+const liveJobs = {
+  runId: 'run-1',
+  serverTime: new Date(now).toISOString(),
+  suites: [
+    {
+      suiteExecutionId: 'suite-execution-1',
+      attemptCount: 1,
+      maxAttempts: 3,
+      attempts: [{
+        attemptNumber: 1,
+        technicalStatus: 'running',
+        workerType: 'fairmind_worker',
+        leasedAt: new Date(now - 30_000).toISOString(),
+        lastHeartbeatAt: new Date(now - 8_000).toISOString(),
+        leaseExpiresAt: new Date(now + 47_000).toISOString(),
+        startedAt: new Date(now - 25_000).toISOString(),
+        completedAt: null,
+        failureCode: null,
+      }],
+    },
+    {
+      suiteExecutionId: 'suite-execution-2',
+      attemptCount: 1,
+      maxAttempts: 3,
+      attempts: [{
+        attemptNumber: 1,
+        technicalStatus: 'timed_out',
+        workerType: 'fairmind_worker',
+        leasedAt: new Date(now - 300_000).toISOString(),
+        lastHeartbeatAt: new Date(now - 240_000).toISOString(),
+        leaseExpiresAt: new Date(now - 180_000).toISOString(),
+        startedAt: new Date(now - 290_000).toISOString(),
+        completedAt: new Date(now - 170_000).toISOString(),
+        failureCode: 'worker_lease_expired',
+      }],
+    },
+  ],
+  cancellations: [],
+}
+
+test('a live run shows each suite job, its attempts and lease, and cancels with a reason', async ({ page }) => {
+  test.skip(
+    process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true'
+      || process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true',
+    'requires the dev server with both assurance run preview gates enabled',
+  )
+
+  const posts: { path: string; body: unknown; idempotencyKey?: string }[] = []
+  await mockDashboardContext(page, { run: liveRun, jobs: liveJobs, permissions: ['evaluation:run:cancel'], posts })
+  await page.goto('/assurance/evaluations/run-1')
+
+  const running = page.getByRole('region', { name: 'fairmind/task-accuracy@1.0.0' })
+  await expect(running.getByLabel('1 of 3 attempts used')).toBeVisible()
+  await expect(running).toContainText('s left')
+  await expect(running).toContainText('predictions')
+  const timedOut = page.getByRole('region', { name: 'fairmind/answer-consistency@1.0.0' })
+  await expect(timedOut.getByText('Timed out', { exact: true })).toBeVisible()
+  await expect(timedOut).toContainText('The evaluation worker lease expired.')
+  await expect(timedOut.getByRole('button', { name: 'Cancel this suite' })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Cancel run' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Cancel' })
+  await expect(dialog.getByRole('button', { name: 'Cancel run' })).toBeDisabled()
+  await dialog.getByLabel('Reason, kept on the record').fill('Wrong system version picked')
+  await dialog.getByRole('button', { name: 'Cancel run' }).click()
+  await expect(dialog).toBeHidden()
+  expect(posts).toHaveLength(1)
+  expect(posts[0].path).toBe('/api/v1/ai-governance/organizations/org-1/workspaces/workspace-1/systems/system-1/evaluation-v2/runs/run-1/cancellations')
+  expect(posts[0].body).toEqual({ scopeKind: 'run', reason: 'Wrong system version picked' })
+  expect(posts[0].idempotencyKey).toBeTruthy()
+})
+
+test('without the cancel permission a live run offers no cancel control', async ({ page }) => {
+  test.skip(
+    process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true'
+      || process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true',
+    'requires the dev server with both assurance run preview gates enabled',
+  )
+
+  await mockDashboardContext(page, { run: liveRun, jobs: liveJobs })
+  await page.goto('/assurance/evaluations/run-1')
+  await expect(page.getByRole('region', { name: 'fairmind/task-accuracy@1.0.0' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Cancel/ })).toHaveCount(0)
 })

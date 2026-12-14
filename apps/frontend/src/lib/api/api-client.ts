@@ -26,6 +26,8 @@ export interface ApiError {
   code?: string
   detail?: string
   nextAction?: string
+  /** A machine reason under the code, e.g. which input-scan rule rejected an upload. */
+  reasonCode?: string
 }
 
 enum ApiErrorType {
@@ -253,6 +255,9 @@ function decodeFailure(
       detail: knownMessage || legacyDetail || untrustedMessage || message,
       ...(workflowDetail ? { code: workflowDetail.code, nextAction: workflowDetail.nextAction } : {}),
       ...(evaluatorCatalogDetail ? { code: evaluatorCatalogDetail.code } : {}),
+      // Other structured details: callers map only codes they know, so unknown ones stay inert.
+      ...(!workflowDetail && !evaluatorCatalogDetail && stringValue(untrustedDetail?.code) ? { code: stringValue(untrustedDetail?.code) } : {}),
+      ...(stringValue(untrustedDetail?.reasonCode) ? { reasonCode: stringValue(untrustedDetail?.reasonCode) } : {}),
     },
   }
 }
@@ -607,13 +612,15 @@ export class ApiClient {
 
   async post<T>(endpoint: string, data?: any, options?: RequestOptions): Promise<ApiResponse<T>> {
     const isFormData = data instanceof FormData
+    // A Blob (a picked File) goes as raw bytes; the caller's Content-Type names its type.
+    const isRaw = typeof Blob !== 'undefined' && data instanceof Blob
     return this.request<T>(endpoint, {
       ...options,
       method: 'POST',
-      body: isFormData ? data : (data ? JSON.stringify(data) : undefined),
+      body: isFormData || isRaw ? data : (data ? JSON.stringify(data) : undefined),
       headers: {
         ...options?.headers,
-        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(isFormData || isRaw ? {} : { 'Content-Type': 'application/json' }),
       }
     })
   }

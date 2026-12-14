@@ -195,6 +195,14 @@ export const API_ENDPOINTS = {
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs`,
     evaluationV2Run: (orgId: string, systemId: string, runId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs/${runId}`,
+    evaluationV2RunJobs: (orgId: string, systemId: string, runId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs/${runId}/jobs`,
+    evaluationV2Cancellations: (orgId: string, workspaceId: string, systemId: string, runId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/workspaces/${workspaceId}/systems/${systemId}/evaluation-v2/runs/${runId}/cancellations`,
+    evaluationV2TargetVersions: (orgId: string, systemId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/target-versions`,
+    evaluationV2Artifacts: (orgId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/artifacts`,
     evaluatorCatalogRegistrations: (orgId: string, { limit, offset }: { limit: number; offset: number }) =>
       `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/evaluator-catalog/registrations?limit=${limit}&offset=${offset}`,
     evidenceMappings: (orgId: string, evidenceId: string) =>
