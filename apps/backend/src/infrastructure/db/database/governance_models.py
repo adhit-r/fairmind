@@ -1440,6 +1440,8 @@ class GovernanceEvaluationSuiteAttempt(Base):
     failure_message = Column(Text, nullable=True)
     created_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
     updated_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
+    # 013o: the suite evidence link a succeeded attempt produced.
+    suite_evidence_link_id = Column(String, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(
@@ -1447,6 +1449,10 @@ class GovernanceEvaluationSuiteAttempt(Base):
             "suite_execution_id",
             "org_id",
             name="uq_governance_evaluation_suite_attempt_tenant",
+        ),
+        CheckConstraint(
+            "(technical_status = 'succeeded') = (suite_evidence_link_id IS NOT NULL)",
+            name="ck_governance_evaluation_suite_attempt_link_013o",
         ),
         UniqueConstraint(
             "suite_execution_id",

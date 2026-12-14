@@ -29,6 +29,22 @@ services:
       - models:/app/models
     restart: unless-stopped
 
+  # Evaluation worker API (api.worker_main) on :8100. It is on the internal
+  # `worker` network with cloudflared only, so the frontend proxy cannot reach
+  # it, and on `egress` (no other service) for its outbound database connection (the fairmind-db instance).
+  # No host port is published. Off until backend.env sets ASSURANCE_V2_ENABLED
+  # and EVALUATION_WORKER_API_ENABLED (and EVALUATION_WORKER_RECOVERY_ENABLED
+  # for the 30 s expired-lease sweep).
+  worker-api:
+    image: fairmind-backend
+    command: ["python", "-m", "uvicorn", "api.worker_main:app", "--host", "0.0.0.0", "--port", "8100", "--workers", "1"]
+    env_file: backend.env
+    networks: [worker, egress]
+    depends_on: [backend]
+    healthcheck:
+      disable: true  # the image's check probes :8000, which this listener does not serve
+    restart: unless-stopped
+
   frontend:
     build:
       context: ../../apps/frontend
@@ -54,7 +70,7 @@ services:
     volumes:
       - ./tunnel.yml:/etc/cloudflared/tunnel.yml:ro
       - ./tunnel.json:/etc/cloudflared/creds.json:ro
-    networks: [app]
+    networks: [app, worker]
     depends_on: [frontend]
     restart: unless-stopped
 
@@ -64,6 +80,11 @@ networks:
     ipam:
       config:
         - subnet: 172.28.0.0/24
+  # Reachable only by cloudflared and worker-api; no route out.
+  worker:
+    internal: true
+  # Outbound only, for worker-api's database connection.
+  egress:
 
 volumes:
   uploads:

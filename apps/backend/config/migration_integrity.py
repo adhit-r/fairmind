@@ -103,6 +103,8 @@ _FROZEN_013M_CHECKSUM = "ddd4818d6e8390a7be2c69540e13951098f9853d7794985005645a6
 FROZEN_013M_OPERATOR_CHECKSUM = "1f7b0f7e56a27b8469638b3ccb5292cbe6d29d6e402d2f16f53dffb334e0dcfd"
 _FROZEN_013N_CHECKSUM = "159dc53245b277f9d7e649b353dfc60af0ddf2ff188cfd232eb4e3747e62dd6c"
 FROZEN_013N_OPERATOR_CHECKSUM = "a42aebbebcc70303003a26320024d45bb8bedc7562fcda9fde2d9da03ece6e52"
+_FROZEN_013O_CHECKSUM = "f2918c27e6242c3827dc70c0eca49be462f2aafec25d3449c312d88f47996e49"
+FROZEN_013O_OPERATOR_CHECKSUM = "1759d54204d55cb257bdc4f2552f1ccc6a55046c25974a0bbbb8b02835cc90bc"
 
 FROZEN_ASSURANCE_MIGRATIONS = (
     FrozenMigration(
@@ -179,6 +181,11 @@ FROZEN_ASSURANCE_MIGRATIONS = (
         "013m-to-013n-evaluation-artifact-input-store-v1",
         _FROZEN_013N_CHECKSUM,
         _MIGRATIONS / "013n_evaluation_artifact_input_store.sql",
+    ),
+    FrozenMigration(
+        "013n-to-013o-worker-completion-binding-v1",
+        _FROZEN_013O_CHECKSUM,
+        _MIGRATIONS / "013o_worker_completion_binding.sql",
     ),
 )
 
@@ -274,6 +281,8 @@ POSTGRESQL_ASSURANCE_FUNCTIONS = frozenset(
         "guard_governance_evaluation_suite_attempt_013m",
         "guard_governance_evaluation_artifact_013m",
         "guard_governance_evaluation_artifact_013n",
+        "guard_governance_evaluation_suite_attempt_completion_013o",
+        "guard_governance_evaluation_worker_suite_evidence_013o",
         "fairmind_validate_separation_override_grant_audit_013l",
         "fairmind_validate_delegated_decision_audit_013l",
         "fairmind_initial_layer_verdicts_v1_for_run",
@@ -404,6 +413,8 @@ POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS = frozenset(
         "governance_evaluation_cancellations_no_update_013m",
         "governance_evaluation_cancellations_no_delete_013m",
         "governance_evaluation_artifacts_guard_013n",
+        "governance_evaluation_suite_attempts_guard_completion_013o",
+        "governance_evaluation_suite_executions_worker_evidence_013o",
     }
 )
 
@@ -413,7 +424,7 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
     required_triggers=POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS,
 )
 
-# Measured from two independent full operator-chain installations through 013n on
+# Measured from two independent full operator-chain installations through 013o on
 # PostgreSQL 14 and cross-checked against a direct-payload installation. The
 # PostgreSQL major is part of the canonical catalog payload because PostgreSQL
 # deparser output can change across major versions.
@@ -427,28 +438,26 @@ POSTGRESQL_ASSURANCE_CATALOG_SPEC = PostgreSQLCatalogSpec(
 # role is a member of neon_superuser: adding or removing a project role changes
 # this digest, and startup then fails closed until it is re-measured.
 #
-# The PostgreSQL 18 digest below was measured through 013n from two clean
-# setup_db installs on a branch of Neon production (2026-11-08). It includes the
-# Neon role graph, so it cannot be reproduced on a local PostgreSQL 18.
-#
-# The second PostgreSQL 18 digest is the self-hosted server (postgres:18-alpine on
-# its own Lightsail instance, deploy/lightsail/db). It was measured on 2026-12-01
-# from the restored production copy after matching the schema owner and the
-# schema and function ACLs to Neon; only the role authority graph differs, because
-# a plain server has no Neon-managed roles. The schema owner is the sole login
-# role (POSTGRES_USER=fairmind). Adding or removing a role changes this digest too.
+# The PostgreSQL 18 digest is the self-hosted server (postgres:18-alpine on its
+# own Lightsail instance, deploy/lightsail/db), whose schema owner is the sole
+# login role (POSTGRES_USER=fairmind); adding or removing a role changes it. The
+# 013n digest measured there on 2026-12-01 from the restored production copy
+# (6c2a97e4...) is reproduced exactly by a clean setup_db install on
+# postgres:18-alpine with POSTGRES_USER=fairmind. This 013o digest was measured
+# on 2026-12-14 from two such databases: one clean install, and one installed
+# through 013n and then upgraded by setup_db (as the deploy upgrades production).
+# The Neon digest is gone with the Neon project (deleted 2026-12-04).
 FROZEN_POSTGRESQL_ASSURANCE_CATALOGS: Mapping[int, FrozenPostgreSQLCatalog] = MappingProxyType(
     {
         14: FrozenPostgreSQLCatalog(
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
             postgresql_major=14,
-            digest=("dbfbd6391e5deac1ae98b3bbbf9f3e1a3c72f0e59e7b2540aa767749674811a0"),
+            digest=("aea434310d3ca690090e9cbfe6bc70ea09b5629c3ad7c8e18b26d0fbd3c2ee9e"),
         ),
         18: FrozenPostgreSQLCatalog(
             spec=POSTGRESQL_ASSURANCE_CATALOG_SPEC,
             postgresql_major=18,
-            digest=("c3c8fa335aad65585174a741e602c673ffab47942cc18182a3ba15ffa1eb347d"),
-            also_accepted=("6c2a97e443e10e6dc28b3c43ff84f4d7b1b32ec3176d49a45fbf6b451d6f5122",),
+            digest=("fe35e6e9e9d936325e80d17d460498d9d2036f92d02c7f8f130865cc4a5cd687"),
         ),
     }
 )

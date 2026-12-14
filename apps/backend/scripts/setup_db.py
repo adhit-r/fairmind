@@ -73,6 +73,7 @@ OPERATORS = (
     "013k_to_013l_delegated_separation_override_grant_integrity.sql",
     "013l_to_013m_worker_execution_foundation.sql",
     "013m_to_013n_evaluation_artifact_input_store.sql",
+    "013n_to_013o_worker_completion_binding.sql",
 )
 # PostgreSQL 18's frozen assurance catalog is measured with this between 010 and 011.
 PG18_RECONCILIATION = "upgrade_paths/010_to_011_drift_reconciliation.sql"
@@ -122,8 +123,11 @@ def apply_chain(url: str, schema: str) -> None:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass('governance_workspaces')")
             if cur.fetchone()[0] is not None:
-                print("migrations: existing database, skipping clean-install chain "
-                      "(upgrade with migrations/upgrade_paths/)")
+                pending = pending_operators(cur)
+                print("migrations: existing database, skipping clean-install chain; "
+                      f"{len(pending)} operator upgrade(s) pending")
+                conn.close()
+                apply_operators(url, schema, pending)
                 return
             cur.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
             # 013-series guards require the schema owner to own its tables; on
@@ -147,13 +151,41 @@ def apply_chain(url: str, schema: str) -> None:
     apply_operators(url, schema)
 
 
-def apply_operators(url: str, schema: str) -> None:
+def _ledger_prefix(name: str) -> str:
+    """013n_to_013o_worker_completion_binding.sql -> 013n-to-013o- (its ledger key's prefix)."""
+    source, _, rest = name.partition("_to_")
+    return f"{source}-to-{rest.split('_', 1)[0]}-"
+
+
+def pending_operators(cur) -> list[str]:
+    """Operator wrappers an existing database lacks; only a missing tail is applied.
+
+    A database without the ledger predates the operator chain and is upgraded by
+    hand (migrations/upgrade_paths/README.md), as is one with a gap in the chain.
+    """
+    cur.execute("SELECT to_regclass('fairmind_operator_migration_ledger')")
+    if cur.fetchone()[0] is None:
+        return []
+    cur.execute("SELECT migration_key FROM fairmind_operator_migration_ledger")
+    keys = [str(row[0]) for row in cur.fetchall()]
+    missing = [name for name in OPERATORS
+               if not any(key.startswith(_ledger_prefix(name)) for key in keys)]
+    if missing and (len(missing) == len(OPERATORS) or missing != list(OPERATORS[-len(missing):])):
+        sys.exit("migrations: the operator ledger has a gap before "
+                 f"{missing[0]}; upgrade by hand (migrations/upgrade_paths/README.md)")
+    return missing
+
+
+def apply_operators(url: str, schema: str, names=None) -> None:
+    names = OPERATORS if names is None else names  # tests narrow the module's OPERATORS
+    if not names:
+        return
     psql = shutil.which("psql")
     if not psql:
-        sys.exit("psql is required for a clean install (install the PostgreSQL client)")
+        sys.exit("psql is required to apply operator migrations (install the PostgreSQL client)")
     env = {**os.environ, "PGOPTIONS": f"-c search_path={schema},pg_catalog,pg_temp "
                                       f"-c fairmind.migration_schema={schema}"}
-    for name in OPERATORS:
+    for name in names:
         result = subprocess.run(
             [psql, "-X", "-w", "-q", url, "-v", "ON_ERROR_STOP=1", "-f", str(MIGRATIONS / "upgrade_paths" / name)],
             env=env, text=True, capture_output=True,
