@@ -26,6 +26,8 @@ export interface ApiError {
   code?: string
   detail?: string
   nextAction?: string
+  /** Raw `detail.code` of an envelope no known parser accepted; untrusted, map only known values. */
+  detailCode?: string
   /** A machine reason under the code, e.g. which input-scan rule rejected an upload. */
   reasonCode?: string
 }
@@ -255,8 +257,8 @@ function decodeFailure(
       detail: knownMessage || legacyDetail || untrustedMessage || message,
       ...(workflowDetail ? { code: workflowDetail.code, nextAction: workflowDetail.nextAction } : {}),
       ...(evaluatorCatalogDetail ? { code: evaluatorCatalogDetail.code } : {}),
-      // Other structured details: callers map only codes they know, so unknown ones stay inert.
-      ...(!workflowDetail && !evaluatorCatalogDetail && stringValue(untrustedDetail?.code) ? { code: stringValue(untrustedDetail?.code) } : {}),
+      // Unparsed envelopes keep `code` undefined; the raw code goes in detailCode for callers that map only codes they know.
+      ...(!workflowDetail && !evaluatorCatalogDetail && stringValue(untrustedDetail?.code) ? { detailCode: stringValue(untrustedDetail?.code) } : {}),
       ...(stringValue(untrustedDetail?.reasonCode) ? { reasonCode: stringValue(untrustedDetail?.reasonCode) } : {}),
     },
   }

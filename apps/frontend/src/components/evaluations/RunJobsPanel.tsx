@@ -20,7 +20,8 @@ const AMBER = '#c27c0e'
 const RED = '#b42318'
 const INK = 'var(--fm-ink)'
 const EMPTY = '#ebebe7'
-const HATCH = 'repeating-linear-gradient(135deg, #ebebe7 0 5px, #f7f7f4 5px 10px)'
+// Cancelled steps: a flat mid grey, darker than a step not reached yet.
+const CANCELLED = '#c9cbcf'
 
 type Segment = { fill: string; current?: boolean }
 
@@ -68,7 +69,7 @@ export function segmentsFor(suite: SuiteExecutionV2, attempts: SuiteAttempt[]): 
     return STEPS.map((_, i) => ({ fill: i < 4 || admitted ? GREEN : EMPTY }))
   }
   const stop = reachedStep(suite, attempts)
-  if (status === 'cancelled') return STEPS.map((_, i) => ({ fill: i < stop ? INK : HATCH }))
+  if (status === 'cancelled') return STEPS.map((_, i) => ({ fill: i < stop ? INK : CANCELLED }))
   const colour = status === 'timed_out' ? AMBER : RED
   return STEPS.map((_, i) => ({ fill: i < stop ? INK : i === stop ? colour : EMPTY }))
 }
@@ -299,10 +300,10 @@ export function RunJobsPanel({
               {counts.active > 0 && <span style={{ flex: counts.active, background: BLUE }} />}
               {counts.timedOut > 0 && <span style={{ flex: counts.timedOut, background: AMBER }} />}
               {counts.failed > 0 && <span style={{ flex: counts.failed, background: RED }} />}
-              {counts.cancelled > 0 && <span style={{ flex: counts.cancelled, background: HATCH }} />}
+              {counts.cancelled > 0 && <span style={{ flex: counts.cancelled, background: CANCELLED }} />}
             </div>
             <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-[12.5px] text-[#3c4048]">
-              {([['finished', counts.passed, GREEN], ['in progress', counts.active, BLUE], ['timed out', counts.timedOut, AMBER], ['did not finish', counts.failed, RED], ['cancelled', counts.cancelled, EMPTY]] as const)
+              {([['finished', counts.passed, GREEN], ['in progress', counts.active, BLUE], ['timed out', counts.timedOut, AMBER], ['did not finish', counts.failed, RED], ['cancelled', counts.cancelled, CANCELLED]] as const)
                 .filter(([, n]) => n > 0)
                 .map(([label, n, colour]) => (
                   <span key={label} className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm" style={{ background: colour }} />{n} {label}</span>

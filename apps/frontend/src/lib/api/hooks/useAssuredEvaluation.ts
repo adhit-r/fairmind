@@ -93,7 +93,7 @@ export class AssuredRequestError extends Error {
     this.name = 'AssuredRequestError'
   }
   get status() { return this.apiError?.status }
-  get code() { return this.apiError?.code }
+  get code() { return this.apiError?.code ?? this.apiError?.detailCode }
   get reasonCode() { return this.apiError?.reasonCode }
 }
 
