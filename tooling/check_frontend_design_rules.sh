@@ -29,7 +29,7 @@ PINS=(
   'app/(dashboard)/admin/registrations/page.tsx:2'
   'app/(dashboard)/admin/users/page.tsx:3'
   'app/(dashboard)/ai-governance/page.tsx:7'
-  'app/(dashboard)/assurance/evaluations/[runId]/page.tsx:2'
+  'app/(dashboard)/assurance/evaluations/[runId]/page.tsx:1'
   'app/(dashboard)/compliance-dashboard/components/ControlTracePanel.tsx:1'
   'app/(dashboard)/compliance-dashboard/components/FrameworkCatalog.tsx:1'
   'app/(dashboard)/compliance-dashboard/page.tsx:1'

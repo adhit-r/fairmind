@@ -12,6 +12,7 @@ from src.application.services.evaluation_run_service import EvaluationRunService
 from src.application.services.evaluation_workbench_service import (
     EvaluationWorkbenchService,
 )
+from src.infrastructure.db.repositories.evaluation_run_jobs_read import read_run_jobs
 from src.infrastructure.db.repositories.evaluation_workbench_repository import (
     SqlAlchemyEvaluationWorkbenchUnitOfWork,
 )
@@ -45,6 +46,7 @@ def build_evaluation_workbench_service(session: Session) -> EvaluationWorkbenchS
 
 __all__ = [
     "EvaluationWorkbenchServices",
+    "read_run_jobs",
     "build_evaluation_workbench_service",
     "build_evaluation_workbench_services",
 ]
