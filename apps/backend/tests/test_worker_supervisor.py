@@ -145,6 +145,7 @@ def test_a_completed_run_is_signed_and_completed():
     assert members["inputs/predictions"] == INPUT
 
     passport = json.loads(api.completed[0])
+    assert passport["passportId"] == api._claim.attempt_id  # signed for this attempt only
     assert passport["result"] == {"technicalStatus": "succeeded", "evidenceResultStatus": "passed",
                                   "summary": {"engine": "EV-TST-01", "metrics": {"accuracy": 0.5, "rows": 2}}}
     assert passport["evaluator"] == {"issuerId": "acme-worker", "evaluatorId": "acme-ev-tst",
