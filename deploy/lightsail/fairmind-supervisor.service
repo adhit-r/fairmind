@@ -1,0 +1,31 @@
+# Evaluation supervisor (P1 S5). Install and checks: docs/operations/rootless-docker-sandbox.md, step 12.
+[Unit]
+Description=FairMind evaluation supervisor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=fmworker
+Group=fmworker
+EnvironmentFile=/etc/fairmind/worker.env
+WorkingDirectory=/opt/fairmind/apps/backend
+ExecStart=/opt/fairmind/apps/backend/.venv/bin/python scripts/run_worker_supervisor.py
+Restart=on-failure
+RestartSec=30
+# SIGTERM to the supervisor only, so the attempt in hand (sandbox up to 300 s) can finish.
+KillMode=mixed
+TimeoutStopSec=400
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Up to 32 MiB of inputs, held a few times over while the tar is built.
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

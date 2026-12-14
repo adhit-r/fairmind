@@ -209,6 +209,10 @@ The worker sends it as `Authorization: Bearer <token>` and the lease token only 
 the `X-FairMind-Lease-Token` header. Re-mint before expiry; there is no rotation
 service yet.
 
+The worker that uses this token is the supervisor (`fairmind-supervisor.service`), which runs on
+the host as `fmworker` beside the rootless sandbox daemon, not in this compose stack. Setup is step
+12 of [docs/operations/rootless-docker-sandbox.md](../../docs/operations/rootless-docker-sandbox.md).
+
 ## Cloudflare free-plan limits
 
 - 100 MB request body: larger dataset uploads fail at the edge.
