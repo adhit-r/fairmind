@@ -10,7 +10,10 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from api.composition.evaluation_artifacts import build_evaluation_artifact_service
+from api.composition.evaluation_artifacts import (
+    build_evaluation_artifact_repository,
+    build_evaluation_artifact_service,
+)
 from api.routes.evaluation_workbench import (
     StrictModel,
     _missing,
@@ -29,9 +32,6 @@ from src.application.services.evaluation_artifact_service import (
     EvaluationArtifactService,
 )
 from src.application.services.governance_assurance_service import OrgMembership
-from src.infrastructure.db.repositories.evaluation_artifact_repository import (
-    SqlAlchemyEvaluationArtifactRepository,
-)
 
 
 def _require_artifact_upload_enabled() -> None:
@@ -183,7 +183,7 @@ def lookup_evaluation_artifacts(
 
     if membership.org_id != org_id:
         _missing("organization")
-    repository = SqlAlchemyEvaluationArtifactRepository(db)
+    repository = build_evaluation_artifact_repository(db)
     found = []
     for digest in dict.fromkeys(sha256):
         record = repository.find(organization_id=membership.org_id, sha256=digest)

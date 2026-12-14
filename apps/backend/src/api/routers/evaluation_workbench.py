@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
-from api.composition.evaluation_workbench import build_evaluation_workbench_services
+from api.composition.evaluation_workbench import build_evaluation_workbench_services, read_run_jobs
 from api.composition.evaluation_worker_jobs import build_evaluation_cancellation_service
 from api.composition.governance_decision import build_governance_decision_service
 from api.composition.verified_evidence_admission import (
@@ -25,7 +25,6 @@ from api.composition.verified_evidence_review import (
     build_verified_evidence_review_service,
 )
 from config.settings import settings
-from src.infrastructure.db.repositories.evaluation_run_jobs_read import read_run_jobs
 from src.api.evaluation_permissions import (
     EVALUATION_CATALOG_ADMIN_PERMISSION,
     EVALUATION_DECISION_PERMISSION,
