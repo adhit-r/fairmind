@@ -358,6 +358,8 @@ function CancelEvaluationDialog({
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Polling can finish the chosen suite while the dialog is open; fall back to one that is still open.
+  const target = open.some((row) => row.execution.id === suiteId) ? suiteId : open[0]?.execution.id ?? ''
 
   useEffect(() => {
     const element = dialog.current
@@ -371,7 +373,7 @@ function CancelEvaluationDialog({
     try {
       await cancelEvaluation(
         { orgId: run.organizationId, workspaceId: run.workspaceId, systemId: run.systemId, runId: run.id },
-        scope === 'run' ? { scopeKind: 'run', reason: reason.trim() } : { scopeKind: 'suite', suiteExecutionId: suiteId, reason: reason.trim() },
+        scope === 'run' ? { scopeKind: 'run', reason: reason.trim() } : { scopeKind: 'suite', suiteExecutionId: target, reason: reason.trim() },
       )
       onCancelled()
     } catch (reasonError) {
@@ -405,7 +407,7 @@ function CancelEvaluationDialog({
               <span className="text-sm font-semibold">One suite</span>
               <select
                 aria-label="Suite"
-                value={suiteId}
+                value={target}
                 onChange={(event) => { setSuiteId(event.target.value); setScope('suite') }}
                 className="max-w-[300px] rounded-[10px] border border-[var(--fm-line)] bg-white px-2 py-1.5 text-[13px]"
               >
@@ -432,7 +434,7 @@ function CancelEvaluationDialog({
         {error && <p role="alert" className="text-[13px] font-medium text-[#8a1c12]">{error}</p>}
         <div className="flex justify-end gap-2.5">
           <button type="button" onClick={() => dialog.current?.close()} className="h-10 rounded-full border border-[var(--fm-line)] bg-white px-[18px] text-sm font-semibold">Keep running</button>
-          <button type="submit" disabled={busy || !reason.trim() || (scope === 'suite' && !suiteId)} className="h-10 rounded-full bg-[#b42318] px-[18px] text-sm font-semibold text-white disabled:opacity-40">
+          <button type="submit" disabled={busy || !reason.trim() || open.length === 0 || (scope === 'suite' && !target)} className="h-10 rounded-full bg-[#b42318] px-[18px] text-sm font-semibold text-white disabled:opacity-40">
             {busy ? 'Cancelling' : scope === 'run' ? 'Cancel run' : 'Cancel suite'}
           </button>
         </div>
