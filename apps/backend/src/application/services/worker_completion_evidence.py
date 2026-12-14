@@ -35,18 +35,26 @@ def admit_worker_completion_evidence(
     actor_id: str,
     raw_passport: bytes,
     not_before: datetime,
+    attempt_id: str,
 ) -> AdmittedWorkerEvidence:
     """Reuse the verified admission and link pipelines without their own transactions.
 
     The caller holds the run arbiter, the live lease, and every scope lock. Any
     error raised here must roll back the caller's whole job transaction.
+    A worker Passport's signed ``passportId`` is its attempt id, so a result
+    signed for one attempt can never complete another.
     """
 
     try:
-        artifacts = parse_evidence_passport_v2(bytes(raw_passport)).get("artifacts")
+        parsed = parse_evidence_passport_v2(bytes(raw_passport))
     except EvidencePassportV2ValidationError:
-        artifacts = None  # admission below answers with its own invalid-Passport error
-    if artifacts:
+        parsed = None  # admission below answers with its own invalid-Passport error
+    if parsed is not None and parsed.get("passportId") != attempt_id:
+        raise _rejected(
+            "worker_completion_attempt_mismatch",
+            "The Evidence Passport was not signed for this attempt.",
+        )
+    if parsed is not None and parsed.get("artifacts"):
         # No finalized, attempt-bound artifact storage authority exists yet.
         raise _rejected(
             "worker_completion_artifacts_unsupported",

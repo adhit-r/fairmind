@@ -18,7 +18,6 @@ import logging
 import tarfile
 import threading
 import time
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -294,7 +293,8 @@ class Supervisor:
         identity = self.identity
         payload: dict[str, Any] = {
             "schemaVersion": "2.0.0",
-            "passportId": str(uuid.uuid4()),
+            # The attempt id: completion refuses a Passport signed for any other attempt.
+            "passportId": claim.attempt_id,
             "passportRevision": 1,
             "claimBoundary": "supporting_evidence_only",
             "organizationId": envelope["organizationId"],

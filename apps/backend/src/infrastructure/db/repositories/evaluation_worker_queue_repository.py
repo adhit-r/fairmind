@@ -1001,6 +1001,7 @@ class PostgresEvaluationWorkerQueue:
                     actor_id=principal.principal_subject,
                     raw_passport=raw,
                     not_before=_stored_datetime(row["started_at"]),
+                    attempt_id=credential.attempt_id,
                 )
             except EvaluationWorkbenchError as error:
                 raise WorkerQueueError("evidence_rejected", _EVIDENCE_REJECTED) from error
