@@ -7,8 +7,7 @@ Thanks for your interest in FairMind. This guide gets you from a fresh clone to 
 - **Python 3.11+** and [uv](https://docs.astral.sh/uv/getting-started/installation/) (backend)
 - **Node.js 20+** and npm (frontend)
 - **Git**
-
-PostgreSQL is optional. The backend uses a local SQLite file unless you set `DATABASE_URL`.
+- **PostgreSQL 14+** with an empty development database (local, Docker or Neon), and the PostgreSQL client (`psql` on your PATH) for migrations.
 
 ## Getting started
 
@@ -27,11 +26,17 @@ git remote add upstream https://github.com/adhit-r/fairmind.git
 ```bash
 cd apps/backend
 cp config/env.example .env
+```
+
+Set `DATABASE_URL` in `.env` to the connection string for your development database (`postgresql://` or `postgres://`), and replace the example `SECRET_KEY` with a secure value. Then run:
+
+```bash
 uv sync
+uv run python scripts/setup_db.py
 uv run uvicorn api.main:app --reload --port 8000
 ```
 
-The defaults in `.env` work for local development. The first start takes about a minute while it creates the SQLite tables. To use PostgreSQL instead, set `DATABASE_URL` in `.env` to your connection string.
+The setup script creates the schema and loads reference data; it is safe to re-run.
 
 ### 3. Frontend
 
