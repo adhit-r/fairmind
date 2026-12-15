@@ -26,6 +26,23 @@ const stored = (digest: string, state: string, rejectionReason: string | null = 
   sha256: digest, mediaType: 'text/csv', sizeBytes: 1, state, rejectionReason, createdAt: date, availableAt: state === 'available' ? date : null,
 })
 
+// The rest of the system file, empty.
+function systemFile(route: Route, path: string) {
+  if (path === `${GOV}/systems`) return json(route, [system])
+  if (path === `${GOV}/systems/sys-a`) return json(route, system)
+  if (path === `${GOV}/evidence-v2/sys-a`) return json(route, [])
+  if (path === `${GOV}/systems/sys-a/clause-map`) return json(route, { verdict: 'no_go', confidence: 0.5, scoped: false, confirmed: [], frameworks: [] })
+  if (path === `${GOV}/systems/sys-a/seals`) return json(route, [])
+  if (path === `${GOV}/approval/system/sys-a`) return json(route, { systemId: 'sys-a', request: null, decisions: [] })
+  if (path === `${GOV}/dashboard/risk`) return json(route, { risks: [], suggested: [], summary: { total: 0, open: 0, automated: 0, suggested: 0, bySeverity: { low: 0, medium: 0, high: 0, critical: 0 } } })
+  if (path === '/api/v1/packs/ai-systems/sys-a/traces/summary') return json(route, null)
+  if (path === `${GOV}/systems/sys-a/gate`) return json(route, { systemId: 'sys-a', verdict: 'no_go', confidence: 0.5, band: 'measured', checks: [], reasons: [], proven: 0, attested: 0, open: 0, failing: 0 })
+  if (path.startsWith(`${GOV}/systems/sys-a/`) || [`${GOV}/evidence/`, `${GOV}/remediation`, `${GOV}/reports`].some((p) => path.startsWith(p))) {
+    return json(route, { detail: 'Not found' }, 404)
+  }
+  return route.fallback()
+}
+
 test.skip(process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true', 'requires the dev server with the assurance UI enabled')
 
 test('declared inputs show their scan state, and only the declared file is uploaded', async ({ page }) => {
@@ -54,19 +71,7 @@ test('declared inputs show their scan state, and only the declared file is uploa
         ...(answersStored ? [stored(answersSha, 'available')] : []),
       ])
     }
-    if (path === `${GOV}/systems`) return json(route, [system])
-    if (path === `${GOV}/systems/sys-a`) return json(route, system)
-    if (path === `${GOV}/evidence-v2/sys-a`) return json(route, [])
-    if (path === `${GOV}/systems/sys-a/clause-map`) return json(route, { verdict: 'no_go', confidence: 0.5, scoped: false, confirmed: [], frameworks: [] })
-    if (path === `${GOV}/systems/sys-a/seals`) return json(route, [])
-    if (path === `${GOV}/approval/system/sys-a`) return json(route, { systemId: 'sys-a', request: null, decisions: [] })
-    if (path === `${GOV}/dashboard/risk`) return json(route, { risks: [], suggested: [], summary: { total: 0, open: 0, automated: 0, suggested: 0, bySeverity: { low: 0, medium: 0, high: 0, critical: 0 } } })
-    if (path === '/api/v1/packs/ai-systems/sys-a/traces/summary') return json(route, null)
-    if (path === `${GOV}/systems/sys-a/gate`) return json(route, { systemId: 'sys-a', verdict: 'no_go', confidence: 0.5, band: 'measured', checks: [], reasons: [], proven: 0, attested: 0, open: 0, failing: 0 })
-    if (path.startsWith(`${GOV}/systems/sys-a/`) || [`${GOV}/evidence/`, `${GOV}/remediation`, `${GOV}/reports`].some((p) => path.startsWith(p))) {
-      return json(route, { detail: 'Not found' }, 404)
-    }
-    return route.fallback()
+    return systemFile(route, path)
   })
 
   await page.goto('/systems/sys-a')
@@ -89,4 +94,62 @@ test('declared inputs show their scan state, and only the declared file is uploa
   await expect(panel.getByText('2 of 4 ready')).toBeVisible()
   await expect(row('answers')).toContainText('Admitted')
   expect(uploads).toEqual([{ contentType: 'text/csv', body: answersCsv }])
+})
+
+test('Run what is ready starts only the plans whose required inputs are admitted', async ({ page }) => {
+  test.skip(process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true', 'requires the run UI flag')
+  const started: { path: string; body: unknown; key?: string }[] = []
+  const plan = (id: string, name: string, suite: string) => ({
+    id, name, targetVersionId: 'tv-1', status: 'active', lifecyclePhases: ['pre_deploy'], deliveryMode: 'fairmind_worker', suites: [{ suiteVersionId: suite }],
+  })
+  await installGridFixtures(page)
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.replace('/api/proxy', '')
+    if (path === '/api/v1/organizations') {
+      return json(route, { organizations: [{ id: 'org-1', name: 'Acme', slug: 'acme', owner_id: 'u-1', created_at: date, role: 'admin', permissions: ['evaluation:run:create'] }] })
+    }
+    if (path.endsWith('/systems/sys-a/evaluation-v2/target-versions')) return json(route, [target])
+    if (path.endsWith('/systems/sys-a/evaluation-v2/plans')) {
+      return json(route, [
+        plan('plan-1', 'Task accuracy', 'sv-1'),
+        plan('plan-2', 'Refusal check', 'sv-2'),
+        plan('plan-3', 'Answer consistency', 'sv-3'),
+        plan('plan-4', 'Latency check', 'sv-1'),
+      ])
+    }
+    if (path.endsWith('/evaluation-v2/suite-versions')) {
+      return json(route, [
+        { id: 'sv-1', requiredInputRoles: ['predictions'] },
+        { id: 'sv-2', requiredInputRoles: ['scenario_set'] },
+        { id: 'sv-3', requiredInputRoles: ['answers', 'reference_answers'] },
+      ])
+    }
+    if (path.endsWith('/systems/sys-a/evaluation-v2/runs')) return json(route, [])
+    if (/\/evaluation-v2\/plans\/[^/]+\/runs$/.test(path) && request.method() === 'POST') {
+      started.push({ path, body: request.postDataJSON(), key: request.headers()['idempotency-key'] })
+      return json(route, { id: `run-${started.length}` }, 201)
+    }
+    if (path.endsWith('/evaluation-v2/artifacts')) {
+      return json(route, [stored(sha('a'), 'available'), stored(sha('c'), 'quarantined'), stored(sha('d'), 'rejected', 'credential_detected')])
+    }
+    return systemFile(route, path)
+  })
+
+  await page.goto('/systems/sys-a')
+  await page.getByRole('navigation', { name: 'Lifecycle stages' }).getByRole('button', { name: /Assess/ }).click({ timeout: 30_000 })
+  const panel = page.getByRole('region', { name: 'Inputs for sandboxed tests' })
+  await expect(panel.getByText('Refusal check: waiting on scan')).toBeVisible()
+  await expect(panel.getByText('Answer consistency: needs a new file')).toBeVisible()
+  await expect(panel.getByRole('checkbox', { name: 'Task accuracy: ready' })).toBeChecked()
+  await panel.getByRole('checkbox', { name: 'Latency check: ready' }).uncheck()
+
+  await panel.getByRole('button', { name: 'Run what is ready' }).click()
+  await expect(panel.getByText('Task accuracy: started')).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/assurance/evaluations/run-1?system=sys-a')
+  expect(started.map(({ path, body }) => ({ path: path.replace(/^.*\/systems\//, ''), body }))).toEqual([
+    { path: 'sys-a/evaluation-v2/plans/plan-1/runs', body: { trigger: 'manual', lifecyclePhase: 'pre_deploy' } },
+  ])
+  expect(started[0].key).toBeTruthy()
+  await expect(panel.getByRole('button', { name: 'Run what is ready' })).toBeDisabled()
 })

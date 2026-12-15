@@ -9,9 +9,11 @@ import {
   AssuredRequestError,
   fetchPlans,
   fetchRunSummaries,
+  fetchSuiteInputRoles,
   fetchTargetVersions,
   lookupArtifacts,
   sha256Hex,
+  startPlanRun,
   uploadArtifact,
   type ArtifactState,
   type EvaluationPlanSummary,
@@ -37,6 +39,7 @@ export const REJECTION: Record<string, { label: string; fix: string }> = {
 
 type InputRow = {
   key: string
+  targetId: string
   role: string
   sha256: string
   sizeBytes: number | null
@@ -101,6 +104,23 @@ const TONE: Record<RowState['kind'], { border: string; bg: string; iconBg: strin
   unknown: { border: 'var(--fm-line)', bg: '#fff', iconBg: '#ebebe7', iconFg: '#5a5f68' },
 }
 
+type PlanReadiness = 'ready' | 'waiting' | 'needs_new_file' | 'needs_file'
+
+const READINESS: Record<PlanReadiness, { label: string; colour: string }> = {
+  ready: { label: 'ready', colour: GREEN },
+  waiting: { label: 'waiting on scan', colour: BLUE },
+  needs_new_file: { label: 'needs a new file', colour: RED },
+  needs_file: { label: 'needs a file', colour: RED },
+}
+
+/** A plan is as ready as the worst input its suites require; unknown suites require every declared input. */
+export function planReadiness(kinds: RowState['kind'][]): PlanReadiness {
+  if (kinds.includes('rejected')) return 'needs_new_file'
+  if (kinds.includes('missing')) return 'needs_file'
+  if (kinds.includes('held') || kinds.includes('unknown')) return 'waiting'
+  return 'ready'
+}
+
 const RUN_DOT: Record<string, string> = {
   succeeded: GREEN, failed: RED, timed_out: '#c27c0e', cancelled: '#5a5f68',
 }
@@ -109,6 +129,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const { selectedOrg } = useOrg()
   const orgId = selectedOrg?.id
   const canUpload = Boolean(selectedOrg?.permissions?.includes('evaluation:artifact:upload'))
+  const canRun = Boolean(selectedOrg?.permissions?.includes('evaluation:run:create'))
   const [targets, setTargets] = useState<TargetVersion[] | null>(null)
   const [hidden, setHidden] = useState(false)
   const [plans, setPlans] = useState<EvaluationPlanSummary[]>([])
@@ -117,12 +138,17 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const [local, setLocal] = useState<Record<string, RowState>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
+  const [suiteRoles, setSuiteRoles] = useState<Map<string, string[]> | null>(null)
+  const [skipped, setSkipped] = useState<Set<string>>(new Set())
+  const [starting, setStarting] = useState(false)
+  const [started, setStarted] = useState<Record<string, { runId?: string; error?: string }>>({})
   const pickers = useRef<Record<string, HTMLInputElement | null>>({})
 
   const rows: InputRow[] = (targets ?? [])
     .filter((target) => target.status === 'active')
     .flatMap((target) => Object.entries(target.manifest.inputs).map(([role, input]) => ({
       key: `${target.id}:${role}`,
+      targetId: target.id,
       role,
       sha256: input.sha256,
       sizeBytes: input.sizeBytes ?? null,
@@ -154,6 +180,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
     fetchPlans(orgId, systemId).then((value) => { if (current) setPlans(value) }).catch(() => undefined)
     if (RUN_UI_ENABLED) {
       fetchRunSummaries(orgId, systemId).then((value) => { if (current) setRuns(value) }).catch(() => undefined)
+      fetchSuiteInputRoles(orgId).then((value) => { if (current) setSuiteRoles(value) }).catch(() => undefined)
     }
     return () => { current = false }
   }, [orgId, systemId])
@@ -189,6 +216,34 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   }
 
   const ready = rows.filter((row) => rowState(row, states, local).kind === 'admitted').length
+
+  const runnable = plans
+    .filter((plan) => plan.status === 'active' && (plan.deliveryMode ?? 'fairmind_worker') === 'fairmind_worker')
+    .map((plan) => {
+      const roles = plan.suites?.map((suite) => suiteRoles?.get(suite.suiteVersionId))
+      const known = roles && roles.length > 0 && roles.every(Boolean) ? new Set(roles.flat()) : null
+      const needed = rows.filter((row) => row.targetId === plan.targetVersionId && (!known || known.has(row.role)))
+      return { plan, needed, readiness: planReadiness(needed.map((row) => rowState(row, states, local).kind)) }
+    })
+    .filter((item) => item.needed.length > 0)
+  const chosen = runnable.filter((item) => item.readiness === 'ready' && !skipped.has(item.plan.id) && !started[item.plan.id]?.runId)
+
+  const runReady = async () => {
+    setStarting(true)
+    const results: typeof started = {}
+    for (const { plan } of chosen) {
+      const phases = plan.lifecyclePhases ?? []
+      try {
+        const run = await startPlanRun(orgId, systemId, plan.id, phases.includes('pre_deploy') ? 'pre_deploy' : phases[0] ?? 'pre_deploy')
+        results[plan.id] = { runId: run.id }
+      } catch (error) {
+        results[plan.id] = { error: error instanceof Error ? error.message : 'The run did not start.' }
+      }
+    }
+    setStarted((s) => ({ ...s, ...results }))
+    setStarting(false)
+    fetchRunSummaries(orgId, systemId).then(setRuns).catch(() => undefined)
+  }
 
   return (
     <section className="fm-card fm-sf-embed" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
@@ -267,6 +322,65 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
             ))}
           </ul>
         </div>
+        {RUN_UI_ENABLED && runnable.length > 0 && (
+          <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
+            <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Ready to run</span>
+            <div aria-hidden="true" className="flex h-2.5 gap-[3px] overflow-hidden rounded-full">
+              {runnable.map(({ plan, readiness }) => (
+                <span key={plan.id} className="flex-1" style={{ background: READINESS[readiness].colour }} />
+              ))}
+            </div>
+            <ul className="flex flex-col gap-1.5 text-[12.5px] text-[#3c4048]">
+              {runnable.map(({ plan, readiness }) => {
+                const result = started[plan.id]
+                return (
+                  <li key={plan.id} className="flex flex-col gap-0.5">
+                    {readiness === 'ready' && canRun && !result?.runId ? (
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-[var(--fm-ink)]"
+                          checked={!skipped.has(plan.id)}
+                          disabled={starting}
+                          onChange={(event) => setSkipped((s) => {
+                            const next = new Set(s)
+                            if (event.target.checked) next.delete(plan.id)
+                            else next.add(plan.id)
+                            return next
+                          })}
+                        />
+                        {plan.name}: ready
+                      </label>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        <span className="h-2 w-2 flex-none rounded-full" style={{ background: READINESS[readiness].colour }} />
+                        {plan.name}: {result?.runId ? 'started' : READINESS[readiness].label}
+                      </span>
+                    )}
+                    {result?.runId && (
+                      <Link href={`/assurance/evaluations/${encodeURIComponent(result.runId)}?system=${encodeURIComponent(systemId)}`} className="pl-4 text-xs underline">
+                        Open the run
+                      </Link>
+                    )}
+                    {result?.error && <span role="status" className="pl-6 text-xs text-[#8a1c12]">{result.error}</span>}
+                  </li>
+                )
+              })}
+            </ul>
+            {canRun ? (
+              <button
+                type="button"
+                className="mt-1 h-[38px] rounded-full bg-[var(--fm-ink)] text-[13.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={starting || chosen.length === 0}
+                onClick={() => void runReady()}
+              >
+                {starting ? 'Starting' : 'Run what is ready'}
+              </button>
+            ) : (
+              <span className="text-xs text-[var(--fm-ink3)]">Starting runs needs the evaluation:run:create permission.</span>
+            )}
+          </div>
+        )}
         {RUN_UI_ENABLED && runs.length > 0 && (
           <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
             <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Recent runs</span>
