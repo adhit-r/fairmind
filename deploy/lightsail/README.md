@@ -205,6 +205,16 @@ decision; do not route the hostname without it), and `docker compose up -d`:
     service: http://worker-api:8100
 ```
 
+Register the worker identity first (operator only, database access; it prints the
+identity id). Claims match its worker type against each suite's, so the supervisor's
+identity is `fairmind_worker`:
+
+```bash
+docker compose run --rm --no-deps worker-api \
+  python scripts/register_worker_identity.py --org-id <org-id> --subject <worker-subject> \
+  --worker-type fairmind_worker --created-by <your user id>
+```
+
 Mint the worker host's service token on the instance (operator only; it needs
 `JWT_SECRET` and database access, and refuses unless an active worker identity is
 registered for that organization and subject). The token is printed to stdout only:

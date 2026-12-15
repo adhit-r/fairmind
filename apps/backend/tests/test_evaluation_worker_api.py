@@ -508,3 +508,28 @@ def test_cli_mints_only_for_an_active_registered_identity(worker_queue_session_f
     assert (principal.principal_kind, principal.organization_id, principal.user_id) == (
         PrincipalKind.SERVICE, scenario.org_id, subject)
     assert principal.permissions == ["evaluation:worker"]
+
+
+def test_register_cli_creates_one_active_identity_the_mint_accepts(worker_queue_session_factory) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import register_worker_identity as register
+
+    factory = worker_queue_session_factory
+    scenario = _queue_scenario(factory)
+    subject = f"service:register:{uuid.uuid4()}"
+    arguments = {"org_id": scenario.org_id, "subject": subject,
+                 "worker_type": "fairmind_worker", "created_by": "operator"}
+    for bad in ({"worker_type": "not-a-worker"}, {"subject": f" {subject}"}, {"created_by": ""}):
+        with pytest.raises(register.RegisterRefused):
+            register.register_worker_identity(factory, **{**arguments, **bad})
+
+    identity_id = register.register_worker_identity(factory, **arguments)
+    with pytest.raises(register.RegisterRefused):
+        register.register_worker_identity(factory, **arguments)
+    with factory() as session:
+        row = session.execute(text(
+            "SELECT id, worker_type, status, created_by FROM governance_evaluation_worker_identities "
+            "WHERE org_id=:org AND principal_subject=:subject"),
+            {"org": scenario.org_id, "subject": subject}).one()
+    assert tuple(row) == (identity_id, "fairmind_worker", "active", "operator")
+    assert _cli().mint_worker_token(factory, org_id=scenario.org_id, subject=subject, ttl_hours=1)
