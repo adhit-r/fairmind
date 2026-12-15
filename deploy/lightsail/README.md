@@ -56,6 +56,10 @@ On the instance: `chmod 644 tunnel.json` (cloudflared runs as a non-root user in
 - The public demo ("Try the demo" on the sign-in page, read-only): `DEMO_USER_EMAIL=<demo account>` in
   `backend.env` (restart the backend) and `NEXT_PUBLIC_DEMO=true` in `.env` (built in, so
   `docker compose up -d --build frontend`). The account must exist; leave both unset to keep it off.
+- Assurance v2 screens: `NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED=true`, `NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED=true`
+  and `NEXT_PUBLIC_ASSURANCE_V2_EVALUATOR_CATALOG_UI_ENABLED=true` in `.env`, then
+  `docker compose up -d --build frontend`. They only show the screens; the matching
+  `ASSURANCE_V2_*` flags in `backend.env` still decide what the API serves.
 
 ## 4. Deploy / update
 
