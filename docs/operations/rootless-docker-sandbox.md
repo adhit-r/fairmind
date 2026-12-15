@@ -222,7 +222,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
        FAIRMIND_WORKER_ISSUER_ID=<issuer key from d>
        FAIRMIND_WORKER_KEY_ID=<key id from d>
        FAIRMIND_WORKER_EVALUATOR_ID=<evaluator id from d>
-       AWS_REGION=us-east-1
+       AWS_DEFAULT_REGION=us-east-1
        AWS_ACCESS_KEY_ID=<the IAM user from a>
        AWS_SECRET_ACCESS_KEY=<its secret>
        ```
