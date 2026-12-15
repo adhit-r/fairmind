@@ -163,7 +163,10 @@ worker routes (`/worker/v1/claim`, `/worker/v1/attempts/{id}/start|heartbeat|fai
 and the input broker `GET /worker/v1/attempts/{id}/inputs/{role}`)
 exist only there, never on `backend:8000`, because the frontend proxy forwards any
 path to `backend:8000`. The container is on the internal `worker` network shared
-only with cloudflared, plus an `egress` network for its connection to the database instance; no host port is published.
+only with cloudflared, plus an `egress` network for its connection to the database instance. Its
+only host port is `127.0.0.1:8100`, on loopback, for the supervisor on this host; the Lightsail
+firewall opens only SSH, and loopback is not reachable from off the box anyway. Any local user can
+connect to it, `fmsandbox` included, so every call still needs the worker service token.
 
 Everything is off by default. To enable, set in `backend.env`:
 `ASSURANCE_V2_ENABLED=true`, `EVALUATION_WORKER_API_ENABLED=true`, and
@@ -181,7 +184,9 @@ from the artifact bucket with the same `EVALUATION_ARTIFACT_S3_*` and
 bucket credentials or a URL. With those unset every input read answers `stop`;
 an unreachable bucket answers `retry`.
 
-Route a dedicated worker hostname through the tunnel, never through `app.fairmind.xyz`:
+The supervisor on this host uses `http://127.0.0.1:8100` and needs no tunnel route. Only a worker
+on another machine needs one. Route a dedicated worker hostname through the tunnel, never through
+`app.fairmind.xyz`:
 
 ```bash
 cloudflared tunnel route dns fairmind worker.fairmind.xyz

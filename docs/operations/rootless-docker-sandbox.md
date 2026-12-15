@@ -205,10 +205,8 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     c. Add to `/etc/fairmind/worker.env` (still root, 0600):
 
        ```bash
-       FAIRMIND_WORKER_API_URL=https://worker.fairmind.xyz
+       FAIRMIND_WORKER_API_URL=http://127.0.0.1:8100   # worker-api's loopback port on this host
        FAIRMIND_WORKER_SERVICE_TOKEN=<from scripts/mint_worker_token.py>
-       FAIRMIND_WORKER_ACCESS_CLIENT_ID=<Cloudflare Access service token id, once the policy is on>
-       FAIRMIND_WORKER_ACCESS_CLIENT_SECRET=<its secret>
        FAIRMIND_WORKER_KMS_KEY_ID=<key ARN from a>
        FAIRMIND_WORKER_ISSUER_ID=<issuer key from d>
        FAIRMIND_WORKER_KEY_ID=<key id from d>
