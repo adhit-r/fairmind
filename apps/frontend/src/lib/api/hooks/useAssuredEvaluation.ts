@@ -55,11 +55,21 @@ const targetVersionSchema = z.object({
   }),
 })
 
+const lifecyclePhase = z.enum(['pre_deploy', 'realtime', 'post_deploy'])
+
 const planSchema = z.object({
   id: z.string(),
   name: z.string(),
   targetVersionId: z.string(),
   status: z.enum(['draft', 'active', 'archived']),
+  lifecyclePhases: z.array(lifecyclePhase).optional(),
+  deliveryMode: z.string().optional(),
+  suites: z.array(z.object({ suiteVersionId: z.string() })).optional(),
+})
+
+const suiteVersionSchema = z.object({
+  id: z.string(),
+  requiredInputRoles: z.array(z.string()),
 })
 
 const runSummarySchema = z.object({
@@ -84,6 +94,7 @@ export type RunJobs = z.infer<typeof runJobsSchema>
 export type SuiteAttempt = z.infer<typeof attemptSchema>
 export type TargetVersion = z.infer<typeof targetVersionSchema>
 export type EvaluationPlanSummary = z.infer<typeof planSchema>
+export type LifecyclePhase = z.infer<typeof lifecyclePhase>
 export type EvaluationRunSummary = z.infer<typeof runSummarySchema>
 export type ArtifactState = z.infer<typeof artifactStateSchema>
 
@@ -116,6 +127,24 @@ export function fetchTargetVersions(orgId: string, systemId: string) {
 export function fetchPlans(orgId: string, systemId: string) {
   return read(API_ENDPOINTS.aiGovernance.evaluationV2Plans(orgId, systemId), z.array(planSchema),
     'Unable to load the evaluation plans.')
+}
+
+/** Each suite version's required input roles, by id. */
+export async function fetchSuiteInputRoles(orgId: string) {
+  const suites = await read(API_ENDPOINTS.aiGovernance.evaluationV2SuiteVersions(orgId), z.array(suiteVersionSchema),
+    'Unable to load the evaluation suites.')
+  return new Map(suites.map((suite) => [suite.id, suite.requiredInputRoles]))
+}
+
+/** Start a manual run of one plan; the server's preflight decides whether it may start. */
+export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase) {
+  const response = await apiClient.post<unknown>(
+    API_ENDPOINTS.aiGovernance.evaluationV2PlanRuns(orgId, systemId, planId),
+    { trigger: 'manual', lifecyclePhase: phase },
+    { headers: { 'Idempotency-Key': crypto.randomUUID() } },
+  )
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'The run did not start.')
+  return z.object({ id: z.string() }).parse(response.data)
 }
 
 export function fetchRunSummaries(orgId: string, systemId: string) {

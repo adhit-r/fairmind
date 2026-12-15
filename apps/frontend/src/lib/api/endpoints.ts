@@ -191,6 +191,10 @@ export const API_ENDPOINTS = {
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans`,
     evaluationV2Plan: (orgId: string, systemId: string, planId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}`,
+    evaluationV2PlanRuns: (orgId: string, systemId: string, planId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}/runs`,
+    evaluationV2SuiteVersions: (orgId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/suite-versions`,
     evaluationV2Runs: (orgId: string, systemId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs`,
     evaluationV2Run: (orgId: string, systemId: string, runId: string) =>
