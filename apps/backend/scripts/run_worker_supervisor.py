@@ -7,9 +7,9 @@
 Reads only its environment (systemd: EnvironmentFile=/etc/fairmind/worker.env), never the app's
 .env, and never needs the API's secrets:
 
-  FAIRMIND_WORKER_API_URL         https://worker.fairmind.xyz
+  FAIRMIND_WORKER_API_URL         http://127.0.0.1:8100 on the Lightsail host (worker-api's loopback port)
   FAIRMIND_WORKER_SERVICE_TOKEN   from scripts/mint_worker_token.py
-  FAIRMIND_WORKER_ACCESS_CLIENT_ID / _SECRET   Cloudflare Access service token, when the policy is on
+  FAIRMIND_WORKER_ACCESS_CLIENT_ID / _SECRET   Cloudflare Access service token, only through a tunnel
   FAIRMIND_WORKER_KMS_KEY_ID      ARN of the ECC_NIST_EDWARDS25519 KMS key (needs kms:Sign, kms:GetPublicKey)
   FAIRMIND_WORKER_ISSUER_ID / _KEY_ID / _EVALUATOR_ID   the registered issuer key and evaluator
   AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  the IAM user that may sign
