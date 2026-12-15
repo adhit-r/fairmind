@@ -48,17 +48,18 @@ On the instance: `chmod 644 tunnel.json` (cloudflared runs as a non-root user in
 
 ## 3. Config (on the instance, in `deploy/lightsail/`; all gitignored)
 
-- `.env`: `TUNNEL_ID=<tunnel-id>`, `PUBLIC_APP_URL=https://app.fairmind.xyz` (the website's Sign in target), plus build-time `NEXT_PUBLIC_*` values if used.
+- `.env`: `TUNNEL_ID=<tunnel-id>`, `PUBLIC_APP_URL=https://app.fairmind.xyz` (the website's Sign in target), plus build-time `NEXT_PUBLIC_*` values if you build here by hand. Automatic deploys build the frontend in CI,
+  which reads them from the repository's Actions variables (Settings, Secrets and variables, Actions, Variables).
 - `backend.env`: the keys in `apps/backend/.env.example` with real values. Required:
   `ENVIRONMENT=production`, `DATABASE_URL` (`fairmind-db`), `SECRET_KEY`, `JWT_SECRET`,
   `ALLOWED_ORIGINS=https://app.fairmind.xyz`. Leave `REDIS_URL` unset.
 - `frontend.env`: server-side frontend keys (`DATABASE_URL`, `NEON_REALTIME_SECRET`, `NEON_REALTIME_URL`).
 - The public demo ("Try the demo" on the sign-in page, read-only): `DEMO_USER_EMAIL=<demo account>` in
-  `backend.env` (restart the backend) and `NEXT_PUBLIC_DEMO=true` in `.env` (built in, so
-  `docker compose up -d --build frontend`). The account must exist; leave both unset to keep it off.
+  `backend.env` (restart the backend) and `NEXT_PUBLIC_DEMO=true` as an Actions variable (built in, so
+  it takes effect with the next deploy). The account must exist; leave both unset to keep it off.
 - Assurance v2 screens: `NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED=true`, `NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED=true`
-  and `NEXT_PUBLIC_ASSURANCE_V2_EVALUATOR_CATALOG_UI_ENABLED=true` in `.env`, then
-  `docker compose up -d --build frontend`. They only show the screens; the matching
+  and `NEXT_PUBLIC_ASSURANCE_V2_EVALUATOR_CATALOG_UI_ENABLED=true` as Actions variables; they
+  take effect with the next deploy. They only show the screens; the matching
   `ASSURANCE_V2_*` flags in `backend.env` still decide what the API serves.
 
 ## 4. Deploy / update
@@ -74,9 +75,12 @@ Update: `git pull && docker compose up -d --build`, or let the instance do it (b
 ### Automatic deploys
 
 A timer on the instance checks `main` every 5 minutes and, when it has moved since the last good
-deploy, fast-forwards and runs `docker compose up -d --build`. A deploy counts only once the backend
+deploy, pulls that commit's images from ghcr.io, fast-forwards and runs `docker compose up -d --no-build`.
+The images are built by the "Deploy images" workflow on every push to `main`, tagged `sha-<commit>`;
+until both are published the timer waits (the journal says so). Building on the instance itself takes
+over 20 minutes on 2 GB of RAM and starves the running app, so it no longer does. A deploy counts only once the backend
 answers its health check and the backend, frontend and tunnel are all running (within 3 minutes). It pulls rather than being pushed to,
-so the instance still takes no inbound traffic and GitHub holds no key to it. A failed build or
+so the instance still takes no inbound traffic and GitHub holds no key to it. A failed
 migration leaves the running containers alone and is tried again on the next run. Install once:
 
 ```bash
@@ -90,6 +94,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now fairmind-deploy.time
 - Which commit is live: `cat ~/fairmind/deploy/lightsail/.deployed`
 - Deploy now: `sudo systemctl start fairmind-deploy`
 - Pause: `sudo systemctl stop fairmind-deploy.timer` (start it again to resume)
+- Roll back: `docker pull ghcr.io/adhit-r/fairmind-backend:sha-<commit>` (and `fairmind-frontend`), `docker tag` each
+  to `fairmind-backend` / `fairmind-frontend`, pause the timer, then `docker compose up -d --no-build`
 
 Local edits on the instance stop the fast-forward; the journal says so. Keep changes in git.
 
