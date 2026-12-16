@@ -672,6 +672,11 @@ def _run_view(run: RunRecord) -> dict[str, object]:
     return view
 
 
+def fairmind_worker_available() -> bool:
+    """The worker API is mounted only when both flags are on."""
+    return settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled
+
+
 def _preflight(
     graph: PlanGraphRecord,
     lifecycle_phase: str,
@@ -686,7 +691,7 @@ def _preflight(
         lifecycle_phase=lifecycle_phase,
         require_plan_active=active,
         validate_phase_independent=False,
-        worker_available=settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled,
+        worker_available=fairmind_worker_available(),
     )
 
 
