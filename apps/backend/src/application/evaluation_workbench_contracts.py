@@ -21,6 +21,7 @@ from src.application.ports.evaluation_workbench import (
     TargetBindingRecord,
     TrustPolicyBindingRecord,
 )
+from config.settings import settings
 from src.application import evidence_freshness as freshness
 from src.domain.assurance.evaluation_v2 import (
     CONTRACT_VERSION,
@@ -685,6 +686,7 @@ def _preflight(
         lifecycle_phase=lifecycle_phase,
         require_plan_active=active,
         validate_phase_independent=False,
+        worker_available=settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled,
     )
 
 
