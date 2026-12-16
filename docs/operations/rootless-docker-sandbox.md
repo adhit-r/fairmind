@@ -1,8 +1,8 @@
 # Rootless Docker sandbox on the Lightsail host
 
 Runbook for P1 slice S4, owner decision 2026-11-08: evaluation sandboxes run under a second,
-rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). Nothing here has
-been run. Do it by hand, in order, and check each step before going on.
+rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). Steps 1 to 11 were run on the
+production host on 2026-12-15; step 12 is in progress. Do it by hand, in order, and check each step before going on.
 
 The trade-off was accepted knowingly: a kernel exploit from inside a sandbox lands on the box that
 holds the production database credentials. What this setup does guarantee is that the sandbox runs as
@@ -58,7 +58,11 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
    ```bash
    sudo apt-get install -y uidmap dbus-user-session systemd-container acl
    sudo useradd --create-home --shell /bin/bash fmsandbox
-   sudo useradd --system --create-home --shell /usr/sbin/nologin fmworker   # the supervisor; no subuid range needed
+   # The supervisor; no subuid range needed. Pin the UID: a plain --system user gets 999, the UID
+   # the backend containers run as, so their processes would show up on the host as fmworker.
+   sudo groupadd --system --gid 950 fmworker
+   sudo useradd --system --uid 950 --gid 950 --create-home --shell /usr/sbin/nologin fmworker
+   ps -eo uid= | sort -un   # 950 must not be in this list
    grep fmsandbox /etc/subuid /etc/subgid   # both must list a range of 65536 or more
    ```
 
@@ -128,7 +132,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
 
    ```bash
    sudo machinectl shell fmsandbox@ /bin/bash -lc \
-     'DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format "{{.SecurityOptions}} {{.CgroupVersion}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}} {{.CpuCfsQuota}}"'
+     'DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format "{{.SecurityOptions}} {{.CgroupVersion}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}"'
    # expect: [... name=seccomp,profile=builtin name=rootless name=cgroupns] 2 true true true true
    cat /sys/fs/cgroup/user.slice/user-$UID_SBX.slice/user@$UID_SBX.service/cgroup.controllers
    # expect at least: cpu io memory pids
@@ -195,9 +199,16 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
        `ECC_NIST_EDWARDS25519`. Give a dedicated IAM user only `kms:Sign` and `kms:GetPublicKey` on
        that key ARN. Its access key goes in `worker.env`, nowhere else.
 
-    b. Code: a root-owned checkout that `fmworker` can read but not change:
+    b. Code: a root-owned checkout that `fmworker` can read but not change. uv is not on the host
+       (the backend image does not ship it either); install a release binary after checking its
+       checksum:
 
        ```bash
+       V=<uv version>; F=uv-x86_64-unknown-linux-gnu.tar.gz
+       curl -fsSLO https://github.com/astral-sh/uv/releases/download/$V/$F
+       curl -fsSLO https://github.com/astral-sh/uv/releases/download/$V/$F.sha256
+       sha256sum -c $F.sha256 && tar xzf $F
+       sudo install -o root -g root -m 0755 uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/
        sudo git clone https://github.com/adhit-r/fairmind /opt/fairmind
        cd /opt/fairmind/apps/backend && sudo uv sync --frozen --no-dev
        ```
@@ -211,7 +222,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
        FAIRMIND_WORKER_ISSUER_ID=<issuer key from d>
        FAIRMIND_WORKER_KEY_ID=<key id from d>
        FAIRMIND_WORKER_EVALUATOR_ID=<evaluator id from d>
-       AWS_REGION=us-east-1
+       AWS_DEFAULT_REGION=us-east-1
        AWS_ACCESS_KEY_ID=<the IAM user from a>
        AWS_SECRET_ACCESS_KEY=<its secret>
        ```
@@ -270,11 +281,22 @@ need step 2's AppArmor change and a lingering user session to start a rootless d
 launcher's refusals (not rootless, cgroup v1, no seccomp, a limit not enforced), the reaper, and
 the outcome and cleanup mapping of `run()` are covered without Docker in the main backend job, by
 `tests/test_sandbox_launcher.py` against a fake docker CLI. Run the
-same test on the host after step 10 to cover it:
+same test on the host after step 12b to cover it, as `fmworker`. The test harness needs a
+disposable PostgreSQL and the `psql` client, never the production database; a throwaway container
+on loopback is enough. Sync the test extra for the run, then sync without it again:
 
 ```bash
-FAIRMIND_SANDBOX_IT_IMAGE=ghcr.io/adhit-r/fairmind-eval-runner@sha256:<digest> \
-FAIRMIND_SANDBOX_IT_ROOTLESS=1 DOCKER_HOST=unix:///run/user/<uid>/docker.sock \
-FAIRMIND_TEST_POSTGRES_URL=<a disposable test server, never production> \
-uv run pytest -q tests/test_sandbox_docker.py
+sudo apt-get install -y postgresql-client
+docker run -d --rm --name fm-sandbox-test-pg -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust --memory 256m postgres:14
+cd /opt/fairmind/apps/backend && sudo uv sync --frozen --no-dev --extra test
+sudo -u fmworker env PYTHONDONTWRITEBYTECODE=1 HOME=/home/fmworker \
+  FAIRMIND_SANDBOX_IT_IMAGE=ghcr.io/adhit-r/fairmind-eval-runner@sha256:<digest> \
+  FAIRMIND_SANDBOX_IT_ROOTLESS=1 DOCKER_HOST=unix:///run/user/<uid>/docker.sock \
+  FAIRMIND_TEST_POSTGRES_URL=postgresql://postgres@127.0.0.1:55432/postgres \
+  .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_sandbox_docker.py
+docker stop fm-sandbox-test-pg && sudo uv sync --frozen --no-dev
 ```
+
+Run on the production host on 2026-12-15 against runner digest `sha256:1adb85ca…faa1`: 12 passed,
+no sandbox containers left.
