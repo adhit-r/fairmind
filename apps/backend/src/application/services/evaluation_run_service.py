@@ -26,6 +26,7 @@ from src.application.evaluation_workbench_contracts import (
     _envelope_trust_binding,
     _iso,
     _preflight,
+    fairmind_worker_available,
     _run_view,
     _translate,
     _verify_plan_graph,
@@ -97,6 +98,7 @@ class EvaluationRunService(EvaluationServiceSupport):
             nonce = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
             envelope_suites = []
             persist_suites = []
+            worker_available = fairmind_worker_available()
             for execution_id, selection in zip(execution_ids, graph.suites, strict=True):
                 suite = selection.suite
                 envelope_suites.append(
@@ -112,6 +114,7 @@ class EvaluationRunService(EvaluationServiceSupport):
                         suite_version_id=suite.id,
                         suite_owner_scope=suite.owner_scope,
                         ordinal=selection.ordinal,
+                        queue_for_worker=suite.worker_type == "fairmind_worker" and worker_available,
                     )
                 )
             try:
