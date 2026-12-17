@@ -11,10 +11,12 @@ from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError, BaseModel, Field
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, get_args
 from datetime import datetime
 import logging
 import traceback
+
+from ..schemas.india_compliance import SupportedBiasType
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +71,7 @@ def validate_framework(framework: str) -> bool:
 
 def validate_bias_type(bias_type: str) -> bool:
     """Validate bias type"""
-    valid_types = [
-        "caste_bias",
-        "religious_bias",
-        "linguistic_bias",
-        "regional_bias",
-        "gender_bias",
-        "intersectional_bias"
-    ]
-    return bias_type.lower() in valid_types
+    return bias_type.lower() in get_args(SupportedBiasType)
 
 
 def validate_integration_name(integration_name: str) -> bool:
