@@ -34,6 +34,13 @@ POSTGRES_DIRECT_CHAIN_THROUGH_013G = (
 )
 
 
+
+def _db_now(connection) -> datetime:
+    """The database clock, which 013h stamps with; the host clock can drift from it."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT clock_timestamp()")
+        return cursor.fetchone()[0]
+
 def _install_direct_chain(connection, schema: str, *, include_013h: bool) -> None:
     from psycopg2 import sql
 
@@ -185,7 +192,7 @@ def test_postgresql14_013h_insert_uses_database_clock_and_exact_thirty_days(
     """Caller-supplied generation clocks cannot shorten retention or backdate a claim."""
 
     connection, _schema = postgresql_013h_connection
-    observed_before = datetime.now(timezone.utc)
+    observed_before = _db_now(connection)
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -204,7 +211,7 @@ def test_postgresql14_013h_insert_uses_database_clock_and_exact_thirty_days(
             ("a" * 64, "b" * 64),
         )
         created_at_text, updated_at_text, expires_at_text = cursor.fetchone()
-    observed_after = datetime.now(timezone.utc)
+    observed_after = _db_now(connection)
 
     created_at = datetime.fromisoformat(created_at_text)
     updated_at = datetime.fromisoformat(updated_at_text)
@@ -603,7 +610,7 @@ def test_postgresql14_013h_expired_rollover_uses_database_clock_and_clears_respo
     """Both terminal shapes roll over only to one clean DB-stamped generation."""
 
     connection, _schema = postgresql_013h_expired_connection
-    observed_before = datetime.now(timezone.utc)
+    observed_before = _db_now(connection)
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -621,7 +628,7 @@ def test_postgresql14_013h_expired_rollover_uses_database_clock_and_clears_respo
             ("3" * 64, record_id),
         )
         row = cursor.fetchone()
-    observed_after = datetime.now(timezone.utc)
+    observed_after = _db_now(connection)
     assert row[:6] == ("3" * 64, "in_progress", None, None, None, None)
     claimed_at = datetime.fromisoformat(row[6])
     assert observed_before <= claimed_at <= observed_after

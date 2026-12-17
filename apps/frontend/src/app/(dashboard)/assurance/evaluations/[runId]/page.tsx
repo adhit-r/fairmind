@@ -232,7 +232,7 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
           </section>
         </>
       ) : (
-        <section role="alert" className="border-4 border-[#D83A2E] bg-red-50 p-6">
+        <section role="alert" className="rounded-[14px] border border-[#D83A2E] bg-red-50 p-6">
           <h2 className="text-xl font-semibold text-[#8F2019]">Evaluation evidence unavailable</h2>
           <p className="mt-2 text-sm font-semibold text-[#5B211D]">The scoped v2 run did not return a response. No legacy result was substituted.</p>
         </section>

@@ -167,6 +167,29 @@ jobs:
       - name: Tests
         run: uv run --with pytest pytest -q -p no:cacheprovider tests
 
+  browser-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/browser-extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tests
+        run: node --test sites.test.mjs
+
+  notifier:
+    # macOS: the tray-icon crate needs GTK headers on Linux, and macOS runners ship cargo.
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/notifier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tests
+        run: cargo test --locked
+
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

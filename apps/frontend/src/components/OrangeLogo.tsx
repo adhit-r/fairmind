@@ -29,7 +29,7 @@ export function OrangeLogo({ size = 'md', className = '', showText = false }: Or
       {/* Text Label */}
       {showText && (
         <span
-          className={`font-black ${dimensions.textSize} tracking-tight uppercase text-black leading-none`}
+          className={`font-semibold ${dimensions.textSize} tracking-tight text-[var(--fm-ink)] leading-none`}
           style={{ letterSpacing: '-0.02em' }}
         >
           FairMind

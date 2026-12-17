@@ -50,9 +50,9 @@ export function AuditReportPanel({
         )}
 
         {success && (
-          <Alert className="mb-6 border-2 border-green-600 bg-green-50">
+          <Alert className="mb-6 border border-green-600 bg-green-50">
             <AlertDescription className="text-green-800 font-medium">
-              ✓ Report generated! Downloading...
+              Report generated. Downloading.
             </AlertDescription>
           </Alert>
         )}

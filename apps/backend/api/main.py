@@ -515,6 +515,9 @@ except Exception as e:
 # Deterministic, explicit router registration.
 import importlib
 
+# Optional routers that failed to import; /health lists them so a dropped feature is visible.
+SKIPPED_ROUTERS: list[str] = []
+
 
 def _include_router(module_path: str, prefix: str = "", tags=None, attr: str = "router", required: bool = True):
     try:
@@ -525,7 +528,8 @@ def _include_router(module_path: str, prefix: str = "", tags=None, attr: str = "
     except Exception as e:
         if required:
             raise
-        logger.warning(f"Skipped optional router {module_path}.{attr}: {e}")
+        SKIPPED_ROUTERS.append(f"{module_path}.{attr}")
+        logger.error(f"Skipped optional router {module_path}.{attr}: {e}", exc_info=True)
 
 
 # Required core routers.
@@ -828,7 +832,8 @@ def health_check():
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "version": settings.api_version,
             "environment": settings.environment,
-            "message": "API is running"
+            "message": "API is running",
+            "skipped_routers": SKIPPED_ROUTERS,
         }
     except Exception as e:
         logger.error(f"Health check failed: {e}", exc_info=True)

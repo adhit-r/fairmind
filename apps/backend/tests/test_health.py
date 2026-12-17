@@ -21,6 +21,7 @@ class TestHealthEndpoints:
         assert "version" in data
         assert "environment" in data
         assert "service" in data
+        assert isinstance(data["skipped_routers"], list)
     
     def test_readiness_check(self, client: TestClient):
         """Test readiness probe endpoint."""
@@ -97,3 +98,13 @@ class TestHealthEndpoints:
         for response_data in responses:
             assert "status" in response_data
             assert "service" in response_data
+
+
+def test_health_lists_an_optional_router_that_failed_to_import(client: TestClient):
+    import api.main as main
+
+    main._include_router("api.routes.no_such_router", required=False)
+    try:
+        assert "api.routes.no_such_router.router" in client.get("/health").json()["skipped_routers"]
+    finally:
+        main.SKIPPED_ROUTERS.remove("api.routes.no_such_router.router")

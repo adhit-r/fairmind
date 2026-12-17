@@ -56,7 +56,7 @@ export default function ComplianceAutomationPage() {
           <div className="flex items-center justify-between">
             <div>
               <h1 className="text-[30px] font-semibold tracking-[-.03em] text-black">Compliance Automation</h1>
-              <p className="mt-2 text-gray-600">
+              <p className="mt-2 text-[var(--fm-ink2)]">
                 Automated compliance checking, violation tracking, and remediation planning
               </p>
             </div>
@@ -78,8 +78,8 @@ export default function ComplianceAutomationPage() {
             <>
               <div className="p-6 fm-card">
                 <div className="text-[24px] font-semibold tracking-tight text-black">{status.active_schedules}</div>
-                <div className="mt-2 text-sm font-semibold text-gray-600">Active Schedules</div>
-                <div className="mt-1 text-xs text-gray-500">
+                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Active Schedules</div>
+                <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.scheduler_running ? (
                     <span className="inline-flex items-center gap-1 text-green-600"><IconCircleCheck className="h-3.5 w-3.5" aria-hidden /> Scheduler Running</span>
                   ) : (
@@ -90,8 +90,8 @@ export default function ComplianceAutomationPage() {
 
               <div className="p-6 fm-card">
                 <div className="text-[24px] font-semibold tracking-tight text-black">{status.total_violations}</div>
-                <div className="mt-2 text-sm font-semibold text-gray-600">Unresolved Violations</div>
-                <div className="mt-1 text-xs text-gray-500">
+                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Unresolved Violations</div>
+                <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.critical_violations > 0 && (
                     <span className="text-red-600">{status.critical_violations} critical</span>
                   )}
@@ -100,14 +100,14 @@ export default function ComplianceAutomationPage() {
 
               <div className="p-6 fm-card">
                 <div className="text-[24px] font-semibold tracking-tight text-black">{status.pending_jobs}</div>
-                <div className="mt-2 text-sm font-semibold text-gray-600">Scheduler Jobs</div>
-                <div className="mt-1 text-xs text-gray-500">Across the scheduler</div>
+                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Scheduler Jobs</div>
+                <div className="mt-1 text-xs text-[var(--fm-ink3)]">Across the scheduler</div>
               </div>
 
               <div className="p-6 fm-card">
                 <div className="text-[24px] font-semibold tracking-tight text-black">{status.reports_generated_today}</div>
-                <div className="mt-2 text-sm font-semibold text-gray-600">Schedules Run Today</div>
-                <div className="mt-1 text-xs text-gray-500">Since 00:00 UTC</div>
+                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Schedules Run Today</div>
+                <div className="mt-1 text-xs text-[var(--fm-ink3)]">Since 00:00 UTC</div>
               </div>
             </>
           )}
@@ -180,7 +180,7 @@ export default function ComplianceAutomationPage() {
         {/* Info Box */}
         <div className="mt-8 rounded-lg border border-[var(--fm-line)] bg-white p-6">
           <h3 className="mb-2 font-bold text-black">About Compliance Automation</h3>
-          <p className="text-gray-600">
+          <p className="text-[var(--fm-ink2)]">
             Compliance Automation automatically checks your AI systems against regulatory frameworks
             (DPDP Act, NITI Aayog, EU AI Act, GDPR, and more) on a scheduled basis. Violations are
             tracked with severity levels. Remediation plans are coming soon.
@@ -252,7 +252,7 @@ function SchedulesSection() {
 
   if (error) return <ReadError message={`Schedules unavailable. ${error}`} retry={reload} />;
   if (isLoading) {
-    return <div className="text-center text-gray-600">Loading schedules...</div>;
+    return <div className="text-center text-[var(--fm-ink2)]">Loading schedules...</div>;
   }
 
   return (
@@ -298,8 +298,8 @@ function SchedulesSection() {
       )}
 
       {schedules.length === 0 ? (
-        <div className="rounded-lg border border-gray-300 bg-gray-50 p-8 text-center">
-          <p className="text-gray-600">No schedules configured. Create one to get started.</p>
+        <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
+          <p className="text-[var(--fm-ink2)]">No schedules configured. Create one to get started.</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -308,7 +308,7 @@ function SchedulesSection() {
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="font-bold text-black">{schedule.framework}</h4>
-                  <p className="text-sm text-gray-600">
+                  <p className="text-sm text-[var(--fm-ink2)]">
                     {schedule.frequency.charAt(0).toUpperCase() + schedule.frequency.slice(1)}
                     {schedule.next_run && ` • Next: ${new Date(schedule.next_run).toLocaleDateString()}`}
                   </p>
@@ -341,11 +341,11 @@ function ViolationsSection() {
       medium: "bg-yellow-100 border-yellow-600 text-yellow-800",
       low: "bg-green-100 border-green-600 text-green-800",
     };
-    return colors[severity.toLowerCase()] || "bg-gray-100 border-gray-600 text-gray-800";
+    return colors[severity.toLowerCase()] || "bg-[var(--fm-bg)] border-[var(--fm-line)] text-[var(--fm-ink)]";
   };
 
   if (isLoading) {
-    return <div className="text-center text-gray-600">Loading violations...</div>;
+    return <div className="text-center text-[var(--fm-ink2)]">Loading violations...</div>;
   }
 
   if (error) return <ReadError message={`Violations unavailable. ${error}`} retry={reload} />;
@@ -389,9 +389,9 @@ function RemediationSection() {
   return (
     <div>
       <h2 className="mb-6 text-2xl font-bold text-black">Remediation Plans</h2>
-      <div className="rounded-lg border border-gray-300 bg-gray-50 p-8 text-center">
-        <p className="font-semibold text-gray-700">Coming soon</p>
-        <p className="mt-2 text-sm text-gray-500">
+      <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
+        <p className="font-semibold text-[var(--fm-ink)]">Coming soon</p>
+        <p className="mt-2 text-sm text-[var(--fm-ink3)]">
           Remediation plans are not generated here yet. Track fixes for findings under Findings.
         </p>
       </div>
@@ -403,20 +403,20 @@ function ReportsSection() {
   const { rows: reports, loading: isLoading, error, reload } = useComplianceList<ComplianceReport>("reports", "?limit=20");
   if (error) return <ReadError message={`Report history unavailable. ${error}`} retry={reload} />;
   if (isLoading) {
-    return <div className="text-center text-gray-600">Loading reports...</div>;
+    return <div className="text-center text-[var(--fm-ink2)]">Loading reports...</div>;
   }
 
   return (
     <div>
       <h2 className="mb-6 text-2xl font-bold text-black">Generated Reports</h2>
       {reports.length === 0 ? (
-        <div className="rounded-lg border border-gray-300 bg-gray-50 p-8 text-center">
-          <p className="text-gray-600">No reports recorded.</p>
+        <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
+          <p className="text-[var(--fm-ink2)]">No reports recorded.</p>
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-[var(--fm-line)]">
           <table className="w-full">
-            <thead className="border-b border-[var(--fm-line)] bg-gray-100">
+            <thead className="border-b border-[var(--fm-line)] bg-[var(--fm-bg)]">
               <tr>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Framework</th>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Status</th>
@@ -427,11 +427,11 @@ function ReportsSection() {
             </thead>
             <tbody>
               {reports.map((report) => (
-                <tr key={report.id} className="border-b border-gray-200 hover:bg-gray-50">
+                <tr key={report.id} className="border-b border-[var(--fm-line)] hover:bg-[var(--fm-bg)]">
                   <td className="px-6 py-4 font-semibold text-black">{report.framework}</td>
                   <td className="px-6 py-4 font-bold">{report.status}</td>
-                  <td className="px-6 py-4 text-gray-800">{report.overall_score}%</td>
-                  <td className="px-6 py-4 text-sm text-gray-600">
+                  <td className="px-6 py-4 text-[var(--fm-ink)]">{report.overall_score}%</td>
+                  <td className="px-6 py-4 text-sm text-[var(--fm-ink2)]">
                     {new Date(report.generated_at).toLocaleDateString()}
                   </td>
                   <td className="px-6 py-4">
