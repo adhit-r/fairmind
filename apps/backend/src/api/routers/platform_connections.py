@@ -10,7 +10,7 @@ Mounted under /api/v1/packs beside the packs router and sharing its organisation
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import anthropic
 from fastapi import APIRouter, Depends, HTTPException
@@ -83,13 +83,14 @@ def _error(e: Exception) -> PlatformError:
     return PlatformError()
 
 
-async def _take(pages: Any, limit: int) -> List[Dict[str, Any]]:
+async def _take(pages: Any, limit: int) -> Tuple[List[Dict[str, Any]], bool]:
+    """The first `limit` items, and whether the platform holds more: a list that was cut must not be read as the whole list."""
     out: List[Dict[str, Any]] = []
     async for item in pages:
         out.append(item.model_dump(mode="json"))
-        if len(out) >= limit:
+        if len(out) > limit:
             break
-    return out
+    return out[:limit], len(out) > limit
 
 
 def _client(api_key: str) -> anthropic.AsyncAnthropic:
@@ -98,33 +99,28 @@ def _client(api_key: str) -> anthropic.AsyncAnthropic:
 
 async def snapshot(api_key: str) -> Dict[str, Any]:
     """Agents, environments, deployments, vaults with their credential metadata, memory stores with their
-    memories, and the newest sessions, in the shape eval_engines.platform reads. Secrets are write-only on
-    the platform, so none come back."""
+    memories, and the newest sessions, in the shape eval_engines.platform reads. A list cut at its cap is flagged
+    `<name>_capped`. Secrets are write-only on the platform, so none come back."""
     client = _client(api_key)
     b = client.beta
     try:
-        snap: Dict[str, Any] = {
-            "agents": await _take(b.agents.list(limit=MAX_ITEMS), MAX_ITEMS),
-            "environments": await _take(b.environments.list(limit=MAX_ITEMS), MAX_ITEMS),
-            "deployments": await _take(b.deployments.list(limit=MAX_ITEMS), MAX_ITEMS),
-            "vaults": await _take(b.vaults.list(limit=MAX_ITEMS), MAX_ITEMS),
-            "memory_stores": await _take(b.memory_stores.list(limit=MAX_ITEMS), MAX_ITEMS),
-        }
+        snap: Dict[str, Any] = {}
+        for key in ("agents", "environments", "deployments", "vaults", "memory_stores"):
+            snap[key], snap[f"{key}_capped"] = await _take(getattr(b, key).list(limit=MAX_ITEMS), MAX_ITEMS)
         for vault in snap["vaults"]:
-            vault["credentials"] = await _take(b.vaults.credentials.list(vault["id"], limit=MAX_ITEMS), MAX_ITEMS)
+            vault["credentials"], vault["credentials_capped"] = await _take(b.vaults.credentials.list(vault["id"], limit=MAX_ITEMS), MAX_ITEMS)
         for store in snap["memory_stores"]:
-            memories = await _take(b.memory_stores.memories.list(store["id"], view="full", limit=MAX_ITEMS), MAX_MEMORIES + 1)
-            store["memories"], store["memories_capped"] = memories[:MAX_MEMORIES], len(memories) > MAX_MEMORIES
-        sessions = await _take(b.sessions.list(limit=MAX_SESSIONS, order="desc"), MAX_SESSIONS + 1)
-        snap["sessions_capped"], sessions = len(sessions) > MAX_SESSIONS, sessions[:MAX_SESSIONS]
+            store["memories"], store["memories_capped"] = await _take(b.memory_stores.memories.list(store["id"], view="full", limit=MAX_ITEMS), MAX_MEMORIES)
+        sessions, snap["sessions_capped"] = await _take(b.sessions.list(limit=MAX_SESSIONS, order="desc"), MAX_SESSIONS)
     except anthropic.APIError as e:
         raise _error(e)
     finally:
         await client.close()
-    # A session carries a copy of its agent, system prompt included; keep only what the audits read.
+    # A session carries a copy of its agent, system prompt included; keep only what the audits read. A list the platform did
+    # not send stays null, which the audits read as not read; an empty list would say the session attaches or mounts nothing.
     snap["sessions"] = [
         {"id": s["id"], "agent": {"id": (s.get("agent") or {}).get("id")}, "environment_id": s.get("environment_id"),
-         "vault_ids": s.get("vault_ids") or [], "deployment_id": s.get("deployment_id"), "resources": s.get("resources") or [],
+         "vault_ids": s.get("vault_ids"), "deployment_id": s.get("deployment_id"), "resources": s.get("resources"),
          "status": s.get("status"), "archived_at": s.get("archived_at")}
         for s in sessions
     ]

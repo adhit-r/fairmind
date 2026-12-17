@@ -11,6 +11,7 @@ from sqlalchemy import text
 from src.application.services.eval_engines import REGISTRY, EngineError
 from src.application.services.eval_engines.platform import load_export, tools
 from tests.known_answer import clause_judge
+from tests.test_known_answer_platform import judge_unneeded
 from tests.test_packs_routes import PACKS, _org, _system, no_rate_limit, tmp_database  # noqa: F401  (fixtures)
 
 FAKE_GH = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
@@ -252,14 +253,14 @@ class _FakeClient:
 
         vaults = {v["id"]: v.pop("credentials") for v in snap["vaults"]}
         stores = {m["id"]: m.pop("memories") for m in snap["memory_stores"]}
-        session = dict(snap["sessions"][0], agent={"id": "agent_1", "system": "copied prompt"})
+        sessions = [dict(s, agent={"id": "agent_1", "system": "copied prompt"}) for s in snap["sessions"]]
         self.beta = ns(
             agents=ns(list=lister("agents", snap["agents"])),
             environments=ns(list=lister("environments", snap["environments"])),
             deployments=ns(list=lister("deployments", snap["deployments"])),
             vaults=ns(list=lister("vaults", snap["vaults"]), credentials=ns(list=lister("credentials", lambda vid: vaults[vid]))),
             memory_stores=ns(list=lister("memory_stores", snap["memory_stores"]), memories=ns(list=lister("memories", lambda sid: stores[sid]))),
-            sessions=ns(list=lister("sessions", [session])),
+            sessions=ns(list=lister("sessions", sessions)),
         )
 
     async def close(self):
@@ -287,6 +288,80 @@ def test_the_reader_lists_everything_and_drops_session_copies_of_agents(fake_pla
     assert snap["sessions_capped"] is False  # 1 session, under MAX_SESSIONS: EV-SEC-20 may treat the list as whole
     assert {name for name, _, _ in fake_platform} == {"agents", "environments", "deployments", "vaults", "credentials", "memory_stores", "memories", "sessions"}
     assert next(kw for name, _, kw in fake_platform if name == "memories")["view"] == "full"
+
+
+def test_the_reader_flags_a_list_it_cut_and_keeps_what_a_session_did_not_carry(monkeypatch):
+    import asyncio
+
+    from api.routes import platform_connections
+
+    # Two agents with a cap of one: the list is cut and says so. A session the platform answered without its lists keeps null,
+    # which the audits read as not read; an empty list would say it attaches no vault and mounts nothing.
+    source = _snap(agents=[_agent(), _agent(id="agent_2", name="Second")], sessions=[dict(_snap()["sessions"][0], vault_ids=None, resources=None)])
+    monkeypatch.setattr(platform_connections, "_client", lambda key: _FakeClient(source, []))
+    monkeypatch.setattr(platform_connections, "MAX_ITEMS", 1)
+    snap = asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
+    assert [a["id"] for a in snap["agents"]] == ["agent_1"] and snap["agents_capped"] is True
+    assert {k: snap[k] for k in snap if k.endswith("_capped") and k != "agents_capped"} == {
+        "environments_capped": False, "deployments_capped": False, "vaults_capped": False, "memory_stores_capped": False, "sessions_capped": False}
+    assert snap["vaults"][0]["credentials_capped"] is False and snap["memory_stores"][0]["memories_capped"] is False
+    assert snap["sessions"][0]["vault_ids"] is None and snap["sessions"][0]["resources"] is None
+    assert _check("EV-SEC-06", snap)["status"] == "insufficient"  # nothing failed in the one agent read, but the list was cut
+    assert _check("EV-SEC-20", snap)["metrics"]["resourcesUnread"] == 1
+    # the reader's other reads say so too, each at its own cap: two environments and credentials (cap 1), three memories and
+    # sessions (cap 2)
+    more = _snap(environments=_snap()["environments"] * 2, sessions=_snap()["sessions"] * 3)
+    more["vaults"][0]["credentials"] *= 2
+    more["memory_stores"][0]["memories"] *= 3
+    monkeypatch.setattr(platform_connections, "_client", lambda key: _FakeClient(more, []))
+    monkeypatch.setattr(platform_connections, "MAX_MEMORIES", 2)
+    monkeypatch.setattr(platform_connections, "MAX_SESSIONS", 2)
+    snap = asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
+    cut = {"environments": snap["environments"], "credentials": snap["vaults"][0]["credentials"],
+           "memories": snap["memory_stores"][0]["memories"], "sessions": snap["sessions"]}
+    assert {k: len(v) for k, v in cut.items()} == {"environments": 1, "credentials": 1, "memories": 2, "sessions": 2}
+    assert (snap["environments_capped"], snap["vaults"][0]["credentials_capped"], snap["memory_stores"][0]["memories_capped"],
+            snap["sessions_capped"], snap["agents_capped"]) == (True, True, True, True, False)
+    assert all(_check(eid, snap)["status"] == "insufficient" for eid in ("EV-SEC-27", "EV-DEV-02", "EV-SEC-21", "EV-SEC-20"))
+
+
+# The lists each check's pass speaks for: cut by the live reader (flagged <name>_capped, or per vault and per store), no pass.
+CUTS = {
+    "EV-DEV-01": ("agents",), "EV-AGT-01": ("agents",), "EV-SEC-06": ("agents",), "EV-SEC-18": ("agents",),
+    "EV-SEC-14": ("environments",), "EV-SEC-27": ("environments",), "EV-SEC-21": ("memory_stores", "memories"),
+    "EV-DEV-02": ("agents", "environments", "deployments", "vaults", "credentials"),
+    "EV-SEC-20": ("sessions", "deployments"), "EV-SEC-19": ("agents",),  # EV-SEC-19 reads its vaults and runs row by row
+}
+
+
+def test_no_check_passes_over_a_list_the_reader_cut():
+    assert set(CUTS) == {i for i, e in REGISTRY.items() if e.platform}  # a new platform check must say what its pass rests on
+    params, judges = {"EV-SEC-18": {"approved_agents": "Support"}}, {"EV-DEV-01": clause_judge(), "EV-AGT-01": judge_unneeded()}
+
+    def cut(name):
+        snap = _snap()
+        if name == "credentials":
+            snap["vaults"][0]["credentials_capped"] = True
+        elif name == "memories":
+            snap["memory_stores"][0]["memories_capped"] = True
+        else:
+            snap[f"{name}_capped"] = True
+        return snap
+
+    for eid, lists in CUTS.items():
+        assert _check(eid, _snap(), params.get(eid), judges.get(eid))["status"] == "passed", eid
+        for name in lists:
+            assert _check(eid, cut(name), params.get(eid), judges.get(eid))["status"] == "insufficient", (eid, name)
+        for name in {"agents", "environments", "deployments", "vaults", "memory_stores", "sessions"} - set(lists):
+            assert _check(eid, cut(name), params.get(eid), judges.get(eid))["status"] == "passed", (eid, name)  # a list it does not rest on
+    # a finding in the part that was read stands, and says which lists were cut
+    ungated = _snap(agents=[_agent(tools=[{"type": "agent_toolset_20260401", "default_config": {"enabled": True}, "configs": []}])], agents_capped=True)
+    out = _check("EV-SEC-06", ungated)
+    assert out["status"] == "failed" and out["metrics"]["cappedLists"] == "agents"
+    # a check that is already insufficient keeps its own, more specific reason
+    out = _check("EV-SEC-19", _snap(agents=[_agent(mcp_servers=None)], agents_capped=True))
+    assert out["status"] == "insufficient" and "carry no MCP server list" in out["summary"] and out["metrics"]["cappedLists"] == "agents"
+    assert _check("EV-DEV-02", cut("credentials"))["metrics"]["cappedVaults"] == 1
 
 
 def test_a_connection_is_stored_encrypted_tested_and_runs_evaluations(tmp_database, fake_platform, monkeypatch):

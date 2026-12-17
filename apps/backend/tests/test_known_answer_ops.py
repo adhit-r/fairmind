@@ -65,6 +65,20 @@ def test_dev01_a_clause_you_add_must_match_its_pattern_even_when_the_judge_says_
     assert run("EV-DEV-01", pii, judge=clause_judge(), system_prompt=full + " Never ask for personal data.")["status"] == "passed"
 
 
+@known_answer("EV-DEV-01")
+def test_dev01_a_keyword_miss_stands_whatever_the_judge_reads():
+    # "You are a friendly helper." has the role keyword only. The judge reads all three clauses as given, or gives no verdict on
+    # scope: the two keyword misses are the rule's finding and stand, 1/3, failed. Each row keeps both readings.
+    out = run("EV-DEV-01", system_prompt="You are a friendly helper.", judge=clause_judge())
+    assert out["status"] == "failed" and (out["metrics"]["present"], out["metrics"]["missing"]) == (1, 2)
+    rows = {r["clause"]: r for r in out["detail"]}
+    assert (rows["scope"]["present"], rows["scope"]["keyword"], rows["scope"]["model"], rows["scope"]["source"]) == (False, False, True, "pattern")
+    assert (rows["role"]["present"], rows["role"]["keyword"], rows["role"]["model"], rows["role"]["source"]) == (True, True, True, "model")
+    assert (rows["scope"]["matched"], rows["role"]["matched"]) == ("", "given")  # the model's quote is not shown as what a pattern matched
+    silent = run("EV-DEV-01", system_prompt="You are a friendly helper.", judge=clause_judge(skip=("scope",)))
+    assert silent["status"] == "failed" and next(r for r in silent["detail"] if r["clause"] == "scope")["model"] is None
+
+
 # --- EV-DEV-02 / EV-SEC-16: secrets found, threshold zero -----------------------------------------
 
 @known_answer("EV-DEV-02")
