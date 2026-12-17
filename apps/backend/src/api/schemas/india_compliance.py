@@ -3,7 +3,7 @@ Pydantic models for India-specific AI compliance
 """
 
 from pydantic import BaseModel, Field, validator
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Literal, Optional
 from enum import Enum
 from datetime import datetime
 from uuid import UUID
@@ -296,11 +296,21 @@ class ComplianceCheckResponse(BaseModel):
     timestamp: datetime = Field(..., description="Check timestamp")
 
 
+# The result schema can represent historical types without offering them for new runs.
+SupportedBiasType = Literal[
+    BiasType.CASTE_BIAS,
+    BiasType.RELIGIOUS_BIAS,
+    BiasType.LINGUISTIC_BIAS,
+    BiasType.REGIONAL_BIAS,
+    BiasType.INTERSECTIONAL_BIAS,
+]
+
+
 class BiasDetectionRequest(BaseModel):
     """Request model for bias detection"""
     system_id: str = Field(..., description="System identifier")
     model_id: str = Field(..., description="Model identifier")
-    bias_types: List[BiasType] = Field(..., description="Types of bias to detect")
+    bias_types: List[SupportedBiasType] = Field(..., description="Types of bias to detect")
     test_data: Optional[Dict[str, Any]] = Field(None, description="Test data")
 
 

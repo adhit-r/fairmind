@@ -42,10 +42,7 @@ def test_authentik_callback_missing_any_client_setting_never_calls_authentik(mon
     post.assert_not_called()
 
 
-def test_admin_user_creation_is_not_faked():
-    response = _client().post(
-        "/api/v1/auth/users",
-        json={"email": "new@corp.example.com", "username": "new", "password": "a-long-enough-pass"},
-    )
-    assert response.status_code == 501
-    assert "/api/v1/organizations/{org_id}/members/invite" in response.json()["detail"]
+def test_admin_user_listing_does_not_allow_creation():
+    response = _client().post("/api/v1/auth/users")
+    assert response.status_code == 405
+    assert "GET" in response.headers["allow"]

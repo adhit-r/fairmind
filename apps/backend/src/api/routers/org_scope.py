@@ -87,6 +87,8 @@ def _ws_membership(websocket: WebSocket, user: TokenData, db: Session) -> OrgMem
 
 def plain_id(column: str) -> str:
     """SQL text of a uuid or varchar id with dashes stripped, so ids compare the same on Postgres and SQLite."""
+    if column not in ("id", "m.user_id", "m.org_id"):
+        raise ValueError("Unsupported membership column")
     return f"REPLACE(CAST({column} AS TEXT), '-', '')"
 
 

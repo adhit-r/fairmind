@@ -115,11 +115,6 @@ def get_audit_logs(limit: int = 10, m: OrgMembership = Depends(org_member)):
     except Exception as e:
         raise _fail("audit logs", e)
 
-@router.get("/country-metrics")
-def get_country_metrics(limit: int = 10, m: OrgMembership = Depends(org_member)):
-    """Country performance metrics. Not built yet."""
-    raise HTTPException(status_code=501, detail="Country metrics are not available yet.")
-
 @router.get("/dashboard-stats")
 def get_dashboard_stats(m: OrgMembership = Depends(org_member)):
     """Dashboard counts for this organisation; any failed query fails the request."""

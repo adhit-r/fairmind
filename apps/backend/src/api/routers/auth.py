@@ -856,17 +856,6 @@ async def revoke_api_key(
         )
 
 
-@router.post("/users", status_code=status.HTTP_501_NOT_IMPLEMENTED)
-def create_user():
-    """Not implemented. Accounts come from signup (POST /api/v1/auth/register), approved
-    access requests (POST /api/v1/registrations/{id}/approve) and organisation
-    invitations (POST /api/v1/organizations/{org_id}/members/invite)."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Users are not created here. Invite them with POST /api/v1/organizations/{org_id}/members/invite.",
-    )
-
-
 @router.get("/users")
 async def list_users(
     current_user: TokenData = Depends(require_admin)

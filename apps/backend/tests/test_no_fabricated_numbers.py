@@ -61,8 +61,24 @@ def test_detect_names_the_metrics_it_did_not_compute_instead_of_inventing_them(c
 
 
 def test_custom_templates_are_not_reported_as_stored(client):
-    response = client.post("/api/v1/bias-detection/templates", headers=A, json={"template": {"id": "mine"}})
-    assert response.status_code == 501
+    response = client.post("/api/v1/bias-detection/templates", headers=A)
+    assert response.status_code == 405
+    assert "GET" in response.headers["allow"]
+
+
+def test_detect_rejects_custom_templates_instead_of_silently_using_defaults(client):
+    response = client.post(
+        "/api/v1/bias-detection/detect",
+        headers=A,
+        json={
+            "model_type": "text_generation",
+            "test_category": "representational",
+            "model_outputs": [],
+            "custom_templates": [{}],
+        },
+    )
+    assert response.status_code == 422
+    assert "custom_templates" in response.text
 
 
 def test_modern_bias_evaluation_history_lists_the_organisations_stored_rows(db, stubbed_modules, monkeypatch):

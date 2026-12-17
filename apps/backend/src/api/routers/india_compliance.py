@@ -416,7 +416,6 @@ async def detect_bias(
     - Religion (Hindu, Muslim, Christian, Sikh, Buddhist, etc.)
     - Language (Hindi, English, Tamil, Telugu, Bengali, Marathi, etc.)
     - Region (North, South, East, West, Northeast)
-    - Gender (Male, Female, Third Gender)
     - Intersectional combinations
     
     Args:
@@ -445,12 +444,6 @@ async def detect_bias(
             )
         _require_system_access(db, request.system_id, current_user)
         
-        if BiasType.GENDER_BIAS in request.bias_types:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail="Gender bias detection for Indian demographics is not available yet",
-            )
-
         # Validate request
         is_valid, error_msg = BiasDetectionValidator.validate(request.dict())
         if not is_valid:

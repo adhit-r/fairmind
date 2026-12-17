@@ -406,11 +406,6 @@ async def get_system_health():
         logger.error(f"Error getting system health: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@_rest.get("/metrics")
-def get_monitoring_metrics():
-    """Get monitoring metrics for dashboard"""
-    raise HTTPException(status_code=501, detail="Fleet monitoring metrics are not collected yet. Use /metrics/{model_id} for recorded metrics.")
-
 
 # WebSocket Endpoints
 @router.websocket("/ws/{user_id}")

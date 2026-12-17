@@ -311,7 +311,7 @@ UNSIGNED = [
     ("GET", "/api/v1/mlops/status"),
     ("POST", "/api/v1/mlops/log-test"),
     ("GET", "/api/v1/provenance/system-a"),
-    ("GET", "/api/v1/datasets/"),
+    ("POST", "/api/v1/datasets/upload"),
     ("POST", "/api/v1/datasets/cleanup"),
     ("GET", "/api/v1/core/models"),
     ("GET", "/api/v1/core/datasets"),
@@ -386,10 +386,8 @@ def test_bias_history_and_export_are_per_organisation(client, clean_bias_history
     assert "overall_bias_score" in client.get("/api/v1/bias-detection/export", headers=A).json()["llm_bias_results"]
 
 
-def test_bias_library_install_is_platform_admin_only(client):
-    assert client.post("/api/v1/bias-detection/libraries/aif360/install", headers=A).status_code == 403
-    # Admins pass the gate; nothing is installed at runtime, and the route says so.
-    assert client.post("/api/v1/bias-detection/libraries/aif360/install", headers=A_ADMIN).status_code == 501
+def test_bias_library_install_is_unavailable_even_to_admins(client):
+    assert client.post("/api/v1/bias-detection/libraries/aif360/install", headers=A_ADMIN).status_code == 404
 
 
 # --------------------------------------------------------------------------- stateless compute still works when signed in
@@ -443,8 +441,8 @@ def test_compliance_reporting_refuses_another_organisations_system(client):
 
 def test_dataset_routes_need_an_organisation_and_cleanup_needs_admin(client):
     outsider = _bearer(str(uuid.uuid4()))
-    assert client.get("/api/v1/datasets/", headers=outsider).status_code == 403
     files = {"file": ("d.csv", b"a,b\n1,2\n", "text/csv")}
+    assert client.post("/api/v1/datasets/upload", headers=outsider, files=files).status_code == 403
     assert client.post("/api/v1/datasets/upload", headers=A_MEMBER, files=files).status_code == 403
     assert client.post("/api/v1/datasets/cleanup", headers=A).status_code == 403
 
@@ -713,7 +711,8 @@ def test_india_evidence_report_and_gender_bias(client):
         json={"system_id": "system-a", "model_id": "m", "bias_types": ["gender_bias"], "test_data": {}},
         headers=A,
     )
-    assert gender.status_code == 501, gender.text
+    assert gender.status_code == 422, gender.text
+    assert "bias_types" in gender.text
 
 
 def test_cross_border_control_without_data_flows_is_not_assessed():

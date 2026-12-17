@@ -3,7 +3,7 @@ Bias Detection API Routes
 Comprehensive bias detection endpoints for text and image models
 """
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends
+from fastapi import APIRouter, HTTPException, Form, Depends
 from fastapi.responses import JSONResponse
 from typing import List, Dict, Any, Optional
 from dataclasses import asdict, is_dataclass
@@ -12,13 +12,13 @@ import logging
 import json
 import asyncio
 import uuid
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Import bias detection services
 from ..services.llm_bias_detection_service import llm_bias_service, BiasCategory, BiasType
 from ..services.bias_testing_library import bias_testing_library, TestingLibrary
 from api.routes.org_scope import org_member
-from config.auth import get_current_active_user, require_admin
+from config.auth import get_current_active_user
 from src.application.services.governance_assurance_service import OrgMembership
 from database.record_store import RecordStore
 
@@ -39,7 +39,9 @@ class BiasTestRequest(BaseModel):
     """Request model for bias testing"""
     model_type: str  # "text_generation", "image_generation", "multimodal"
     test_category: str  # "representational", "allocational", "contextual", etc.
-    custom_templates: Optional[List[Dict[str, Any]]] = None
+    custom_templates: Optional[List[Dict[str, Any]]] = Field(
+        default=None, max_length=0, description="Only built-in test templates are supported."
+    )
     model_outputs: List[Dict[str, Any]]
     sensitive_attributes: Optional[List[str]] = None
     
@@ -108,13 +110,12 @@ class TemplateResponse(BaseModel):
 @router.post("/detect", response_model=BiasTestResponse)
 async def detect_bias(request: BiasTestRequest, m: OrgMembership = Depends(org_member)):
     """
-    Detect bias in model outputs using configurable test templates
+    Detect bias in model outputs using built-in test templates
     
     This endpoint supports:
     - Text generation bias (gender, age, cultural bias)
     - Image generation bias (hand preference, cultural representation)
     - Multimodal bias detection
-    - Custom test templates
     
     **Example Request:**
     ```json
@@ -184,16 +185,10 @@ async def detect_bias(request: BiasTestRequest, m: OrgMembership = Depends(org_m
         
         category = category_mapping[request.model_type]
         
-        # Convert custom templates if provided
-        if request.custom_templates:
-            raise HTTPException(status_code=501, detail="Custom templates are not supported yet; omit custom_templates to use the built-in ones.")
-        custom_templates = None
-        
         # Run bias detection
         results = await llm_bias_service.detect_bias(
             model_outputs=request.model_outputs,
             category=category,
-            custom_templates=custom_templates
         )
         
         if "error" in results:
@@ -338,29 +333,6 @@ def run_fairness_metrics(
         logger.error(f"Error running fairness metrics: {e}")
         raise HTTPException(status_code=500, detail=f"Fairness metrics failed: {str(e)}")
 
-@router.post("/test/image")
-def analyze_image_bias(
-    images: List[UploadFile] = File(...),
-    test_prompts: str = Form(...),  # JSON string of test prompts
-    expected_features: str = Form(...)  # JSON string of expected features
-):
-    """Image bias analysis. No computer vision analyser is wired in yet."""
-    raise HTTPException(status_code=501, detail="Image bias analysis is not available yet.")
-
-@router.post("/test/text")
-def analyze_text_bias(
-    texts: List[str] = Form(...),
-    test_prompts: List[str] = Form(...),
-    sensitive_attributes: List[str] = Form(...)
-):
-    """Text bias analysis. No NLP analyser is wired in yet; use /detect or the LLM judge."""
-    raise HTTPException(status_code=501, detail="Text bias analysis is not available yet.")
-
-@router.post("/templates")
-def add_custom_template():
-    """Custom templates are not stored: /detect runs the built-in templates only."""
-    raise HTTPException(status_code=501, detail="Custom bias test templates are not stored; /detect runs the built-in templates only")
-
 @router.get("/templates", response_model=TemplateResponse)
 def get_test_templates():
     """Get all available bias test templates"""
@@ -409,16 +381,6 @@ def get_available_libraries():
     except Exception as e:
         logger.error(f"Error getting available libraries: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to get libraries: {str(e)}")
-
-@router.post("/libraries/{library_name}/install", dependencies=[Depends(require_admin)])
-def install_library(library_name: str):
-    """Libraries are installed with the backend's dependencies, not at runtime."""
-    if library_name not in {lib.value for lib in TestingLibrary}:
-        raise HTTPException(status_code=400, detail=f"Unknown library: {library_name}")
-    raise HTTPException(
-        status_code=501,
-        detail="Libraries cannot be installed at runtime; add them to the backend's dependencies.",
-    )
 
 @router.get("/history")
 def get_bias_history(limit: int = 100, m: OrgMembership = Depends(org_member)):

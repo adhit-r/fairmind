@@ -42,24 +42,39 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# CHECK constraints are emitted as DDL, so their identifiers cannot be parameters.
+_HASH_COLUMNS = {
+    "binding_hash", "canonical_content_hash", "capabilities_hash", "configuration_hash",
+    "content_hash", "envelope_hash", "evaluator_projection_hash",
+    "evaluator_registration_binding_hash", "event_hash", "evidence_set_hash",
+    "execution_binding_hash", "key_hash", "last_event_hash", "lease_token_hash",
+    "manifest_digest", "passport_content_hash", "passport_snapshot_hash", "plan_content_hash",
+    "policy_hash", "previous_hash", "previous_revision_hash", "public_key_fingerprint",
+    "request_hash", "sha256", "signature_input_hash", "subject_digest", "trust_policy_hash",
+}
+_TIMESTAMP_COLUMNS = {
+    "activated_at", "available_at", "captured_at", "completed_at", "created_at",
+    "effective_expires_at", "expires_at", "granted_at", "last_heartbeat_at",
+    "lease_expires_at", "leased_at", "rejected_at", "requested_at", "retired_at",
+    "reviewed_at", "revoked_at", "signed_at", "started_at", "submitted_at", "updated_at",
+    "valid_from", "valid_until", "verified_at",
+}
+
+
 def _lower_hex64(column: str) -> str:
     """PostgreSQL predicate for exactly 64 lower-hex characters."""
+    if column not in _HASH_COLUMNS:
+        raise ValueError("Unsupported hash column")
     stripped = column
     for character in "0123456789abcdef":
         stripped = f"replace({stripped}, '{character}', '')"
     return f"length({column}) = 64 AND length({stripped}) = 0"
 
 
-def _digits_only(expression: str, length: int) -> str:
-    """Portable predicate for an exact-width decimal field."""
-    stripped = expression
-    for character in "0123456789":
-        stripped = f"replace({stripped}, '{character}', '')"
-    return f"length({expression}) = {length} AND length({stripped}) = 0"
-
-
 def _canonical_envelope_nonce(column: str) -> str:
     """Portable predicate for canonical unpadded base64url encoding of 32 bytes."""
+    if column != "envelope_nonce":
+        raise ValueError("Unsupported nonce column")
     stripped = column
     for character in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-":
         stripped = f"replace({stripped}, '{character}', '')"
@@ -73,6 +88,18 @@ def _canonical_envelope_nonce(column: str) -> str:
 
 def _canonical_utc_timestamp(column: str, *, nullable: bool = True) -> str:
     """Portable calendar-valid check for canonical UTC ISO-8601 text timestamps."""
+    if column not in _TIMESTAMP_COLUMNS:
+        raise ValueError("Unsupported timestamp column")
+
+    # Only the seven numeric fields of the canonical format need digit checks.
+    digits = {}
+    for start, width in ((1, 4), (6, 2), (9, 2), (12, 2), (15, 2), (18, 2), (21, 6)):
+        expression = f"substr({column}, {start}, {width})"
+        stripped = expression
+        for character in "0123456789":
+            stripped = f"replace({stripped}, '{character}', '')"
+        digits[start] = f"length({expression}) = {width} AND length({stripped}) = 0"
+
     year = f"CAST(substr({column}, 1, 4) AS INTEGER)"
     month = f"CAST(substr({column}, 6, 2) AS INTEGER)"
     day = f"CAST(substr({column}, 9, 2) AS INTEGER)"
@@ -88,12 +115,12 @@ def _canonical_utc_timestamp(column: str, *, nullable: bool = True) -> str:
     )
     predicate = (
         f"length({column}) IN (25, 32) "
-        f"AND ({_digits_only(f'substr({column}, 1, 4)', 4)}) "
-        f"AND ({_digits_only(f'substr({column}, 6, 2)', 2)}) "
-        f"AND ({_digits_only(f'substr({column}, 9, 2)', 2)}) "
-        f"AND ({_digits_only(f'substr({column}, 12, 2)', 2)}) "
-        f"AND ({_digits_only(f'substr({column}, 15, 2)', 2)}) "
-        f"AND ({_digits_only(f'substr({column}, 18, 2)', 2)}) "
+        f"AND ({digits[1]}) "
+        f"AND ({digits[6]}) "
+        f"AND ({digits[9]}) "
+        f"AND ({digits[12]}) "
+        f"AND ({digits[15]}) "
+        f"AND ({digits[18]}) "
         f"AND substr({column}, 5, 1) = '-' "
         f"AND substr({column}, 8, 1) = '-' "
         f"AND substr({column}, 11, 1) = 'T' "
@@ -108,7 +135,7 @@ def _canonical_utc_timestamp(column: str, *, nullable: bool = True) -> str:
         f"AND {second} BETWEEN 0 AND 59 "
         f"AND ((length({column}) = 25 AND substr({column}, 20, 1) = '+') "
         f"OR (length({column}) = 32 AND substr({column}, 20, 1) = '.' "
-        f"AND ({_digits_only(f'substr({column}, 21, 6)', 6)}) "
+        f"AND ({digits[21]}) "
         f"AND substr({column}, 27, 1) = '+'))"
     )
     return f"{column} IS NULL OR ({predicate})" if nullable else predicate

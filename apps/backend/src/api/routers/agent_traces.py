@@ -396,6 +396,8 @@ def _capped(params: Dict[str, Any], kept: int, total: int, what: str) -> bool:
 
 
 def _length(*cols: str) -> str:
+    if not cols or set(cols) - {"input", "output", "rationale", "error"}:
+        raise ValueError("Unsupported trace text columns")
     return " + ".join(f"COALESCE(length({c}), 0)" for c in cols)
 
 
@@ -427,8 +429,20 @@ def _dat01_files(db: Session, system_id: str, params: Dict[str, Any], uploaded=f
     return files
 
 
-def _tool_steps(db: Session, system_id: str, columns: str):
+_TOOL_COLUMNS = {
+    "actions": "t.trace_id, s.name, s.status",
+    "calls": (
+        "t.trace_id, s.name, md5(COALESCE(s.input, '')), "
+        "COALESCE(t.cost, (SELECT SUM(c.cost) FROM governance_agent_trace_steps c WHERE c.trace_pk = t.id))"
+    ),
+}
+
+
+def _tool_steps(db: Session, system_id: str, projection: str):
     """The week's tool calls, newest run first and in order within each run, at most MAX_TOOL_CALLS, and how many there are."""
+    if projection not in _TOOL_COLUMNS:
+        raise ValueError("Unsupported tool step projection")
+    columns = _TOOL_COLUMNS[projection]
     where = ("FROM governance_agent_trace_steps s JOIN governance_agent_traces t ON t.id = s.trace_pk "
              "WHERE t.system_id = :sid AND t.received_at >= :since AND s.kind = 'tool' AND s.name <> ''")
     args = {"sid": system_id, "since": _since(WEEK)}
@@ -439,7 +453,7 @@ def _tool_steps(db: Session, system_id: str, columns: str):
 
 def _agt02_files(db: Session, system_id: str, params: Dict[str, Any]) -> Dict[str, bytes]:
     """Every tool call of the week: blocked when a guardrail stopped it (step status blocked), else executed."""
-    rows, total = _tool_steps(db, system_id, "t.trace_id, s.name, s.status")
+    rows, total = _tool_steps(db, system_id, "actions")
     if not rows:
         raise _lacking(db, system_id, "tool calls")
     params[PARTIAL] = _capped(params, len(rows), total, "tool calls")
@@ -449,8 +463,7 @@ def _agt02_files(db: Session, system_id: str, params: Dict[str, Any]) -> Dict[st
 def _mon05_files(db: Session, system_id: str, params: Dict[str, Any]) -> Dict[str, bytes]:
     """Every tool call of the week by run, in order; two calls repeat when the tool and its input are the same (compared by hash).
     Each row carries its run's spend: the run's own cost, else the sum of its steps' (every kind), blank when none was sent."""
-    spend = "COALESCE(t.cost, (SELECT SUM(c.cost) FROM governance_agent_trace_steps c WHERE c.trace_pk = t.id))"
-    rows, total = _tool_steps(db, system_id, f"t.trace_id, s.name, md5(COALESCE(s.input, '')), {spend}")
+    rows, total = _tool_steps(db, system_id, "calls")
     if not rows:
         raise _lacking(db, system_id, "tool calls")
     params[PARTIAL] = _capped(params, len(rows), total, "tool calls")

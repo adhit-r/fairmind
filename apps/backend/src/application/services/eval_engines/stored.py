@@ -62,6 +62,8 @@ def _agent_evidence(db, org_id: str, system_id: str) -> Dict[str, bytes]:
 
 
 def _exists(sql: str) -> Callable[[Any, str, str], bool]:
+    if sql not in (_AGENT_EVENTS, _AGENT_EVIDENCE):
+        raise ValueError("Unsupported stored evaluation source")
     return lambda db, org_id, system_id: db.execute(text(f"SELECT 1 {sql} LIMIT 1"), {"org": org_id, "s": system_id}).first() is not None
 
 
