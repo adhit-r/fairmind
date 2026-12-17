@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from api.routes.ai_governance import _ensure_tables, _utc_now_iso
+from api.routes.ai_governance import _utc_now_iso
 from api.routes.packs import _ai_row, _manager, _member, _stored_connection
 from api.routes.system_targets import _system_or_404, stored_target
 from database.connection import get_db
@@ -161,7 +161,6 @@ def _trace_json(row, steps: int, decisions: int, explained: int) -> Dict[str, An
 
 @router.post("/ai-systems/{system_id}/traces")
 def record_trace(system_id: str, body: TraceBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     now, cut, over = _utc_now_iso(), [False], [False]
     expected = None if body.expectedCalls is None else _clip([c.model_dump(exclude_none=True) for c in body.expectedCalls], over)
@@ -245,7 +244,6 @@ _COUNTS = (
 
 @router.get("/ai-systems/{system_id}/traces")
 def list_traces(system_id: str, limit: int = Query(default=50, ge=1, le=200), m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     rows = db.execute(
         text(f"SELECT t.*, {_COUNTS} FROM governance_agent_traces t WHERE t.system_id = :sid ORDER BY t.received_at DESC LIMIT :n"),
@@ -592,7 +590,6 @@ def live_run_evaluations(db: Session, system_id: str) -> List[Dict[str, Any]]:
 @router.get("/explained-decisions")
 def explained_decisions(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     """Records: every system's Explanation quality runs on live runs, and the runs explained in the last 30 days."""
-    _ensure_tables(db)
     since = _since(timedelta(days=30))
     systems: Dict[str, Dict[str, Any]] = {}
     for evidence_id, system_id, name, content, created in db.execute(
@@ -630,7 +627,6 @@ def explained_decisions(m: OrgMembership = Depends(_member), db: Session = Depen
 
 @router.get("/ai-systems/{system_id}/traces/summary")
 def trace_summary(system_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     since = (datetime.now(timezone.utc) - timedelta(days=SUMMARY_DAYS - 1)).date().isoformat()
     by_day = {
@@ -712,7 +708,6 @@ def _decisions_summary(db: Session, system_id: str, days: List[str]) -> Optional
 
 @router.get("/ai-systems/{system_id}/traces/{trace_id}")
 def get_trace(system_id: str, trace_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     row = _trace_row(db, system_id, trace_id)
     if not row:
@@ -755,7 +750,6 @@ async def explain_trace(system_id: str, trace_id: str, m: OrgMembership = Depend
     """Explain one run now: about 20 replays on the model connection, judged by the organisation's model; kept on the run."""
     from api.routes import evaluation_runs  # it imports this module
 
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     row = _trace_row(db, system_id, trace_id)
     if not row:
@@ -787,7 +781,6 @@ async def explain_trace(system_id: str, trace_id: str, m: OrgMembership = Depend
 
 @router.delete("/ai-systems/{system_id}/traces/{trace_id}")
 def delete_trace(system_id: str, trace_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     row = _trace_row(db, system_id, trace_id)
     if not row:

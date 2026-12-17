@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Boolean, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-import api.routes.ai_governance as ai_governance
 from api.main import app
 from api.routes import pack_catalogue
 from config.auth import User as AuthUser, UserRole, auth_manager
@@ -56,13 +55,9 @@ def _serving(engine):
         finally:
             db.close()
 
-    # Tables already exist on this engine; stop _ensure_tables touching the dev database.
-    saved_ready = ai_governance._tables_ready
-    ai_governance._tables_ready = True
     app.dependency_overrides[get_db] = override_db
     yield engine
     app.dependency_overrides.clear()
-    ai_governance._tables_ready = saved_ready
     engine.dispose()
 
 

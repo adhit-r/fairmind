@@ -5,7 +5,6 @@ Handles dataset upload, schema inference, and management.
 """
 
 import os
-import re
 import uuid
 import pandas as pd
 import numpy as np
@@ -518,40 +517,23 @@ class DatasetService(AsyncBaseService):
             raise InvalidDataError(f"Failed to save file: {str(e)}")
 
     async def _analyze_file(self, file_path: Path, file_extension: str) -> DatasetSchema:
-        """Analyze file and extract schema."""
+        """Query the uploaded file directly without persisting a view in DuckDB."""
         if file_extension == '.csv':
-            return await self._analyze_csv(file_path)
+            source = "read_csv_auto(?)"
         elif file_extension == '.parquet':
-            return await self._analyze_parquet(file_path)
+            source = "read_parquet(?)"
         else:
             raise ValidationError(f"Unsupported file type: {file_extension}")
 
-    async def _analyze_csv(self, file_path: Path) -> DatasetSchema:
-        """Analyze CSV file using DuckDB."""
         try:
             from database.duckdb_manager import DuckDBManager
-            from core.container import inject, provide
-            
-            duckdb_manager = inject(DuckDBManager)
-            
-            # Register file as a view. table_name is derived from the uploaded
-            # file name, so sanitize it to a bare identifier (letters, digits,
-            # underscore) before it reaches any query — never trust file_path.stem.
-            safe_stem = re.sub(r"\W", "_", file_path.stem)
-            table_name = f"dataset_{safe_stem}"
-            duckdb_manager.register_file(table_name, str(file_path))
+            from core.container import inject
 
-            # Get schema info
-            schema_query = f"DESCRIBE {table_name}"
-            schema_df = duckdb_manager.query_df(schema_query)
-            
-            # Get row count
-            count_query = f"SELECT COUNT(*) as count FROM {table_name}"
-            row_count = duckdb_manager.execute_query(count_query)[0][0]
-            
-            # Get sample data
-            sample_query = f"SELECT * FROM {table_name} LIMIT 5"
-            sample_df = duckdb_manager.query_df(sample_query)
+            duckdb_manager = inject(DuckDBManager)
+            params = [str(file_path)]
+            schema_df = duckdb_manager.query_df(f"DESCRIBE SELECT * FROM {source}", params)
+            row_count = duckdb_manager.execute_query(f"SELECT COUNT(*) FROM {source}", params)[0][0]
+            sample_df = duckdb_manager.query_df(f"SELECT * FROM {source} LIMIT 5", params)
             
             columns = []
             for _, row in schema_df.iterrows():
@@ -569,9 +551,9 @@ class DatasetService(AsyncBaseService):
                     SELECT
                         COUNT({qcol}) as non_null_count,
                         APPROX_COUNT_DISTINCT({qcol}) as unique_count
-                    FROM {table_name}
+                    FROM {source}
                 """
-                stats = duckdb_manager.execute_query(stats_query)[0]
+                stats = duckdb_manager.execute_query(stats_query, params)[0]
                 
                 col_info = {
                     "name": col_name,
@@ -590,12 +572,9 @@ class DatasetService(AsyncBaseService):
             )
             
         except Exception as e:
-            raise InvalidDataError(f"Failed to analyze CSV with DuckDB: {str(e)}")
+            raise InvalidDataError(f"Failed to analyze file with DuckDB: {e}") from e
 
-    async def _analyze_parquet(self, file_path: Path) -> DatasetSchema:
-        """Analyze Parquet file using DuckDB."""
-        # Reuse the CSV logic since DuckDB handles both via views seamlessly
-        return await self._analyze_csv(file_path)
+
 class UploadedFile(Protocol):
     """Framework-agnostic upload contract for domain service."""
     filename: Optional[str]

@@ -56,32 +56,7 @@ from src.application.services.plan_assignment_service import ensure_plan_assignm
 # the organisation's mutation permission for anything that writes.
 router = APIRouter(prefix="/integrations", tags=["integrations"], dependencies=[Depends(org_member)])
 
-_tables_ready = False
 logger = logging.getLogger(__name__)
-
-
-def _ensure_tables() -> None:
-    global _tables_ready
-    if _tables_ready:
-        return
-    import database.governance_models  # noqa: F401
-    from config.settings import settings
-    from database.connection import Base, db_manager
-
-    # Outside development scripts/setup_db.py creates these tables before start.
-    if settings.is_development:
-        Base.metadata.create_all(bind=db_manager.engine)
-        # create_all never adds a column to a table that exists; scripts/setup_db.py does that elsewhere.
-        with db_manager.engine.begin() as conn:
-            conn.execute(text("ALTER TABLE governance_integration_runs ADD COLUMN IF NOT EXISTS steps_json TEXT"))
-            conn.execute(text("ALTER TABLE governance_approved_ai_tools ADD COLUMN IF NOT EXISTS tenant_ids_json TEXT"))
-            conn.execute(text("ALTER TABLE governance_agent_nodes ADD COLUMN IF NOT EXISTS models_json TEXT"))
-            conn.execute(text("ALTER TABLE governance_agent_nodes ADD COLUMN IF NOT EXISTS accounts_json TEXT"))
-            conn.execute(text("ALTER TABLE governance_agent_events ADD COLUMN IF NOT EXISTS delivered_at TEXT"))
-            for col in ("subject_type", "subject_id", "questions_json"):
-                conn.execute(text(f"ALTER TABLE governance_owner_checks ADD COLUMN IF NOT EXISTS {col} TEXT"))
-            conn.execute(text("ALTER TABLE governance_owner_checks ALTER COLUMN anchor_asset_id DROP NOT NULL"))
-    _tables_ready = True
 
 
 def _now() -> str:
@@ -630,7 +605,6 @@ def _get_integration(db: Session, org_id: str, integration_id: str) -> Any:
 
 @router.get("")
 def list_integrations(http: Request, db: Session = Depends(get_db)):
-    _ensure_tables()
     org = _caller_org(http)
     rows = db.execute(
         text(f"SELECT {_INTEGRATION_COLS} FROM governance_integrations WHERE org_id = :org ORDER BY created_at DESC"),
@@ -650,7 +624,6 @@ def list_integrations(http: Request, db: Session = Depends(get_db)):
 
 @router.post("", status_code=201, dependencies=[Depends(org_mutator)])
 def create_integration(body: IntegrationCreate, http: Request, db: Session = Depends(get_db)):
-    _ensure_tables()
     if body.kind == "mlflow":
         _public_tracking_uri(body.config)
     if body.kind == "proxy_logs":
@@ -679,7 +652,6 @@ def create_integration(body: IntegrationCreate, http: Request, db: Session = Dep
 
 @router.delete("/{integration_id}", status_code=204, dependencies=[Depends(org_mutator)])
 def delete_integration(integration_id: str, http: Request, db: Session = Depends(get_db)):
-    _ensure_tables()
     org = _caller_org(http)
     _get_integration(db, org, integration_id)
     # All of them: integration_id is a NOT NULL foreign key, so a promoted or ignored
@@ -874,7 +846,6 @@ async def preview_integration(body: IntegrationCreate):
 @router.patch("/{integration_id}", dependencies=[Depends(org_mutator)])
 def update_integration(integration_id: str, body: IntegrationPatch, http: Request, db: Session = Depends(get_db)):
     """Edit a source without exposing or replacing its saved credential by default."""
-    _ensure_tables()
     org = _caller_org(http)
     row = _get_integration(db, org, integration_id)
     config = _load_json_value(row[4], {})
@@ -923,7 +894,6 @@ def update_integration(integration_id: str, body: IntegrationPatch, http: Reques
 @router.post("/{integration_id}/sync", dependencies=[Depends(org_mutator)])
 async def sync_integration(integration_id: str, http: Request, db: Session = Depends(get_db)):
     """Pull the source and upsert discovered assets. Promoted or ignored assets keep their status."""
-    _ensure_tables()
     org = _caller_org(http)
     return await _run(db, org, _get_integration(db, org, integration_id), "manual")
 
@@ -931,7 +901,6 @@ async def sync_integration(integration_id: str, http: Request, db: Session = Dep
 @router.post("/{integration_id}/upload", dependencies=[Depends(org_mutator)])
 def upload_logs(integration_id: str, body: LogUpload, http: Request, db: Session = Depends(get_db)):
     """Read a proxy, firewall or gateway log export for traffic to known AI services. The log itself is not stored."""
-    _ensure_tables()
     org = _caller_org(http)
     row = _get_integration(db, org, integration_id)
     if row[2] != "proxy_logs":
@@ -980,7 +949,6 @@ def list_discovered(
     status: str = Query(default="new", pattern="^(new|promoted|ignored|all)$"),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables()
     where = "" if status == "all" else " AND status = :status"
     rows = db.execute(
         text(f"SELECT {_ASSET_COLS} FROM governance_discovered_assets WHERE org_id = :org{where} ORDER BY discovered_at DESC"),
@@ -1023,7 +991,6 @@ def _workspace_for(db: Session, org_id: str, integration_row: Any) -> str:
 @router.post("/discovered/{asset_id}/promote", dependencies=[Depends(org_mutator)])
 def promote_asset(asset_id: str, body: PromoteRequest, http: Request, db: Session = Depends(get_db)):
     """Turn a discovered asset into a governed system. Suggestions apply unless overridden."""
-    _ensure_tables()
     org = _caller_org(http)
     asset = _asset_out(_get_asset(db, org, asset_id))
     if asset["status"] == "promoted" and asset["systemId"]:
@@ -1089,7 +1056,6 @@ def create_system(
 
 @router.post("/discovered/{asset_id}/ignore", dependencies=[Depends(org_mutator)])
 def ignore_asset(asset_id: str, http: Request, db: Session = Depends(get_db)):
-    _ensure_tables()
     org = _caller_org(http)
     _get_asset(db, org, asset_id)
     db.execute(

@@ -26,7 +26,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _require_system_access,
     _risk_score,
 )
@@ -129,20 +128,17 @@ def _respond(result: Any, kind: str, http: Request, user: TokenData, db: Session
 
 def _check_system(db: Session, user: TokenData, system_id: Optional[str]) -> None:
     if system_id:
-        _ensure_tables(db)
         _require_system_access(db, system_id, user, mutate=True)
 
 
 @router.get("/systems/{system_id}/analyses", summary="Stored analyses for one AI system, latest first")
 def list_analyses(system_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     return store.list_for_system(db, _caller_org(http), system_id, sorted(KINDS))
 
 
 @router.get("/analyses/{stored_id}", summary="One stored analysis with its full result")
 def get_analysis(stored_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = store.get_one(db, _caller_org(http), stored_id, sorted(KINDS))
     if not row:
         raise HTTPException(status_code=404, detail="Analysis not found")

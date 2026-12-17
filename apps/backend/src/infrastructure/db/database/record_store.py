@@ -13,18 +13,10 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import text
 
-_ready = False
-
 
 def _session():
     from database.connection import db_manager
 
-    global _ready
-    if not _ready:
-        import database.governance_models  # noqa: F401  (registers service_records)
-
-        db_manager.create_tables()  # skips tables that already exist
-        _ready = True
     return db_manager.get_session()
 
 

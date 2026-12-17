@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
-from api.routes.ai_governance import _authenticated_actor, _caller_org, _enforce_org_scope, _ensure_tables, _load_json_value, _require_system_access, _utc_now_iso
+from api.routes.ai_governance import _authenticated_actor, _caller_org, _enforce_org_scope, _load_json_value, _require_system_access, _utc_now_iso
 from api.routes.fairness_runs import _gate_payload, _system_row
 from config.auth import TokenData, get_current_active_user
 from database.connection import get_db
@@ -44,7 +44,6 @@ def _snapshot(gate: dict) -> List[dict]:
 
 @router.get("/systems/{system_id}/changes")
 def get_changes(system_id: str, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     with_env = _with_env(db, system_id)
     return {
@@ -66,7 +65,6 @@ def post_change(
     current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
     """A named person records what changed. The gate is snapshotted first, so the record shows what the change reopened."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_row(db, system_id)
     before = _gate_payload(db, system_id, system.risk_tier)
@@ -95,7 +93,6 @@ def patch_system(
     current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
     """Name the person accountable for the system, or what kind of system it is. Each change goes on the sealed change chain."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_row(db, system_id)
     row = db.execute(text("SELECT owner, metadata_json FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
@@ -137,7 +134,6 @@ def get_retirement(
     system_id: str, http: Request, reason: Optional[Reason] = None, replacedBy: Optional[str] = None,
     current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     system = _system_row(db, system_id)
     row = lifecycle.get_retirement(db, system_id)
@@ -164,7 +160,6 @@ def post_retire(
     current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
     """Retire the system. Every person task must be confirmed and every check FairMind works out must pass."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)  # a retired system answers 409 here
     system = _system_row(db, system_id)
     org_id = _caller_org(http)

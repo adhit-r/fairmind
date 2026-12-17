@@ -55,7 +55,6 @@ def env(monkeypatch):
 
     sent = []
     monkeypatch.setattr(reviewer_notify, "send_in_background", lambda to, subject, html: sent.append((to, subject, html)))
-    monkeypatch.setattr(integrations, "_tables_ready", True)
     return TestClient(app), factory, sent
 
 

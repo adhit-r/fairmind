@@ -28,7 +28,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from api.routes import llm
-from api.routes.ai_governance import _ensure_tables
 from api.routes.pack_catalogue import EVALUATIONS, WORKFLOW_PACK, WORKFLOWS
 from api.routes.packs import _ai_row, _is_installed, _manager, _member, _stored_connection
 from database.connection import get_db
@@ -648,7 +647,6 @@ def _view(db: Session, org_id: str) -> Dict[str, Any]:
 
 @router.get("")
 def get_plan(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     return _view(db, m.org_id)
 
 
@@ -700,7 +698,6 @@ def _say(value: Any, key: str) -> str:
 
 @router.post("/discovery")
 async def answer(body: AnswerBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     value = _validate(body.key, body.value)
     plan = _plan_row(db, m.org_id)
     now = _now()
@@ -722,7 +719,6 @@ async def answer(body: AnswerBody, m: OrgMembership = Depends(_manager), db: Ses
 
 @router.post("/generate")
 def generate(m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     plan = _plan_row(db, m.org_id)
     if "frameworks" not in plan["profile"]:
         raise HTTPException(status_code=409, detail="Confirm the frameworks first")
@@ -743,7 +739,6 @@ def _task_or_404(db: Session, org_id: str, key: str) -> Dict[str, Any]:
 
 @router.patch("/tasks/{key}")
 def patch_task(key: str, body: TaskPatch, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _task_or_404(db, m.org_id, key)
     db.execute(
         text(
@@ -758,7 +753,6 @@ def patch_task(key: str, body: TaskPatch, m: OrgMembership = Depends(_manager), 
 
 @router.post("/tasks/{key}/attest")
 def attest_task(key: str, body: AttestBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     task = _task_or_404(db, m.org_id, key)
     if task["kind"] != "org":
         raise HTTPException(status_code=409, detail="System tasks close from each system's evidence, not an attestation")
