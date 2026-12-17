@@ -349,10 +349,12 @@ neura-dash-backup/
 
 .qoder/
 
-# Playwright test artifacts
+# Frontend build logs and Playwright test artifacts
+/apps/frontend/build_log*.txt
 .playwright-mcp/
 playwright-report/
 test-results/
+features_screenshots/
 
 # Screenshots and images (except logo and issue screenshots)
 *.png
