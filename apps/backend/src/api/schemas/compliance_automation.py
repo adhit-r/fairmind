@@ -5,7 +5,7 @@ Pydantic models for compliance schedule creation, violation tracking,
 and remediation planning APIs.
 """
 
-from pydantic import BaseModel, Field, EmailStr, validator
+from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -148,6 +148,8 @@ class ViolationResponse(BaseModel):
     description: Optional[str]
     detected_at: datetime
     acknowledged_at: Optional[datetime]
+    acknowledged_by: Optional[str] = None
+    acknowledgement_note: Optional[str] = None
     resolved: bool
     resolved_at: Optional[datetime]
     remediation_plan_id: Optional[str]

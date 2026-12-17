@@ -5,18 +5,22 @@ Endpoints for managing compliance schedules, violation tracking,
 remediation planning, and report management.
 """
 
-from fastapi import APIRouter, HTTPException, status, Depends, Query, Request
-from typing import Optional, List
-from datetime import datetime, timedelta
+import asyncio
 import logging
 import uuid
-import asyncio
+from datetime import datetime, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import case, func
 
 from config.auth import get_current_user
 from api.routes.org_scope import org_member, org_mutator
 from config.database import db_manager
 from src.application.services.governance_assurance_service import OrgMembership
 from src.application.services.api_boundary_dependencies import (
+    AuditLog,
+    ComplianceReport,
     ComplianceSchedule,
     ComplianceViolation,
     compliance_automation_service,
@@ -32,18 +36,13 @@ from src.api.schemas.compliance_automation import (
     ViolationFilterRequest,
     ComplianceReportResponse,
     ComplianceReportListResponse,
-    GapRemediationRequest,
-    GapRemediationResponse,
-    RemediationStepRequest,
     AutomationStatusResponse,
-    ErrorResponse,
     FrameworkEnum,
-    SeverityEnum,
     ViolationStatusEnum,
 )
 
 logger = logging.getLogger("fairmind.compliance_automation")
-# Schedules and violations carry org_id: every query below filters on the caller's
+# Schedules, violations and reports carry org_id. Each query filters on the caller's
 # organisation, and an id from another organisation answers 404.
 router = APIRouter(prefix="/compliance", tags=["compliance-automation"], dependencies=[Depends(org_member)])
 
@@ -386,7 +385,6 @@ async def run_compliance_schedule_now(
             logger.info(f"Triggering immediate run of schedule: {schedule_id}")
 
             # Run the report generation asynchronously
-            import asyncio
             try:
                 # Create a task to run the report generation
                 asyncio.create_task(
@@ -418,6 +416,30 @@ async def run_compliance_schedule_now(
 # VIOLATION TRACKING ENDPOINTS
 # ============================================================================
 
+def _violation_response(violation: ComplianceViolation) -> ViolationResponse:
+    state = ViolationStatusEnum.OPEN
+    if violation.resolved:
+        state = ViolationStatusEnum.RESOLVED
+    elif violation.acknowledged_at is not None:
+        state = ViolationStatusEnum.ACKNOWLEDGED
+    return ViolationResponse(
+        id=violation.id,
+        model_id=violation.model_id,
+        framework=violation.framework,
+        violation_type=violation.violation_type,
+        severity=violation.severity,
+        status=state,
+        description=violation.description,
+        detected_at=violation.detected_at,
+        resolved=violation.resolved,
+        resolved_at=violation.resolved_at,
+        acknowledged_at=violation.acknowledged_at,
+        acknowledged_by=violation.acknowledged_by,
+        acknowledgement_note=violation.acknowledgement_note,
+        remediation_plan_id=None,
+    )
+
+
 @router.get("/violations", response_model=ViolationListResponse)
 def list_violations(
     request: ViolationFilterRequest = Depends(),
@@ -440,8 +462,12 @@ def list_violations(
             if request.severity:
                 query = query.filter(ComplianceViolation.severity == request.severity.value)
             if request.status:
-                # Map ViolationStatusEnum to database status
-                query = query.filter(ComplianceViolation.resolved == (request.status == ViolationStatusEnum.RESOLVED))
+                state = case(
+                    (ComplianceViolation.resolved.is_(True), ViolationStatusEnum.RESOLVED.value),
+                    (ComplianceViolation.acknowledged_at.is_not(None), ViolationStatusEnum.ACKNOWLEDGED.value),
+                    else_=ViolationStatusEnum.OPEN.value,
+                )
+                query = query.filter(state == request.status.value)
             if request.model_id:
                 query = query.filter(ComplianceViolation.model_id == request.model_id)
 
@@ -454,23 +480,7 @@ def list_violations(
             ).limit(request.limit).all()
 
             return ViolationListResponse(
-                violations=[
-                    ViolationResponse(
-                        id=v.id,
-                        model_id=v.model_id,
-                        framework=FrameworkEnum(v.framework),
-                        violation_type=v.violation_type,
-                        severity=SeverityEnum(v.severity),
-                        status=ViolationStatusEnum.RESOLVED if v.resolved else ViolationStatusEnum.OPEN,
-                        description=v.description,
-                        detected_at=v.detected_at,
-                        resolved=v.resolved,
-                        resolved_at=v.resolved_at,
-                        acknowledged_at=None,
-                        remediation_plan_id=None,
-                    )
-                    for v in violations
-                ],
+                violations=[_violation_response(v) for v in violations],
                 total=total,
                 offset=request.offset,
                 limit=request.limit,
@@ -508,20 +518,7 @@ def get_violation(
                     detail=f"Violation {violation_id} not found"
                 )
 
-            return ViolationResponse(
-                id=violation.id,
-                model_id=violation.model_id,
-                framework=FrameworkEnum(violation.framework),
-                violation_type=violation.violation_type,
-                severity=SeverityEnum(violation.severity),
-                status=ViolationStatusEnum.RESOLVED if violation.resolved else ViolationStatusEnum.OPEN,
-                description=violation.description,
-                detected_at=violation.detected_at,
-                resolved=violation.resolved,
-                resolved_at=violation.resolved_at,
-                acknowledged_at=None,
-                remediation_plan_id=None,
-            )
+            return _violation_response(violation)
 
         finally:
             session.close()
@@ -543,12 +540,33 @@ def acknowledge_violation(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> ViolationResponse:
-    """Acknowledge a compliance violation."""
-    # ponytail: compliance_violations has no acknowledgement columns; add them (migration) before storing this.
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Acknowledging a violation is not stored yet, so it is refused rather than reported as done.",
-    )
+    """Record the first acknowledgement and its audit entry atomically."""
+    with db_manager.get_sync_session() as session, session.begin():
+        # Concurrent acknowledgements wait for the first transaction to finish.
+        violation = session.query(ComplianceViolation).filter(
+            ComplianceViolation.id == violation_id,
+            ComplianceViolation.org_id == m.org_id,
+        ).with_for_update().one_or_none()
+        if violation is None:
+            raise HTTPException(status_code=404, detail=f"Violation {violation_id} not found")
+
+        if violation.acknowledged_at is None:
+            violation.acknowledged_at = func.now()
+            violation.acknowledged_by = m.user_id
+            violation.acknowledgement_note = request.notes
+            session.add(
+                AuditLog(
+                    org_id=m.org_id,
+                    user_id=m.user_id,
+                    action="compliance.violation_acknowledged",
+                    resource_type="compliance_violation",
+                    resource_id=violation.id,
+                    details={"framework": violation.framework, "severity": violation.severity},
+                )
+            )
+            session.flush()
+
+        return _violation_response(violation)
 
 
 @router.get("/status", response_model=AutomationStatusResponse)
@@ -582,28 +600,40 @@ async def get_automation_status(
 
 @router.get("/reports", response_model=ComplianceReportListResponse)
 def get_compliance_reports(
-    request: Request,
-    skip: int = Query(0, ge=0),
+    skip: Optional[int] = Query(None, ge=0),
     limit: int = Query(20, ge=1, le=100),
     framework: Optional[str] = None,
+    offset: int = Query(0, ge=0),
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> ComplianceReportListResponse:
-    """
-    Get compliance reports generated by scheduled checks.
-
-    This endpoint:
-    - Returns compliance reports filtered by org_id
-    - Supports pagination with skip/limit
-    - Optionally filters by framework
-    - Enforces org isolation at decorator level
-
-    The query should include:
-    SELECT * FROM compliance_reports WHERE org_id = :org_id ORDER BY created_at DESC
-    """
-    # ponytail: scheduled runs write certificate files but record nothing in a table, so there is no
-    # history to list. Add a compliance_reports table (migration) and insert in generate_automated_report.
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Report history is not stored yet, so it cannot be listed.",
-    )
+    """List the organisation's certificates, newest first. The web client calls skip 'offset'."""
+    start = skip if skip is not None else offset
+    with db_manager.get_sync_session() as session:
+        query = session.query(ComplianceReport).filter(ComplianceReport.org_id == m.org_id)
+        if framework:
+            query = query.filter(ComplianceReport.framework == framework)
+        total = query.count()
+        rows = query.order_by(
+            ComplianceReport.created_at.desc(), ComplianceReport.id.desc()
+        ).offset(start).limit(limit).all()
+        return ComplianceReportListResponse(
+            reports=[
+                ComplianceReportResponse(
+                    id=row.id,
+                    framework=row.framework,
+                    schedule_id=row.schedule_id,
+                    overall_score=row.overall_score,
+                    status=row.status,
+                    report_type=row.report_type,
+                    file_path=row.file_path,
+                    file_size=row.file_size,
+                    generated_at=row.created_at,
+                    expires_at=row.expires_at,
+                )
+                for row in rows
+            ],
+            total=total,
+            offset=start,
+            limit=limit,
+        )
