@@ -29,7 +29,7 @@ export const STOPS: Array<{ month: string; title: string; note: string; release?
   { month: '2026-08', title: 'Assurance rebuild', note: 'Signed evidence' },
   { month: '2026-11', title: 'v0.5.0, agents', note: 'Live runs, explained decisions', release: true },
   { month: '2027-03', title: 'Q1 2027', note: 'Audit reporting, evidence intake', planned: true },
-  { month: '2027-09', title: 'Later in 2027', note: 'Isolated workers, triggers', planned: true },
+  { month: '2027-09', title: 'Later in 2027', note: 'Worker-run suites, triggers', planned: true },
 ];
 
 export interface Moment { when: string; title: string; text: string; tag?: string; local?: boolean; planned?: boolean; items?: string[] }
@@ -77,7 +77,7 @@ export const QUARTERS: Quarter[] = [
 export const NOW = {
   label: 'Now', span: 'Q4 2026',
   themes: [
-    { title: 'Release the dashboard and report updates', text: 'Verify the path from a failed check to its evidence and retest. Validate scheduled drafts, assigned review and approved export in the target workspace.' },
+    { title: 'Accept the dashboard and report updates', text: 'Shipped in December. Verify the path from a failed check to its evidence and retest, and scheduled drafts, assigned review and approved export, in the target workspace.' },
     { title: 'Close account and organisation gaps', text: 'Verify invitation delivery and sign-in handoffs, and consolidate team administration in Settings.' },
     { title: 'Show what the evidence supports', text: 'Distinguish unavailable, stale and failed results. Keep status and counts within the selected organisation.' },
     { title: 'Align claims with the product', text: 'Update public capability and setup guidance, then remove legacy routes whose callers have moved.' },
@@ -90,13 +90,13 @@ export const NEXT = {
     { title: 'Reporting and auditors', items: ['Organisation audit-report export', 'Auditor-pack handoff with scoped access, expiry and revocation', 'Verified delivery outcomes and persisted compliance report history'] },
     { title: 'Requirements and evidence', items: ['Trace a framework requirement to the named check and accepted evidence', 'Evidence Passport intake', 'India checks and DPDP/GDPR catalogue scope'] },
     { title: 'Systems and evaluations', items: ['Environmental review and approval', 'Workspace reuse and workflow version history', 'Reachable LLM judge comparison and evidence handoff'] },
-    { title: 'Verification', items: ['Independent evaluator benchmarks', 'A private pilot for the gated Assurance V2 workbench', 'Keyboard and accessibility coverage, bundle budgets and CI workflow tests'] },
+    { title: 'Verification', items: ['Independent evaluator benchmarks', 'A pilot of signed, worker-run evaluations with a second reviewer', 'Keyboard and accessibility coverage, bundle budgets and CI workflow tests'] },
   ],
 };
 
 export const LATER = {
   label: 'Later', span: '2027 and beyond',
-  items: ['Isolated evaluation workers and sandbox verification', 'Idempotent workflow starts from schedules and triggers', 'Source-linked answers about systems and findings', 'Internationalisation, starting with the navigation', 'An optional content-safety evaluator'],
+  items: ['Catalogue evaluation suites on the isolated worker', 'Idempotent workflow starts from schedules and triggers', 'Source-linked answers about systems and findings', 'Internationalisation, starting with the navigation', 'An optional content-safety evaluator'],
 };
 
 export const RESEARCH = ['Causal DAG builder', 'Bias propagation across agent chains', 'Ingesting regulatory changes', 'Fairness and performance trade-off explorer',
