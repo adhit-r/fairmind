@@ -14,6 +14,7 @@ import { Token } from '@astryxdesign/core/Token'
 import { useEstateFrameworks, type EstateFrameworks } from '@/lib/api/hooks/useEstate'
 import { useInstaller, useJourneys, type JourneySummary } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
+import { Bundles } from './Bundles'
 import { GROUP_LABEL, NEEDS_WORK, ReadinessBar, ReadinessLegend, groupOf, readinessCounts, type FrameworkGroup } from './parts'
 
 const href = (key: string, tab?: string) => `/frameworks/${encodeURIComponent(key)}${tab ? `?tab=${tab}` : ''}`
@@ -181,6 +182,8 @@ export default function FrameworksPage() {
                 </VStack>
               </section>
             )}
+
+            <Bundles known={new Set(byKey.keys())} onInstalled={journeys.reload} />
 
             <section aria-labelledby="fx-all-h" id="fx-all">
               <VStack gap={3}>
