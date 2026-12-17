@@ -1537,7 +1537,7 @@ _BLOCKER_MESSAGES = {
     "suite_configuration_invalid": "The selected configuration does not satisfy the suite schema.",
     "required_input_role_missing": "A required target-manifest input role is missing.",
     "runner_image_missing": "A FairMind-worker suite has no immutable runner image digest.",
-    "worker_unavailable": "FairMind workers are disabled in this release slice.",
+    "worker_unavailable": "The FairMind worker API is not enabled on this deployment.",
     "automatic_enforcement_disabled": "Automatic enforcement is disabled in this release slice.",
     "plan_schema_complexity_exceeded": (
         "The selected suite schemas exceed the bounded plan complexity budget."
@@ -1901,6 +1901,7 @@ def evaluate_preflight(
     lifecycle_phase: str,
     require_plan_active: bool = True,
     validate_phase_independent: bool = True,
+    worker_available: bool = False,
 ) -> list[PreflightBlocker]:
     """Return all blockers in stable global/suite-ordinal/code order."""
     suites = _require_suite_sequence(suites)
@@ -1917,9 +1918,10 @@ def evaluate_preflight(
         global_blocker("target_not_active")
     if not trust_policy or trust_policy.get("status") != "active":
         global_blocker("trust_policy_not_active")
-    if plan.get("delivery_mode") == "fairmind_worker":
-        global_blocker("worker_unavailable")
-    elif any(suite.get("worker_type") == "fairmind_worker" for suite in suites):
+    needs_worker = plan.get("delivery_mode") == "fairmind_worker" or any(
+        suite.get("worker_type") == "fairmind_worker" for suite in suites
+    )
+    if needs_worker and not worker_available:
         global_blocker("worker_unavailable")
     if plan.get("enforcement_mode") == "automatic":
         global_blocker("automatic_enforcement_disabled")

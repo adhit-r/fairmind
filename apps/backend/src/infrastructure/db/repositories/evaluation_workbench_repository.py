@@ -5204,6 +5204,20 @@ class SqlAlchemyEvaluationWorkbenchRepository:
                     updated_at=command.created_at,
                 )
             )
+        # Executions are inserted in the run's status (013a); the frozen
+        # transition awaiting_evidence -> queued then hands worker suites to the queue.
+        queued = [e.execution_id for e in command.suites if e.queue_for_worker]
+        if queued:
+            self.db.execute(
+                update(GovernanceEvaluationRunSuiteExecution.__table__)
+                .where(
+                    GovernanceEvaluationRunSuiteExecution.id.in_(queued),
+                    GovernanceEvaluationRunSuiteExecution.org_id == scope.organization_id,
+                    GovernanceEvaluationRunSuiteExecution.run_id == command.run_id,
+                )
+                # 013b requires updated_at to move strictly forward on a transition.
+                .values(technical_status="queued", updated_at=_iso(self.read_fresh_utc_now()))
+            )
         row = (
             self.db.execute(
                 select(GovernanceEvaluationRun.__table__).where(

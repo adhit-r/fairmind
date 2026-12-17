@@ -7,7 +7,7 @@ category: chat | api | dev | media | meeting | writing | platform | local (runs 
 from __future__ import annotations
 
 import re
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 
 class Service(NamedTuple):
@@ -136,9 +136,19 @@ def _app_name(name: str) -> str:
     return n
 
 
+# App names other vendors use too: with a bundle ID, the name counts only under the tool vendor's namespace
+# (a budgeting app is also called "Copilot").
+_NAME_VENDOR = {"copilot": "com.microsoft."}
+
+
 def by_installed(name: str, bundle_id: Optional[str] = None) -> Optional[Service]:
     """The service an installed app belongs to, by bundle ID first, then by exact app name."""
-    return _BUNDLES.get((bundle_id or "").strip().lower()) or _APP_NAMES.get(_app_name(name))
+    bundle, n = (bundle_id or "").strip().lower(), _app_name(name)
+    if bundle in _BUNDLES:
+        return _BUNDLES[bundle]
+    if bundle and n in _NAME_VENDOR and not bundle.startswith(_NAME_VENDOR[n]):
+        return None
+    return _APP_NAMES.get(n)
 
 
 def by_extension_id(ext_id: str) -> Optional[Service]:
@@ -146,6 +156,41 @@ def by_extension_id(ext_id: str) -> Optional[Service]:
     i = (ext_id or "").strip().lower()
     i = re.sub(r"-\d+(\.\d+)*(-[a-z0-9-]+)?$", "", i)
     return _BY_KEY.get(EXTENSIONS.get(i, ""))
+
+
+# Unknown apps: names the catalogue does not know but that look like AI, for the organisation to review.
+# Words left out on purpose: "agent" (every endpoint agent), "chat" (messengers), "assistant" (macOS setup tools).
+AI_WORD_LIST = "ai|gpt|llms?|llama|copilot|openai|whisper|diffusion|chatbot|genai"
+AI_WORDS = rf"(^|[^a-z])({AI_WORD_LIST})([^a-z]|$)|gpt|llm"
+_AI_WORDS = re.compile(AI_WORDS, re.I)
+_AI_CAMEL = re.compile(r"[a-z0-9]AI(?![a-z])")  # PixAI, ReadAI
+# Bundle ID namespaces of a catalogue vendor (with the tool it most likely is), and ai.: a vendor on a .ai domain.
+VENDOR_BUNDLES: Dict[str, Optional[str]] = {"com.openai.": "chatgpt", "com.anthropic.": "claude", "com.exafunction.": "windsurf", "ai.": None}
+
+
+def ai_looking(name: str, bundle_id: Optional[str] = None) -> Optional[Tuple[str, Optional[str]]]:
+    """Why an installed app the catalogue does not match looks like AI: (reason, the catalogue service it
+    resembles). reason: like (a catalogue tool's name pattern), word (an AI word), vendor (bundle namespace).
+    None for everything else, which is never kept."""
+    if by_installed(name, bundle_id):
+        return None
+    n = (name or "").strip()
+    s = by_app_name(n)
+    if s:
+        return "like", s.key
+    if _AI_WORDS.search(n) or _AI_CAMEL.search(n):
+        return "word", None
+    b = (bundle_id or "").strip().lower()
+    for prefix, like in VENDOR_BUNDLES.items():
+        if b.startswith(prefix):
+            return "vendor", like
+    return None
+
+
+def ai_host(host: str) -> bool:
+    """An unknown host that looks like AI: on a .ai domain or naming GPT or LLM."""
+    h = (host or "").lower().strip().rstrip(".")
+    return not by_host(h) and (h.endswith(".ai") or bool(re.search(r"gpt|llm", h)))
 
 
 def asset_kind(s: Service) -> str:

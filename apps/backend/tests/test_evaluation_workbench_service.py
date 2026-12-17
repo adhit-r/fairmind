@@ -638,6 +638,24 @@ def test_any_fairmind_worker_suite_blocks_even_under_external_delivery() -> None
     assert "worker_unavailable" in [item.code for item in blockers]
 
 
+@pytest.mark.parametrize(
+    ("plan_delivery", "worker_type"),
+    [("fairmind_worker", "fairmind_worker"), ("external_provider", "fairmind_worker")],
+)
+def test_worker_blocker_lifts_when_the_worker_api_is_available(plan_delivery, worker_type) -> None:
+    kwargs = dict(
+        plan=_plan(delivery_mode=plan_delivery),
+        target=_target(),
+        trust_policy={"status": "active"},
+        suites=[_suite(worker_type=worker_type, runner_image_digest="sha256:" + "a" * 64)],
+        lifecycle_phase="pre_deploy",
+    )
+    assert "worker_unavailable" in [b.code for b in evaluate_preflight(**kwargs)]
+    assert "worker_unavailable" not in [
+        b.code for b in evaluate_preflight(**kwargs, worker_available=True)
+    ]
+
+
 def test_preflight_blocks_an_execution_envelope_over_448_kib() -> None:
     roles = [f"input_{index:02d}" for index in range(32)]
     inputs = {

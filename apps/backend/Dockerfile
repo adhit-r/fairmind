@@ -32,8 +32,10 @@ ENV PYTHONUNBUFFERED=1 \
     NODE_ENV=production
 
 # Install runtime dependencies
+# postgresql-client: setup_db applies the operator migrations (psql \ir and \if).
 RUN apt-get update && apt-get install -y \
     libpq5 \
+    postgresql-client \
     curl \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean

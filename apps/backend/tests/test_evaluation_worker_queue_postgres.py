@@ -49,6 +49,8 @@ def worker_queue_session_factory(postgres_013k_session_factory):
         for migration_name in (
             "013l_delegated_separation_override_grant_integrity.sql",
             "013m_worker_execution_foundation.sql",
+            "013n_evaluation_artifact_input_store.sql",
+            "013o_worker_completion_binding.sql",
         ):
             session.execute(
                 text(
@@ -684,3 +686,39 @@ def test_heartbeat_rejects_worker_deactivation_without_renewing(
         queue.heartbeat(principal, LeaseCredential(lease.credential.attempt_id, wrong_token))
     assert invalid.value.code == "lease_lost"
     assert _lease_snapshot(factory, lease.credential.attempt_id) == before
+
+
+@pytest.mark.parametrize("worker_api_on", [True, False])
+def test_run_creation_queues_fairmind_worker_suites_only_with_the_worker_api(
+    worker_queue_session_factory, monkeypatch, worker_api_on
+) -> None:
+    import tests.test_verified_evidence_admission_postgres as admission
+    from config.settings import settings
+
+    base_payload = admission._suite_payload
+
+    def worker_suite(name: str) -> dict:
+        return {
+            **base_payload(name),
+            "deliveryModes": ["external_provider", "fairmind_worker"],
+            "workerType": "fairmind_worker",
+            "runnerImageDigest": "sha256:" + "a" * 64,
+        }
+
+    monkeypatch.setattr(admission, "_suite_payload", worker_suite)
+    monkeypatch.setattr(settings, "assurance_v2_enabled", True)
+    monkeypatch.setattr(settings, "evaluation_worker_api_enabled", worker_api_on)
+    if not worker_api_on:
+        with pytest.raises(Exception, match="blockers are resolved"):
+            _seed_scenario(worker_queue_session_factory, suite_count=1)
+        return
+    scenario = _seed_scenario(worker_queue_session_factory, suite_count=1)
+    with worker_queue_session_factory() as session:
+        statuses = session.execute(
+            text(
+                "SELECT technical_status FROM governance_evaluation_run_suite_executions "
+                "WHERE run_id=:run_id"
+            ),
+            {"run_id": scenario.run["id"]},
+        ).scalars().all()
+    assert statuses == ["queued"]

@@ -1044,7 +1044,7 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await expect(report.getByRole('link', { name: 'Review evidence mappings' })).toHaveCount(0)
 
   await page.goto('/audit-reports')
-  await expect(page).toHaveURL(/\/reports\/system$/)
+  await expect(page).toHaveURL(/\/reports\/system\?view=assurance$/)
   await page.goto('/compliance/dashboard')
   await expect(page).toHaveURL(/\/compliance-dashboard$/)
   await page.goto('/remediation-wizard')
@@ -1214,4 +1214,19 @@ test('keeps legacy report history and preview pinned to the system in the addres
   await page.goto(`/reports/system?view=assurance&system=${system.id}`)
   await expect(studio).not.toContainText('Selected preview · Underwriting assurance snapshot')
   await expect(studio).not.toContainText('Underwriting assurance snapshot')
+})
+
+test('the framework and governance pages name their system in a For system picker', async ({ page }) => {
+  await mockWorkbench(page)
+  await page.goto('/compliance-dashboard?system=system-2')
+  const picker = page.getByRole('combobox', { name: 'For system' })
+  await expect(picker).toContainText('Underwriting Copilot')
+
+  await picker.click()
+  await page.getByRole('option', { name: 'Claims Review Agent' }).click()
+  await expect(page).toHaveURL(/[?&]system=system-1/)
+  await expect(picker).toContainText('Claims Review Agent')
+
+  await page.goto('/ai-governance?system=system-2')
+  await expect(page.getByRole('combobox', { name: 'For system' })).toContainText('Underwriting Copilot')
 })

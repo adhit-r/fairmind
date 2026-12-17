@@ -1,18 +1,21 @@
 'use client'
 
 import { use, useEffect, useState } from 'react'
-import { IconArrowLeft, IconShieldCheck } from '@tabler/icons-react'
+import { IconArrowLeft } from '@tabler/icons-react'
 
 import { EvidenceTrustPanel } from '@/components/evaluations/EvidenceTrustPanel'
+import { RunJobsPanel } from '@/components/evaluations/RunJobsPanel'
 import { EvaluationWorkbenchStatusNotice } from '@/components/evaluations/EvaluationWorkbenchStatusNotice'
 import { FramedIcon } from '@/components/ui/FramedIcon'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemLink, useLinkedSystem } from '@/components/workflow/SystemPicker'
 import { useOrg } from '@/context/OrgContext'
 import {
   StaleEvaluationWorkbenchResultError,
   useEvaluationWorkbenchV2,
   type EvaluationRunV2,
 } from '@/lib/api/hooks/useEvaluationWorkbenchV2'
+import { fetchRunJobs, type RunJobs } from '@/lib/api/hooks/useAssuredEvaluation'
 import {
   evaluationScopeKey,
   readEvaluationScopeState,
@@ -33,11 +36,14 @@ type RunDetailState = {
 const ASSURANCE_V2_UI_ENABLED = process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED === 'true'
 const ASSURANCE_V2_RUN_UI_ENABLED = ASSURANCE_V2_UI_ENABLED
   && process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED === 'true'
+const TERMINAL_RUN = new Set(['succeeded', 'failed', 'timed_out', 'cancelled'])
+const POLL_MS = 5000
 
 export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
   const { runId } = use(params)
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const { selectedSystem, loading: systemLoading } = useSystemContext()
+  useLinkedSystem()
   const realSystem = selectedSystem.metadata?.source === 'fallback' ? undefined : selectedSystem
   const workbench = useEvaluationWorkbenchV2(
     ASSURANCE_V2_RUN_UI_ENABLED ? selectedOrg?.id : undefined,
@@ -106,6 +112,37 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
     return () => { current = false }
   }, [realSystem?.id, realSystem?.workspaceId, runId, scopeCanLoad, scopeKey, selectedOrg?.id, workbench.getRun])
 
+  const [jobs, setJobs] = useState<{ runId: string; value: RunJobs } | null>(null)
+  const runKey = run ? `${run.id}:${run.technicalStatus}:${run.updatedAt}` : ''
+  useEffect(() => {
+    if (!run) return
+    let current = true
+    const loadJobs = () => fetchRunJobs(run.organizationId, run.systemId, run.id)
+      .then((value) => { if (current) setJobs({ runId: run.id, value }) })
+      .catch(() => { if (current) setJobs(null) })
+    void loadJobs()
+    if (TERMINAL_RUN.has(run.technicalStatus)) return () => { current = false }
+    // While suites are live, follow the worker: refresh the run and its jobs together.
+    const timer = setInterval(() => {
+      void loadJobs()
+      void workbench.getRun(run.id)
+        .then((next) => {
+          if (current) setDetailState((state) => writeEvaluationScopeState(state, scopeKey, { run: next, loading: false, error: null }))
+        })
+        .catch(() => undefined)
+    }, POLL_MS)
+    return () => { current = false; clearInterval(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runKey captures the run fields that matter
+  }, [runKey, scopeKey, workbench.getRun])
+
+  const reload = () => {
+    if (!run) return
+    void workbench.getRun(run.id)
+      .then((next) => setDetailState((state) => writeEvaluationScopeState(state, scopeKey, { run: next, loading: false, error: null })))
+      .catch(() => undefined)
+  }
+  const canCancel = Boolean(selectedOrg?.permissions?.includes('evaluation:run:cancel'))
+
   const retry = () => {
     const retryScopeKey = scopeKey
     setDetailState({
@@ -140,29 +177,20 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
 
   return (
     <div className="mx-auto w-full max-w-[1320px] space-y-5 text-[var(--fm-ink)]">
-      <header className="border-b border-[var(--fm-line)] pb-4 pt-1">
+      <header className="space-y-3 pt-1">
         <FramedIcon
-          href="/evaluations"
+          href={realSystem ? `/systems/${encodeURIComponent(realSystem.id)}` : '/evaluations'}
           icon={IconArrowLeft}
-          label="Back to evaluations"
-          text="Back to evaluations"
-          className="mb-4 w-auto"
+          label={realSystem ? 'Back to the system' : 'Back to evaluations'}
+          text={realSystem ? 'Back to the system' : 'Back to evaluations'}
+          className="w-auto"
         />
-        <div className="flex items-start gap-3">
-          <span aria-hidden="true" className="mt-1 flex h-11 w-11 shrink-0 items-center justify-center bg-[#FF6B35] rounded-[14px] shadow-[var(--fm-shadow)]">
-            <IconShieldCheck className="h-5 w-5" />
-          </span>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-[var(--fm-ink2)]">Assurance preview</p>
-            <h1 className="text-3xl font-semibold tracking-[-0.02em]">Evidence trust panel</h1>
-            <p className="mt-1 break-all font-mono text-xs font-bold text-[var(--fm-ink2)]">{runId}</p>
-          </div>
+        <div>
+          <h1 className="text-[26px] font-bold tracking-[-0.01em]">Evaluation run</h1>
+          <p className="mt-1 break-all font-mono text-xs text-[var(--fm-ink3)]">{runId}</p>
+          {realSystem && <div className="mt-3"><SystemLink id={realSystem.id} name={realSystem.name} /></div>}
         </div>
       </header>
-
-      <section className="border border-[var(--fm-line)] bg-[#FFF1D6] p-4 text-sm font-semibold text-[#5B492E]">
-        This preview is read-only and default-off at the API. It renders only a validated, scope-matched v2 run response; unavailable or denied data is never replaced with legacy or fixture evidence.
-      </section>
 
       {!ASSURANCE_V2_UI_ENABLED ? (
         <section className="border border-[var(--fm-line)] bg-[var(--fm-bg)] p-6">
@@ -196,7 +224,13 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
           onRetry={retry}
         />
       ) : run ? (
-        <EvidenceTrustPanel run={run} />
+        <>
+          <RunJobsPanel run={run} jobs={jobs?.runId === run.id ? jobs.value : null} canCancel={canCancel} onChanged={reload} />
+          <section id="evidence-details" aria-labelledby="evidence-details-title" className="space-y-3 pt-4">
+            <h2 id="evidence-details-title" className="text-lg font-semibold">Evidence details</h2>
+            <EvidenceTrustPanel run={run} />
+          </section>
+        </>
       ) : (
         <section role="alert" className="border-4 border-[#D83A2E] bg-red-50 p-6">
           <h2 className="text-xl font-semibold text-[#8F2019]">Evaluation evidence unavailable</h2>

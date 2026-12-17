@@ -7,6 +7,8 @@ GET  /shadow-ai/laptops             laptops with AI on them, merged across sourc
 GET  /shadow-ai/evidence            every AI tool for one person or laptop: on the laptop, traffic, company seat, stance
 GET  /shadow-ai/tools               every known AI service with the organisation's stance on it
 PUT  /shadow-ai/tools/{service}     set or clear the stance on one service
+GET  /shadow-ai/unknown-apps        apps and hosts the sources saw that the catalogue does not know but look like AI
+POST /shadow-ai/unknown-apps/decide add one to the organisation's catalogue, count it as a known tool, mark it not AI, or undo
 POST /shadow-ai/findings/expected   mark a finding as expected, with a reason
 POST /shadow-ai/findings/reopen     undo that
 POST /shadow-ai/findings/nudge      email the person a finding is about
@@ -15,7 +17,8 @@ Checks, each from sources that already exist:
 - personal account: traffic to an approved tool whose company accounts sign in through Okta,
   by someone with no Okta sign-in to it in 30 days (proxy logs + Okta); or use of a tool, seen in
   traffic or installed on the person's laptop, by someone with no company seat (seat list + proxy
-  logs or a device inventory). Traffic plus no seat is confirmed.
+  logs or a device inventory). Traffic plus no seat is confirmed, unless the only traffic is from Defender for
+  Cloud Apps, which names the app but not the account or the requests: that stays likely.
 - leaver's seat: a company seat still held by someone who has left (seat list + Okta or Entra)
 - leaver's key: a vendor or gateway key owned by someone who has left (OpenAI or LiteLLM + Okta or Entra)
 - skips the gateway: direct calls to a model API while a LiteLLM gateway is in use (proxy logs + LiteLLM)
@@ -41,13 +44,14 @@ from sqlalchemy.orm import Session
 
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
-from api.routes.discovery_sources.catalog import SERVICES
+from api.routes.discovery_sources.catalog import SERVICES, Service, _app_name
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
 
 router = APIRouter(prefix="/shadow-ai", tags=["shadow-ai"], dependencies=[Depends(org_member)])
 
 _BY_KEY = {s.key: s for s in SERVICES}
+_CATALOGUE = frozenset(_BY_KEY)
 _BY_LABEL = {re.sub(r"[^a-z0-9]", "", s.label.lower()): s for s in SERVICES}
 _IP = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-f:]+:[0-9a-f:]*$", re.I)
 _SEVERITY = {"critical": 0, "high": 1, "medium": 2}
@@ -261,14 +265,19 @@ def _laptops_detail(laptops: List[Dict[str, Any]], svc: str) -> str:
     return f"Installed on {shown}, seen by {', '.join(sources)}"
 
 
+def _network_only(t: Dict[str, Any]) -> bool:
+    return set(t["sources"]) <= set(NETWORK_ONLY)
+
+
 def _laptop_traffic(s: Any, t: Dict[str, Any]) -> Dict[str, str]:
     where = sorted(t["laptops"])
     shown = ", ".join(where[:3]) + (f" and {len(where) - 3} more" if len(where) > 3 else "")
     n = t["requests"]
-    return {
-        "source": "devices", "title": "Laptop traffic",
-        "detail": f"{n} connection{'s' if n != 1 else ''} to {s.label}" + (f" from {shown}" if shown else "") + f", seen by {', '.join(sorted(hub_label(x) for x in t['sources']))}",
-    }
+    what = f"{n} connection{'s' if n != 1 else ''} to {s.label}" if n else f"Reached {s.label} in 30 days"
+    by = ", ".join(sorted(hub_label(x) for x in t["sources"]))
+    if _network_only(t):
+        return {"source": NETWORK_ONLY[0], "title": "Cloud Discovery", "detail": f"{what}, seen by {by}"}
+    return {"source": "devices", "title": "Laptop traffic", "detail": what + (f" from {shown}" if shown else "") + f", seen by {by}"}
 
 
 def _signed_in_detail(s: Any, a: Dict[str, Any]) -> str:
@@ -280,6 +289,8 @@ def _signed_in_detail(s: Any, a: Dict[str, Any]) -> str:
 
 _RANK = {"possible": 0, "likely": 1, "confirmed": 2}
 LAPTOP_SOURCES = ("jamf", "intune", "defender", "crowdstrike", "chrome", "fleet", "laptop_script", "osquery_agent")
+# Sources that see only network traffic, mapped to apps by the vendor: alone they make a finding likely, never confirmed.
+NETWORK_ONLY = ("defender_cloud_apps",)
 
 
 def _finding(key: str, kind: str, title: str, severity: str, confidence: str, subject: str, evidence: List[Dict[str, str]], verdict: str, **extra: Any) -> Dict[str, Any]:
@@ -350,7 +361,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
         for who, t in sorted(fleet.traffic.get(svc, {}).items()):
             email = people.resolve(who)
             if email and not fleet.holds(svc, email):
-                candidate(svc, who, email, "confirmed", [_laptop_traffic(s, t), no_seat])
+                candidate(svc, who, email, "likely" if _network_only(t) else "confirmed", [_laptop_traffic(s, t), no_seat])
         for who, by_svc in fleet.installs.items():
             email = people.resolve(who)
             if svc in by_svc and email and not fleet.holds(svc, email):
@@ -374,7 +385,9 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
         else:
             verdict = f"Likely a personal account: {s.label} is in use, but not through your company account. Work sent there is outside your agreement with {s.vendor}."
             confirm = (
-                f"Traffic from this person to {s.label} would confirm it." if fleet.compared(svc)
+                f"Cloud Discovery does not say which account was used. Proxy logs or a laptop source naming this person would confirm it."
+                if any(e["title"] == "Cloud Discovery" for e in c["evidence"])
+                else f"Traffic from this person to {s.label} would confirm it." if fleet.compared(svc)
                 else f"A {s.label} seat list, or a web gateway that reports the account's domain, would confirm it."
             )
         email = c["email"]
@@ -466,7 +479,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
     opened = {k for k in fleet.visits if (stance.get(k) or {}).get("status") == "not_allowed"}
     for key in sorted(set(seen) | set(installed) | talked | opened):
         s = _BY_KEY[key]
-        evidence = [{"source": a["source"], "title": hub_label(a["source"]), "detail": _seen_detail(a)} for a in seen[key] if a["source"] not in LAPTOP_SOURCES]
+        evidence = [{"source": a["source"], "title": hub_label(a["source"]), "detail": _seen_detail(a)} for a in seen[key] if a["source"] not in LAPTOP_SOURCES + NETWORK_ONLY]
         if installed[key]:
             evidence.append({"source": "devices", "title": "Laptops", "detail": _laptops_detail(installed[key], key)})
         for t in fleet.traffic.get(key, {}).values():
@@ -476,7 +489,12 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
             who = fleet.visits[key]
             browsers = sorted({b for bs in who.values() for b in bs})
             evidence.append({"source": "devices", "title": "Browsers", "detail": f"Opened in {', '.join(browsers)} by {len(who)} {'person' if len(who) == 1 else 'people'} in 30 days, seen by the browser extension"})
-        out.append(_finding(f"not_allowed:{key}", "not_allowed", f"{s.label} is in use, and you do not allow it", "high", "confirmed", s.label, evidence, f"Ask the people using {s.label} to stop, and block it at your gateway.", service=key))
+        only_network = (
+            not installed[key] and key not in opened and all(a["source"] in NETWORK_ONLY for a in seen[key]) and all(_network_only(t) for t in fleet.traffic.get(key, {}).values())
+        )
+        if not evidence:  # nobody named in Cloud Discovery: say what it saw of the app itself
+            evidence = [{"source": a["source"], "title": "Cloud Discovery", "detail": _seen_detail(a)} for a in seen[key] if a["source"] in NETWORK_ONLY]
+        out.append(_finding(f"not_allowed:{key}", "not_allowed", f"{s.label} is in use, and you do not allow it", "high", "likely" if only_network else "confirmed", s.label, evidence, f"Ask the people using {s.label} to stop, and block it at your gateway.", service=key))
 
     # People consenting to an AI app on their own, for an app the organisation has not approved.
     for a in assets:
@@ -539,6 +557,8 @@ def _seen_detail(a: Dict[str, Any]) -> str:
         return f"{m.get('requests', 0)} requests" + (f" by {m.get('distinct_users')} people" if m.get("distinct_users") else "")
     if a["source"] == "okta":
         return f"{m.get('distinct_users_30_days', 0)} people signed in through Okta in 30 days"
+    if a["source"] in NETWORK_ONLY:
+        return f"{m.get('people', 0)} people reached {', '.join(m.get('apps') or [a['name']])} in 30 days, seen by {hub_label(a['source'])}"
     if a["source"] == "entra":
         return f"{m.get('users_who_consented', 0)} people consented"
     if "seats" in m:
@@ -768,11 +788,14 @@ def _current(db: Session, org: str) -> Dict[str, Any]:
 
     facts = list(db.execute(text("SELECT source, facts_json FROM governance_source_facts WHERE org_id = :org"), {"org": org}).fetchall())
     facts += reports_as_facts(db, org) + agent_as_facts(db, org) + browser_facts(db, org)
+    _, matches = org_catalogue(db, org)
+    if matches:
+        facts = [(src, apply_org_matches(fj, matches)) for src, fj in facts]
     people, fleet = People(facts), Fleet(facts)
     stance = _stance(db, org)
     kinds = {r[0] for r in db.execute(text("SELECT DISTINCT kind FROM governance_integrations WHERE org_id = :org"), {"org": org}).fetchall()}
     findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet)
-    return {"assets": assets, "people": people, "fleet": fleet, "stance": stance, "kinds": kinds, "findings": findings}
+    return {"assets": assets, "people": people, "fleet": fleet, "stance": stance, "kinds": kinds, "findings": findings, "facts": facts}
 
 
 @router.get("")
@@ -807,7 +830,9 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
     resolved = [{"key": k, **v} for k, v in states.items() if k not in live and v["status"] == "open"]
     resolved.sort(key=lambda r: r["lastSeen"] or "", reverse=True)
     k = cur["kinds"]
+    unknown = unknown_with_states(db, org, cur)
     return {
+        "unknownApps": sum(1 for u in unknown if u["status"] == "open"),
         "findings": cur["findings"],
         "resolved": resolved[:100],
         "stories": stories(cur["findings"]),
@@ -852,8 +877,10 @@ def evidence_for(http: Request, person: Optional[str] = None, laptop: Optional[s
 @router.get("/tools")
 def list_tools(http: Request, db: Session = Depends(get_db)):
     hub._ensure_tables()
-    stance = _stance(db, _caller_org(http))
-    return [{"key": s.key, "label": s.label, "vendor": s.vendor, "category": s.category, "stance": stance.get(s.key)} for s in SERVICES]
+    org = _caller_org(http)
+    stance = _stance(db, org)
+    own, _ = org_catalogue(db, org)
+    return [{"key": s.key, "label": s.label, "vendor": s.vendor, "category": s.category, "stance": stance.get(s.key), "own": s.key in own} for s in [*SERVICES, *own.values()]]
 
 
 class StanceBody(BaseModel):
@@ -876,7 +903,7 @@ TENANT_HEADERS = {
 def set_tool(service_key: str, body: StanceBody, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
     hub._ensure_tables()
     org = _caller_org(http)
-    if service_key not in _BY_KEY:
+    if service_key not in _CATALOGUE and service_key not in org_catalogue(db, org)[0]:
         raise HTTPException(status_code=404, detail="Unknown AI service")
     if body.status == "limited" and not [t for t in body.teams if t.strip()]:
         raise HTTPException(status_code=422, detail="Name the teams it is approved for")
@@ -976,3 +1003,239 @@ def nudge(body: FindingAction, http: Request, db: Session = Depends(get_db), who
     send_in_background([to], "About an AI tool on your account", html)
     _set_state(db, org, body.key, who, nudged_at=_now())
     return {"key": body.key, "sentTo": to}
+
+
+# ---------------------------------------------------------------------------
+# Unknown apps: names the catalogue does not know that look like AI, and the organisation's own catalogue
+# ---------------------------------------------------------------------------
+
+CATEGORIES = ("chat", "dev", "meeting", "writing", "media", "local", "api", "platform")
+_REASON_ORDER = ("like", "category", "vendor", "api", "word", "host")
+
+
+def org_catalogue(db: Session, org: str) -> Tuple[Dict[str, Service], Dict[Tuple[str, str], str]]:
+    """The organisation's own tools, and its matches: (name | bundle | host, value) -> service key."""
+    own = {
+        r[0]: Service(r[0], r[1], r[2] or r[1], r[3], (), r"(?!)")
+        for r in db.execute(text("SELECT key, label, vendor, category FROM governance_org_tools WHERE org_id = :org"), {"org": org}).fetchall()
+    }
+    # shortcut: own tools join the module-wide label lookup; keys are random per organisation so none collide,
+    # but the dict only grows. Pass the lookup through detect() and friends if organisations add thousands.
+    _BY_KEY.update(own)
+    matches = {(r[0], r[1]): r[2] for r in db.execute(text("SELECT match_kind, value, service_key FROM governance_org_tool_matches WHERE org_id = :org"), {"org": org}).fetchall()}
+    return own, matches
+
+
+def org_hosts(db: Session, org: str) -> Dict[str, Service]:
+    """Hosts the organisation said belong to a tool, for reading proxy logs."""
+    _, matches = org_catalogue(db, org)
+    return {v: _BY_KEY[k] for (kind, v), k in matches.items() if kind == "host" and k in _BY_KEY}
+
+
+def _match(u: Dict[str, Any], matches: Dict[Tuple[str, str], str]) -> Optional[str]:
+    if u.get("host"):
+        parts = u["host"].split(".")
+        return next((matches[("host", ".".join(parts[i:]))] for i in range(len(parts) - 1) if ("host", ".".join(parts[i:])) in matches), None)
+    return matches.get(("bundle", (u.get("bundle") or "").lower())) or matches.get(("name", _app_name(u["name"])))
+
+
+def apply_org_matches(facts_json: str, matches: Dict[Tuple[str, str], str]) -> str:
+    """Unknown apps the organisation has since named become apps of that tool, so every check covers them."""
+    facts = json.loads(facts_json or "{}")
+    for d in facts.get("devices") or []:
+        keep = []
+        for u in d.get("unknown") or []:
+            svc = _match(u, matches)
+            if svc and all((a["service"], a.get("kind")) != (svc, u["kind"]) for a in d.setdefault("apps", [])):
+                d["apps"].append({"service": svc, "name": u["name"], "version": u.get("version"), "kind": u["kind"]})
+            elif not svc:
+                keep.append(u)
+        d["unknown"] = keep
+    # shortcut: a host matched here leaves the queue; its traffic is counted from the next proxy log upload.
+    facts["unknown_hosts"] = [h for h in facts.get("unknown_hosts") or [] if not _match(h, matches)]
+    # Cloud Discovery apps the organisation has named count as that tool's traffic straight away (matched by name).
+    keep = []
+    for u in facts.get("unknown_services") or []:
+        svc = _match({"name": u["name"]}, matches)
+        if svc:
+            facts.setdefault("traffic", []).extend({"device_id": None, "name": None, "user": p, "service": svc, "requests": 0} for p in u.get("users") or [])
+        else:
+            keep.append(u)
+    facts["unknown_services"] = keep
+    return json.dumps(facts)
+
+
+def unknown_apps(facts: List[tuple], fleet: Fleet) -> Dict[str, Dict[str, Any]]:
+    """Every unknown app and host across sources: what each source saw, on how many laptops and for whom."""
+    by_key = {k: lt for lt in fleet.laptops for k in lt["keys"]}
+    out: Dict[str, Dict[str, Any]] = {}
+
+    def entry(key: str, name: str, reason: str, like: Optional[str]) -> Dict[str, Any]:
+        e = out.setdefault(key, {"key": key, "names": defaultdict(int), "reason": reason, "like": like, "bundles": set(), "versions": set(), "publishers": set(), "hosts": set(), "sources": {}, "laptops": set(), "people": set()})
+        e["names"][name] += 1
+        if _REASON_ORDER.index(reason) < _REASON_ORDER.index(e["reason"]):
+            e["reason"], e["like"] = reason, like
+        e["like"] = e["like"] or like
+        return e
+
+    for source, facts_json in facts:
+        f = json.loads(facts_json or "{}")
+        for d in f.get("devices") or []:
+            if not d.get("unknown"):
+                continue
+            lt = next((by_key[k] for k in _laptop_keys({**d, "source": source}) if k in by_key), None)
+            laptop = lt["id"] if lt else f"{source}:{d.get('name') or d.get('serial')}"
+            for u in d["unknown"]:
+                e = entry("app:" + _app_name(u["name"]), u["name"], u["reason"], u.get("like"))
+                e["bundles"] |= {u["bundle"]} if u.get("bundle") else set()
+                e["versions"] |= {u["version"]} if u.get("version") else set()
+                e["publishers"] |= {u["publisher"]} if u.get("publisher") else set()
+                e["hosts"] |= {u["host"]} if u.get("host") else set()
+                s = e["sources"].setdefault(source, {"laptops": set(), "kinds": set(), "requests": 0})
+                s["laptops"].add(laptop)
+                s["kinds"].add(u["kind"])
+                s["requests"] += int(u.get("requests") or 0)
+                e["laptops"].add(laptop)
+                if d.get("user"):
+                    e["people"].add(d["user"].lower())
+        for u in f.get("unknown_services") or []:
+            e = entry("app:" + _app_name(u["name"]), u["name"], u["reason"], u.get("like"))
+            e["hosts"] |= set(u.get("hosts") or [])
+            s = e["sources"].setdefault(source, {"laptops": set(), "kinds": set(), "requests": 0})
+            s["kinds"].add("traffic")
+            s["requests"] += int(u.get("requests") or 0)
+            e["people"] |= {p.lower() for p in u.get("users") or []}
+        for h in f.get("unknown_hosts") or []:
+            e = entry("host:" + h["host"], h["host"], "host", None)
+            e["hosts"].add(h["host"])
+            s = e["sources"].setdefault(source, {"laptops": set(), "kinds": {"traffic"}, "requests": 0})
+            s["requests"] += int(h.get("requests") or 0)
+            e["people"] |= {u.lower() for u in h.get("users") or []}
+    return out
+
+
+def _unknown_out(e: Dict[str, Any], st: Dict[str, Any]) -> Dict[str, Any]:
+    like = _BY_KEY.get(e["like"] or "")
+    return {
+        "key": e["key"],
+        "name": max(e["names"].items(), key=lambda kv: kv[1])[0],
+        "kind": "host" if e["key"].startswith("host:") else "app",
+        "reason": e["reason"],
+        "like": {"key": like.key, "label": like.label, "vendor": like.vendor} if like else None,
+        "bundles": sorted(e["bundles"])[:5],
+        "versions": sorted(e["versions"])[-5:],
+        "publishers": sorted(e["publishers"])[:3],
+        "hosts": sorted(e["hosts"])[:5],
+        "sources": [
+            {"source": hub_label(src), "laptops": len(v["laptops"]), "kinds": sorted(v["kinds"]), "requests": v["requests"]}
+            for src, v in sorted(e["sources"].items())
+        ],
+        "laptops": len(e["laptops"]),
+        "people": len(e["people"]),
+        **st,
+    }
+
+
+def unknown_with_states(db: Session, org: str, cur: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The queue with what people decided. First and last seen are written on read, as findings are."""
+    found = unknown_apps(cur["facts"], cur["fleet"])
+    states = {
+        r[0]: {"status": r[1], "toolKey": r[2], "firstSeen": r[3], "lastSeen": r[4], "decidedBy": r[5], "decidedAt": r[6]}
+        for r in db.execute(
+            text("SELECT app_key, status, tool_key, first_seen, last_seen, decided_by, decided_at FROM governance_unknown_apps WHERE org_id = :org"), {"org": org}
+        ).fetchall()
+    }
+    now = _now()
+    for key in found:
+        if key in states:
+            db.execute(text("UPDATE governance_unknown_apps SET last_seen = :now WHERE org_id = :org AND app_key = :k"), {"now": now, "org": org, "k": key})
+            states[key]["lastSeen"] = now
+        else:
+            db.execute(
+                text("INSERT INTO governance_unknown_apps (id, org_id, app_key, status, first_seen, last_seen) VALUES (:id, :org, :k, 'open', :now, :now) ON CONFLICT DO NOTHING"),
+                {"id": str(uuid.uuid4()), "org": org, "k": key, "now": now},
+            )
+            states[key] = {"status": "open", "toolKey": None, "firstSeen": now, "lastSeen": now, "decidedBy": None, "decidedAt": None}
+    db.commit()
+    out = [_unknown_out(e, states[k]) for k, e in found.items()]
+    out.sort(key=lambda u: (-u["laptops"], -u["people"], u["name"].lower()))
+    return out
+
+
+@router.get("/unknown-apps")
+def list_unknown_apps(http: Request, db: Session = Depends(get_db)):
+    hub._ensure_tables()
+    org = _caller_org(http)
+    queue = unknown_with_states(db, org, _current(db, org))
+    return {"open": [u for u in queue if u["status"] == "open"], "notAi": [u for u in queue if u["status"] == "not_ai"], "categories": list(CATEGORIES)}
+
+
+class UnknownDecision(BaseModel):
+    key: str = Field(min_length=1, max_length=300)
+    action: Literal["add", "count", "not_ai", "reopen"]
+    label: Optional[str] = Field(default=None, max_length=120)
+    vendor: Optional[str] = Field(default=None, max_length=120)
+    category: Optional[str] = Field(default=None, max_length=20)
+    service_key: Optional[str] = Field(default=None, max_length=80)  # for count: the tool it is
+    stance: Optional[StanceBody] = None  # for add: the stance on the new tool
+
+
+@router.post("/unknown-apps/decide")
+def decide_unknown(body: UnknownDecision, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
+    hub._ensure_tables()
+    org = _caller_org(http)
+    by = getattr(who, "user_id", None)
+    now = _now()
+    if body.action == "reopen":
+        res = db.execute(
+            text("UPDATE governance_unknown_apps SET status = 'open', tool_key = NULL, decided_by = :by, decided_at = :now WHERE org_id = :org AND app_key = :k AND status = 'not_ai'"),
+            {"by": by, "now": now, "org": org, "k": body.key},
+        )
+        if not res.rowcount:
+            raise HTTPException(status_code=404, detail="Nothing marked not AI with that key")
+        db.commit()
+        return {"key": body.key, "status": "open"}
+    cur = _current(db, org)
+    item = next((u for u in unknown_with_states(db, org, cur) if u["key"] == body.key and u["status"] == "open"), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="That app is no longer waiting for a decision")
+    tool: Optional[str] = None
+    if body.action == "add":
+        label = (body.label or "").strip()
+        if not label:
+            raise HTTPException(status_code=422, detail="Name the tool")
+        if body.category not in CATEGORIES:
+            raise HTTPException(status_code=422, detail="Pick what kind of tool it is")
+        if body.stance and body.stance.status == "limited" and not [t for t in body.stance.teams if t.strip()]:
+            raise HTTPException(status_code=422, detail="Name the teams it is approved for")
+        tool = "org_" + uuid.uuid4().hex[:16]
+        db.execute(
+            text("INSERT INTO governance_org_tools (key, org_id, label, vendor, category, created_by, created_at) VALUES (:k, :org, :l, :v, :c, :by, :now)"),
+            {"k": tool, "org": org, "l": label, "v": (body.vendor or "").strip() or None, "c": body.category, "by": by, "now": now},
+        )
+    elif body.action == "count":
+        tool = body.service_key or (item["like"] or {}).get("key")
+        if not tool or (tool not in _CATALOGUE and tool not in org_catalogue(db, org)[0]):
+            raise HTTPException(status_code=422, detail="Say which known tool it is")
+    if tool:
+        values = [("host", h) for h in item["hosts"]] if item["kind"] == "host" else [("name", body.key.split(":", 1)[1])] + [("bundle", b.lower()) for b in item["bundles"]]
+        for kind, value in values:
+            res = db.execute(
+                text(
+                    "INSERT INTO governance_org_tool_matches (id, org_id, service_key, match_kind, value, created_by, created_at) "
+                    "VALUES (:id, :org, :s, :kind, :v, :by, :now) ON CONFLICT DO NOTHING"
+                ),
+                {"id": str(uuid.uuid4()), "org": org, "s": tool, "kind": kind, "v": value, "by": by, "now": now},
+            )
+            if not res.rowcount and kind != "bundle":
+                db.rollback()
+                raise HTTPException(status_code=409, detail="That name already belongs to another tool")
+    status = {"add": "added", "count": "counted", "not_ai": "not_ai"}[body.action]
+    db.execute(
+        text("UPDATE governance_unknown_apps SET status = :st, tool_key = :t, decided_by = :by, decided_at = :now WHERE org_id = :org AND app_key = :k"),
+        {"st": status, "t": tool, "by": by, "now": now, "org": org, "k": body.key},
+    )
+    db.commit()
+    if body.action == "add" and body.stance and body.stance.status:
+        set_tool(tool, body.stance, http, db, who)
+    return {"key": body.key, "status": status, "toolKey": tool}

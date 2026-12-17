@@ -537,7 +537,7 @@ test('prepares external evidence runs without conflating technical status and go
   await expect(table.getByText('Awaiting evidence').first()).toBeVisible()
   await expect(table.getByText('Insufficient').first()).toBeVisible()
   await expect(table.getByText('Review').first()).toBeVisible()
-  await expect(table.getByRole('link', { name: 'Open run run-reviewed' })).toHaveAttribute('href', '/tests/run-reviewed')
+  await expect(table.getByRole('link', { name: 'Open run run-reviewed' })).toHaveAttribute('href', '/tests/run-reviewed?system=system-1')
   await expect(table.getByText('Passed', { exact: true })).toHaveCount(0)
   await expect(table.getByText('Approved', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Run prepared. Evidence is still required before governance review.')).toBeVisible()
@@ -606,4 +606,44 @@ test('separates loading, server failure, and focused action failure states', asy
   const actionAlert = page.getByRole('alert').filter({ hasText: 'Run preparation is temporarily blocked.' })
   await expect(actionAlert).toContainText('Use an imported report or retry after the executor is connected.')
   await expect(actionAlert).toBeFocused()
+})
+
+const secondSystem = { ...governedSystem, id: 'system-2', name: 'Claims Triage Model' }
+
+test('names the system in a For system picker and switches it in place', async ({ page }) => {
+  await mockEvaluationWorkbench(page, {
+    systems: [governedSystem, secondSystem],
+    plans: [basePlan],
+    secondaryScope: { systemId: 'system-2', plans: [{ ...basePlan, id: 'plan-claims', systemId: 'system-2', name: 'Claims release check' }] },
+  })
+  await page.goto('/tests?system=system-1')
+
+  const picker = page.getByRole('combobox', { name: 'For system' })
+  await expect(picker).toContainText('Decisioning Agent')
+  await expect(page.getByLabel('Selected plan')).toContainText('Agent release assurance')
+
+  await picker.click()
+  await page.getByRole('option', { name: 'Claims Triage Model' }).click()
+  await expect(picker).toContainText('Claims Triage Model')
+  await expect(page).toHaveURL(/[?&]system=system-2/)
+  await expect(page.getByLabel('Selected plan')).toContainText('Claims release check')
+})
+
+test('opens the system a link names', async ({ page }) => {
+  await mockEvaluationWorkbench(page, {
+    systems: [governedSystem, secondSystem],
+    secondaryScope: { systemId: 'system-2', plans: [{ ...basePlan, id: 'plan-claims', systemId: 'system-2', name: 'Claims release check' }] },
+  })
+  await page.goto('/tests?system=system-2')
+
+  await expect(page.getByRole('combobox', { name: 'For system' })).toContainText('Claims Triage Model')
+  await expect(page.getByLabel('Selected plan')).toContainText('Claims release check')
+})
+
+test('names the run system as a link on run detail', async ({ page }) => {
+  await mockEvaluationWorkbench(page, { plans: [basePlan], runs: [reviewedRun], detailRun: reviewedRun })
+  await page.goto('/tests/run-reviewed?system=system-1')
+
+  await expect(page.getByRole('link', { name: 'System: Decisioning Agent' })).toHaveAttribute('href', '/systems/system-1')
+  await expect(page.getByRole('combobox', { name: 'For system' })).toHaveCount(0)
 })

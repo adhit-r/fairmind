@@ -15,6 +15,7 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
+import { ReportReviewQueue } from './ReportReviewQueue'
 import { usePackActions } from '@/lib/api/hooks/usePacks'
 import { usePolicyActions } from '@/lib/api/hooks/usePolicies'
 import { acceptOverride } from '@/lib/api/hooks/useApplicability'
@@ -25,7 +26,7 @@ export default function NeedsYouPage() {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const orgId = selectedOrg?.id ?? null
   const { user } = useSession()
-  const { items, loading, errors, reload: reloadAll, records } = useNeedsYou()
+  const { items, reportAssignments, loading, errors, reload: reloadAll, records } = useNeedsYou()
   const packActions = usePackActions()
   const policyActions = usePolicyActions(orgId)
 
@@ -43,7 +44,7 @@ export default function NeedsYouPage() {
 
   const visible = filter === 'all' ? items : items.filter((i) => i.kind === filter)
   const countsComplete = !loading && errors.length === 0
-  const showInbox = !countsComplete || items.length > 0
+  const showInbox = !countsComplete || items.length > 0 || !reportAssignments.data?.length
   const counts = (k: Kind) => items.filter((i) => i.kind === k).length
   const open = items.find((i) => i.id === openId) ?? null
 
@@ -100,6 +101,7 @@ export default function NeedsYouPage() {
           <Text color="secondary">Decisions, sign-offs, policies and the tasks assigned to you.</Text>
         </VStack>
 
+        {orgId && user && <ReportReviewQueue />}
 
         {message && <Banner status={message.status} title={message.text} isDismissable onDismiss={() => setMessage(null)} />}
         {errors.length > 0 && <Banner status="error" title="Some lists could not load" description={errors.join(' · ')} endContent={<Button label="Try again" size="sm" onClick={reloadAll} />} />}

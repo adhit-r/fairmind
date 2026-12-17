@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "url": { "type": "string", "description": "FairMind's browser report address" },
+    "token": { "type": "string", "description": "The organisation's browser token, from Shadow AI" },
+    "organisation": { "type": "string", "description": "The organisation's name, shown in the popup and the banner" },
+    "domains": { "type": "array", "items": { "type": "string" }, "description": "Company email domains" },
+    "workspaces": {
+      "type": "object",
+      "description": "Company workspace ids per site",
+      "properties": {
+        "chatgpt": { "type": "array", "items": { "type": "string" } },
+        "claude": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "banner": { "type": "boolean", "description": "Show a note on AI sites signed in with another account" },
+    "person": { "type": "string", "description": "The person's company email, filled in by device management" }
+  }
+}

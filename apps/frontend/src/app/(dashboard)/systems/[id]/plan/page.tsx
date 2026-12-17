@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { withPackSystem } from '@/lib/assurance/packScope'
 import { useParams, useSearchParams } from 'next/navigation'
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useOrg } from '@/context/OrgContext'
@@ -38,7 +39,7 @@ function BestCell({ cell }: { cell: Cell }) {
 }
 
 function PackWorkflows({ pack, system }: { pack: string; system: string }) {
-  const d = usePackDetail(pack)
+  const d = usePackDetail(pack, system)
   if (d.loading) return <p className="pb-3 pl-[46px] pr-[18px] text-[12.5px] text-[var(--fm-ink3)]">Loading workflows</p>
   if (d.error || d.data?.id !== pack) return <div className="px-[18px] pb-3"><ErrorNote message={d.error ?? 'The requested pack was not returned.'} onRetry={d.reload} /></div>
   const wfs = d.data.patterns.flatMap((p) => p.workflows)
@@ -46,7 +47,7 @@ function PackWorkflows({ pack, system }: { pack: string; system: string }) {
     <ul className="grid gap-1 pb-3 pl-[46px] pr-[18px] text-[12.5px]">
       {wfs.map((w) => (
         <li key={w.id} className="flex min-w-0 gap-2">
-          <Link href={`/compliance/workflows/${encodeURIComponent(w.id)}`} className="min-w-0 truncate hover:underline" title={w.name}>{w.name}</Link>
+          <Link href={withPackSystem(`/compliance/workflows/${encodeURIComponent(w.id)}`, system)} className="min-w-0 truncate hover:underline" title={w.name}>{w.name}</Link>
           <span className="flex-none text-[var(--fm-ink3)]">{lifecycleStage(w.stage)}</span>
         </li>
       ))}

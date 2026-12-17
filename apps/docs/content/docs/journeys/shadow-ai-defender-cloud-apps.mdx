@@ -1,0 +1,61 @@
+---
+title: Connect Defender for Cloud Apps to Shadow AI
+description: Read which AI apps Cloud Discovery saw in your traffic, and who reached them, with an app registration in Microsoft Entra ID.
+---
+
+Microsoft Defender for Cloud Apps groups your network traffic into apps through **Cloud Discovery**. FairMind reads that list once per sync, keeps the apps in its AI catalogue, and for each one keeps the people who reached it in the last 30 days. Apps not in the catalogue that Microsoft files under an AI category, or whose name or domain looks like AI, go to [Unknown apps](/docs/journeys/shadow-ai-unknown-apps) for a person to decide. Other apps are never stored.
+
+<Callout title="Early access">This source reads Microsoft Graph's Cloud Discovery API, which Microsoft publishes in beta only. It has not been run against a real Defender for Cloud Apps tenant yet; it is built and tested on the response shapes in Microsoft's documentation.</Callout>
+
+## What it can and cannot tell you
+
+| Cloud Discovery gives | Cloud Discovery does not give |
+| --- | --- |
+| Each AI app seen in the last 30 days, from Microsoft's app catalogue | Which account was used: company or personal |
+| The people who reached each app (user names, as your log source reports them) | How many requests each person made |
+| For the Defender for Endpoint stream, how many devices reached the app | Which device each person used |
+
+Because it sees traffic only, a finding that rests on Cloud Discovery alone is **Likely**, not **Confirmed**. Proxy logs or a laptop source (Defender for Endpoint, the laptop script, the agent) that name the same person confirm it. People in a report that anonymises user data are not read.
+
+## Before you start
+
+- A Defender for Cloud Apps licence, with Cloud Discovery receiving data: either log uploads or a log collector, or the Defender for Endpoint integration (Defender for Endpoint Plan 2 or Defender for Business, with **Settings › Endpoints › Advanced features › Microsoft Defender for Cloud Apps** turned on).
+- Someone who can grant admin consent in Microsoft Entra ID.
+
+## 1. Register an app in Entra ID
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com), open **Identity › Applications › App registrations** and press **New registration**. Name it, for example `FairMind Cloud Discovery`, choose **Accounts in this organizational directory only**, and leave the redirect address blank.
+2. Copy the **Application (client) ID** and the **Directory (tenant) ID** from the overview.
+
+## 2. Give it read access to Cloud Discovery
+
+1. Open **API permissions › Add a permission › Microsoft Graph › Application permissions**.
+2. Add **CloudApp-Discovery.Read.All**. It is the only permission this source needs, and it is read-only.
+3. Press **Grant admin consent for** your organisation and check that the status shows as granted.
+
+## 3. Create a client secret
+
+1. Open **Certificates & secrets › Client secrets › New client secret**, pick an expiry, and copy the **Value**. It is shown once.
+2. Set a reminder to replace it before it expires; syncs fail with "rejected the credentials" once it has.
+
+## 4. Connect it in FairMind
+
+1. Open **Inventory › Discovery**, go to the connect page, and choose **Defender for Cloud Apps** (search for it, or find it under **Gateways and traffic**).
+2. Enter the tenant ID and the application (client) ID, paste the client secret, pick how often FairMind reads it, and press **Connect and start watching**. The secret is stored encrypted and never shown again.
+3. To read it straight away, press **Sync now** on the source. Each sync reads every Cloud Discovery report (up to 50), the apps in each over the last 30 days, and the users of each AI app.
+
+## Check it
+
+- The source's last run lists the AI apps it found under **AI apps in Cloud Discovery and who reached them**.
+- On **Inventory › Shadow AI**, the **Seeing with** strip includes **Gateways and traffic**.
+- A finding raised from it shows a **Cloud Discovery** line, for example "Reached ChatGPT in 30 days, seen by Defender for Cloud Apps", and the evidence grid shows **Reached** in the traffic column.
+
+## Calls it makes
+
+All calls are `GET` requests to Microsoft Graph beta, with an app-only token for `https://graph.microsoft.com/.default`:
+
+| Call | What for |
+| --- | --- |
+| `/security/dataDiscovery/cloudAppDiscovery/uploadedStreams` | The Cloud Discovery reports, and whether each anonymises users |
+| `.../uploadedStreams/{id}/microsoft.graph.security.aggregatedAppsDetails(period=duration'P30D')` | The apps in a report over 30 days; FairMind keeps those in its AI catalogue, matched by domain, then by name, and AI-looking ones for Unknown apps. Sent with `Prefer: include-unknown-enum-members` so the newer AI categories come through |
+| `.../aggregatedAppsDetails(period=duration'P30D')/{appId}/users` | The people who reached one AI app |

@@ -1,0 +1,59 @@
+name: Eval runner image
+
+# Pushes apps/eval-runner to ghcr.io with an SBOM and provenance. The sandbox host pulls it by the
+# digest in the job summary; that digest goes in SANDBOX_RUNNER_DIGESTS and in the suite version's
+# runnerImageDigest (docs/operations/rootless-docker-sandbox.md, steps 10 and 11).
+# Runs on every published release, or by hand from the Actions tab.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/fairmind-eval-runner
+          tags: |
+            type=semver,pattern={{raw}}
+            type=sha,format=long
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/eval-runner
+          build-contexts: engines=apps/backend/src/application/services/eval_engines
+          platforms: linux/amd64   # the Lightsail host
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - name: Digest for the sandbox host
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/fairmind-eval-runner
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "### Eval runner image"
+            echo
+            echo "Pull: \`$IMAGE@$DIGEST\`"
+            echo
+            echo "SANDBOX_RUNNER_DIGESTS: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,6 @@
 'use client'
 
+import './noOpenUiDevtools'
 import './askBoard.css'
 import NextLink from 'next/link'
 import { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react'

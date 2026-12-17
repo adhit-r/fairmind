@@ -1,0 +1,193 @@
+'use client'
+
+import { z } from 'zod'
+
+import { apiClient, type ApiError } from '../api-client'
+import { API_ENDPOINTS } from '../endpoints'
+
+const technicalStatus = z.enum([
+  'awaiting_evidence', 'queued', 'leased', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled',
+])
+
+const attemptSchema = z.strictObject({
+  attemptNumber: z.number(),
+  technicalStatus,
+  workerType: z.string().nullable(),
+  leasedAt: z.string(),
+  lastHeartbeatAt: z.string(),
+  leaseExpiresAt: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  failureCode: z.string().nullable(),
+})
+
+const runJobsSchema = z.strictObject({
+  runId: z.string(),
+  serverTime: z.string(),
+  suites: z.array(z.strictObject({
+    suiteExecutionId: z.string(),
+    attemptCount: z.number(),
+    maxAttempts: z.number(),
+    attempts: z.array(attemptSchema),
+  })),
+  cancellations: z.array(z.strictObject({
+    scopeKind: z.enum(['run', 'suite']),
+    suiteExecutionId: z.string().nullable(),
+    requestedBy: z.string(),
+    requestedAt: z.string(),
+  })),
+})
+
+const targetVersionSchema = z.object({
+  id: z.string(),
+  targetKey: z.string(),
+  version: z.string(),
+  systemVersion: z.string(),
+  status: z.enum(['active', 'superseded', 'retired']),
+  createdAt: z.string(),
+  manifest: z.object({
+    inputs: z.record(z.string(), z.object({
+      kind: z.literal('content_digest'),
+      sha256: z.string(),
+      mediaType: z.string().nullable().optional(),
+      sizeBytes: z.number().nullable().optional(),
+    })),
+  }),
+})
+
+const lifecyclePhase = z.enum(['pre_deploy', 'realtime', 'post_deploy'])
+
+const planSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  targetVersionId: z.string(),
+  status: z.enum(['draft', 'active', 'archived']),
+  lifecyclePhases: z.array(lifecyclePhase).optional(),
+  deliveryMode: z.string().optional(),
+  suites: z.array(z.object({ suiteVersionId: z.string() })).optional(),
+})
+
+const suiteVersionSchema = z.object({
+  id: z.string(),
+  requiredInputRoles: z.array(z.string()),
+})
+
+const runSummarySchema = z.object({
+  id: z.string(),
+  planId: z.string(),
+  technicalStatus: technicalStatus,
+  evidenceOutcome: z.string(),
+  createdAt: z.string(),
+})
+
+const artifactStateSchema = z.strictObject({
+  sha256: z.string(),
+  mediaType: z.string(),
+  sizeBytes: z.number(),
+  state: z.enum(['quarantined', 'available', 'rejected']),
+  rejectionReason: z.string().nullable(),
+  createdAt: z.string(),
+  availableAt: z.string().nullable(),
+})
+
+export type RunJobs = z.infer<typeof runJobsSchema>
+export type SuiteAttempt = z.infer<typeof attemptSchema>
+export type TargetVersion = z.infer<typeof targetVersionSchema>
+export type EvaluationPlanSummary = z.infer<typeof planSchema>
+export type LifecyclePhase = z.infer<typeof lifecyclePhase>
+export type EvaluationRunSummary = z.infer<typeof runSummarySchema>
+export type ArtifactState = z.infer<typeof artifactStateSchema>
+
+export class AssuredRequestError extends Error {
+  constructor(readonly apiError: ApiError | undefined, fallback: string) {
+    super(apiError?.message || fallback)
+    this.name = 'AssuredRequestError'
+  }
+  get status() { return this.apiError?.status }
+  get code() { return this.apiError?.code ?? this.apiError?.detailCode }
+  get reasonCode() { return this.apiError?.reasonCode }
+}
+
+async function read<T>(endpoint: string, schema: z.ZodType<T>, fallback: string): Promise<T> {
+  const response = await apiClient.get<unknown>(endpoint)
+  if (!response.success) throw new AssuredRequestError(response.apiError, fallback)
+  return schema.parse(response.data)
+}
+
+export function fetchRunJobs(orgId: string, systemId: string, runId: string) {
+  return read(API_ENDPOINTS.aiGovernance.evaluationV2RunJobs(orgId, systemId, runId), runJobsSchema,
+    'Unable to load the run jobs.')
+}
+
+export function fetchTargetVersions(orgId: string, systemId: string) {
+  return read(API_ENDPOINTS.aiGovernance.evaluationV2TargetVersions(orgId, systemId), z.array(targetVersionSchema),
+    'Unable to load the system inputs.')
+}
+
+export function fetchPlans(orgId: string, systemId: string) {
+  return read(API_ENDPOINTS.aiGovernance.evaluationV2Plans(orgId, systemId), z.array(planSchema),
+    'Unable to load the evaluation plans.')
+}
+
+/** Each suite version's required input roles, by id. */
+export async function fetchSuiteInputRoles(orgId: string) {
+  const suites = await read(API_ENDPOINTS.aiGovernance.evaluationV2SuiteVersions(orgId), z.array(suiteVersionSchema),
+    'Unable to load the evaluation suites.')
+  return new Map(suites.map((suite) => [suite.id, suite.requiredInputRoles]))
+}
+
+/** Start a manual run of one plan; the server's preflight decides whether it may start. */
+export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase) {
+  const response = await apiClient.post<unknown>(
+    API_ENDPOINTS.aiGovernance.evaluationV2PlanRuns(orgId, systemId, planId),
+    { trigger: 'manual', lifecyclePhase: phase },
+    { headers: { 'Idempotency-Key': crypto.randomUUID() } },
+  )
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'The run did not start.')
+  return z.object({ id: z.string() }).parse(response.data)
+}
+
+export function fetchRunSummaries(orgId: string, systemId: string) {
+  return read(API_ENDPOINTS.aiGovernance.evaluationV2Runs(orgId, systemId), z.array(runSummarySchema),
+    'Unable to load the evaluation runs.')
+}
+
+export function lookupArtifacts(orgId: string, digests: string[]) {
+  const query = digests.map((digest) => `sha256=${encodeURIComponent(digest)}`).join('&')
+  return read(`${API_ENDPOINTS.aiGovernance.evaluationV2Artifacts(orgId)}?${query}`, z.array(artifactStateSchema),
+    'Unable to read the input scan state.')
+}
+
+export async function cancelEvaluation(
+  scope: { orgId: string; workspaceId: string; systemId: string; runId: string },
+  body: { scopeKind: 'run' | 'suite'; suiteExecutionId?: string; reason: string },
+) {
+  const response = await apiClient.post<unknown>(
+    API_ENDPOINTS.aiGovernance.evaluationV2Cancellations(scope.orgId, scope.workspaceId, scope.systemId, scope.runId),
+    body,
+    { headers: { 'Idempotency-Key': crypto.randomUUID() } },
+  )
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'The cancellation was not recorded.')
+}
+
+const uploadSchema = z.object({
+  sha256: z.string(),
+  state: z.enum(['quarantined', 'available']),
+})
+
+/** Upload one CSV or JSON input; the server scans it and admits or rejects it in the same request. */
+export async function uploadArtifact(orgId: string, file: File) {
+  const mediaType = file.name.toLowerCase().endsWith('.json') ? 'application/json' : 'text/csv'
+  const response = await apiClient.post<unknown>(
+    API_ENDPOINTS.aiGovernance.evaluationV2Artifacts(orgId),
+    file,
+    { headers: { 'Content-Type': mediaType }, timeout: 60_000 },
+  )
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'The upload did not finish.')
+  return uploadSchema.parse(response.data)
+}
+
+export async function sha256Hex(file: Blob): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}

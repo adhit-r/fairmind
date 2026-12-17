@@ -23,9 +23,11 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
+
+from config.migration_integrity import bind_postgresql_engine_search_path
 
 from src.application.ports.evaluation_cancellation import (
     CancellationRecord,
@@ -45,6 +47,7 @@ from src.application.ports.evaluation_worker_queue import (
     AdmittedWorkerEvidence,
     CompletionReceipt,
     HeartbeatReceipt,
+    InputGrant,
     JobTransitionReceipt,
     LeaseCredential,
     WorkerLease,
@@ -53,7 +56,16 @@ from src.application.ports.evaluation_worker_queue import (
 )
 from src.application.ports.evidence_admission import EvidenceAdmissionScope
 from src.domain.assurance.evaluation_v2 import canonical_json
-from src.domain.assurance.evidence_passport_v2 import MAX_PASSPORT_BYTES
+from src.domain.assurance.evidence_passport_v2 import (
+    MAX_PASSPORT_BYTES,
+    EvidencePassportV2ValidationError,
+    evidence_passport_v2_content_hash,
+    normalize_evidence_passport_v2,
+    parse_evidence_passport_v2,
+)
+from src.infrastructure.db.repositories.evaluation_artifact_repository import (
+    SqlAlchemyEvaluationArtifactRepository,
+)
 from src.infrastructure.db.repositories.evaluation_audit_chain import (
     EvaluationAuditAppend,
     append_evaluation_audit_event,
@@ -64,6 +76,7 @@ _WORKER_FORBIDDEN = "No active worker identity is bound to this service principa
 _WORKER_INACTIVE = "The bound worker identity is not active."
 _LEASE_LOST = "The lease is expired, superseded, foreign, or no longer active."
 _JOB_CANCELLED = "The evaluation job was cancelled."
+_INPUT_UNAVAILABLE = "The requested input is not an available artifact of this job."
 _EVIDENCE_REJECTED = "The signed completion evidence was rejected."
 _PERSISTENCE_ERROR = "The worker queue could not complete the requested operation."
 _LEASE_EXPIRED_CODE = "worker_lease_expired"
@@ -82,6 +95,12 @@ _OUTCOME_PRIORITY = (
 )
 _AUDIT_RESOURCE = "evaluation_suite_attempt"
 _CLAIM_CANDIDATE_RUNS = 10
+# One sweep at a time across every process; the transaction-scoped lock is
+# released on commit, rollback, or a dropped connection.
+_RECOVERY_SWEEP_LOCK = (
+    "SELECT pg_catalog.pg_try_advisory_xact_lock("
+    "pg_catalog.hashtextextended('fairmind:evaluation-worker-recovery:v1', 0))"
+)
 
 EvidenceAdmitter = Callable[..., AdmittedWorkerEvidence]
 
@@ -128,6 +147,34 @@ def _lease_token_hash(raw_token: object) -> str:
     if not isinstance(raw_token, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", raw_token) is None:
         raise WorkerQueueError("lease_lost", _LEASE_LOST)
     return hashlib.sha256(raw_token.encode("ascii")).hexdigest()
+
+
+def build_worker_session_factory(
+    database_url: str,
+    *,
+    trusted_schema: str | None,
+    connect_timeout_seconds: int,
+    statement_timeout_ms: int,
+    lock_timeout_ms: int,
+) -> sessionmaker:
+    """Worker-route sessions: short connect timeout, per-transaction statement/lock caps."""
+
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        connect_args={"connect_timeout": int(connect_timeout_seconds)},
+    )
+    if trusted_schema is not None:
+        bind_postgresql_engine_search_path(engine, trusted_schema)
+    # Transaction-local, so a pooled server connection never keeps the caps.
+    caps = (
+        "SELECT pg_catalog.set_config('statement_timeout', "
+        f"'{int(statement_timeout_ms)}', true), "
+        f"pg_catalog.set_config('lock_timeout', '{int(lock_timeout_ms)}', true)"
+    )
+    event.listen(engine, "begin", lambda connection: connection.exec_driver_sql(caps))
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 def _require_postgresql(session: Session) -> None:
@@ -322,8 +369,8 @@ def _project_run(session: Session, *, org_id: str, run_id: str, now: datetime) -
     suites = session.execute(
         text(
             "SELECT technical_status, evidence_result_status, started_at, "
-            "failure_code, failure_message, evidence_run_id, admission_status "
-            "FROM governance_evaluation_run_suite_executions "
+            "failure_code, failure_message, evidence_run_id, admission_status, "
+            "attempt_count FROM governance_evaluation_run_suite_executions "
             "WHERE run_id=:run_id AND org_id=:org_id ORDER BY ordinal, id"
         ),
         {"run_id": run_id, "org_id": org_id},
@@ -333,14 +380,20 @@ def _project_run(session: Session, *, org_id: str, run_id: str, now: datetime) -
     technical = next(status for status in priority if status in states)
     results = {row["evidence_result_status"] for row in suites}
     outcome = next((status for status in _OUTCOME_PRIORITY if status in results), "passed")
+    # Mirrors the 013o run guard: a failed, timed-out or cancelled worker job
+    # never receives a link, so only the other suites must be linked.
     unlinked = any(
-        row["evidence_run_id"] is None
-        or row["admission_status"] in {"pending", "rejected", "trust_error"}
+        (row["evidence_run_id"] is None
+         or row["admission_status"] in {"pending", "rejected", "trust_error"})
+        and not (
+            int(row["attempt_count"]) > 0
+            and row["technical_status"] in {"failed", "timed_out", "cancelled"}
+            and row["evidence_run_id"] is None
+        )
         for row in suites
     )
-    # ponytail: under the frozen 013b guard a non-pending outcome needs every
-    # suite linked and a started run cannot regress; keep the last legal
-    # projection until migration 013n relaxes both rules.
+    # ponytail: a started run still cannot regress under the 013a transition
+    # table; keep the last legal projection until running -> queued exists.
     if (outcome != "pending" and unlinked) or not session.scalar(
         text("SELECT fairmind_run_state_transition_allowed(:old, :new)"),
         {"old": run["technical_status"], "new": technical},
@@ -796,6 +849,55 @@ class PostgresEvaluationWorkerQueue:
 
         return self._transaction(operation)
 
+    def resolve_input(
+        self,
+        principal: WorkerQueuePrincipal,
+        credential: LeaseCredential,
+        role: str,
+    ) -> InputGrant:
+        """Only a running lease reads inputs, and only the digests its envelope froze."""
+
+        def operation(session: Session) -> InputGrant:
+            row, now = self._locked_live_attempt(
+                session, principal, credential, frozenset({"running"})
+            )
+            envelope = _stored_envelope(session.scalar(
+                text("SELECT envelope_json FROM governance_evaluation_runs "
+                     "WHERE id=:run_id AND org_id=:org_id"), row,
+            )).to_dict()
+            suite = next(
+                (item for item in envelope.get("suites") or []
+                 if isinstance(item, dict)
+                 and item.get("suiteExecutionId") == row["suite_execution_id"]),
+                {},
+            )
+            inputs = suite.get("inputs")
+            descriptor = inputs.get(role) if isinstance(inputs, dict) else None
+            digest = descriptor.get("sha256") if isinstance(descriptor, dict) else None
+            artifact = (
+                SqlAlchemyEvaluationArtifactRepository(session).find(
+                    organization_id=principal.organization_id, sha256=digest
+                )
+                if isinstance(digest, str) else None
+            )
+            if (
+                artifact is None
+                or artifact.state != "available"
+                or descriptor.get("mediaType", artifact.media_type) != artifact.media_type
+            ):
+                raise WorkerQueueError("input_unavailable", _INPUT_UNAVAILABLE)
+            _append_worker_audit(
+                session,
+                principal=principal,
+                action="evaluation_v2.worker.input_granted",
+                attempt_id=credential.attempt_id,
+                details={"role": role, "sha256": digest, "artifactId": artifact.artifact_id},
+                now=now,
+            )
+            return InputGrant(role, digest, artifact.media_type, artifact.size_bytes)
+
+        return self._transaction(operation)
+
     def fail(
         self,
         principal: WorkerQueuePrincipal,
@@ -880,8 +982,12 @@ class PostgresEvaluationWorkerQueue:
             # Evidence admission and link reads take the org lock; taking it
             # before the arbiter keeps one lock order with every org mutation.
             _lock_organization(session, principal.organization_id)
-            row, _now = self._locked_live_attempt(
-                session, principal, credential, frozenset({"running"})
+            supplied_hash = _lease_token_hash(credential.raw_token)
+            row = self._lock_attempt_scope(session, principal, credential)
+            if row["technical_status"] == "succeeded":
+                return self._replay_completion(session, row, supplied_hash, raw)
+            self._require_live(
+                row, supplied_hash, _database_now(session), frozenset({"running"})
             )
             try:
                 evidence = self._evidence_admitter(
@@ -895,6 +1001,7 @@ class PostgresEvaluationWorkerQueue:
                     actor_id=principal.principal_subject,
                     raw_passport=raw,
                     not_before=_stored_datetime(row["started_at"]),
+                    attempt_id=credential.attempt_id,
                 )
             except EvaluationWorkbenchError as error:
                 raise WorkerQueueError("evidence_rejected", _EVIDENCE_REJECTED) from error
@@ -921,13 +1028,15 @@ class PostgresEvaluationWorkerQueue:
                     "UPDATE governance_evaluation_suite_attempts "
                     "SET technical_status='succeeded', completed_at=:now, updated_at=:now, "
                     "evidence_run_id=:evidence_run_id, "
-                    "passport_revision_id=:passport_revision_id "
+                    "passport_revision_id=:passport_revision_id, "
+                    "suite_evidence_link_id=:suite_evidence_link_id "
                     "WHERE id=:attempt_id AND org_id=:org_id AND technical_status='running'"
                 ),
                 {
                     "now": _iso(completed_at),
                     "evidence_run_id": evidence.evidence_run_id,
                     "passport_revision_id": evidence.passport_revision_id,
+                    "suite_evidence_link_id": evidence.suite_evidence_link_id,
                     "attempt_id": credential.attempt_id,
                     "org_id": row["org_id"],
                 },
@@ -970,6 +1079,60 @@ class PostgresEvaluationWorkerQueue:
 
         return self._transaction(operation)
 
+    @staticmethod
+    def _replay_completion(
+        session: Session,
+        row: Mapping[str, Any],
+        supplied_hash: str,
+        raw: bytes,
+    ) -> CompletionReceipt:
+        """An exact retry after commit returns the stored receipt and never mutates.
+
+        It needs the same token, a still-active worker, and the same Passport content.
+        """
+
+        if (
+            not hmac.compare_digest(str(row["lease_token_hash"]), supplied_hash)
+            or row["worker_status"] != "active"
+        ):
+            raise WorkerQueueError("lease_lost", _LEASE_LOST)
+        try:
+            content_hash = evidence_passport_v2_content_hash(
+                normalize_evidence_passport_v2(parse_evidence_passport_v2(raw))
+            )
+        except EvidencePassportV2ValidationError:
+            raise WorkerQueueError("lease_lost", _LEASE_LOST) from None
+        stored = session.execute(
+            text(
+                "SELECT attempt.completed_at, attempt.evidence_run_id, "
+                "attempt.passport_revision_id, link.id AS link_id, link.admission_id, "
+                "revision.canonical_content_hash, suite.evidence_result_status "
+                "FROM governance_evaluation_suite_attempts AS attempt "
+                "JOIN governance_evaluation_suite_evidence_links AS link "
+                "ON link.id=attempt.suite_evidence_link_id AND link.org_id=attempt.org_id "
+                "JOIN governance_evidence_passport_revisions AS revision "
+                "ON revision.id=attempt.passport_revision_id AND revision.org_id=attempt.org_id "
+                "JOIN governance_evaluation_run_suite_executions AS suite "
+                "ON suite.id=attempt.suite_execution_id AND suite.org_id=attempt.org_id "
+                "WHERE attempt.id=:attempt_id AND attempt.org_id=:org_id"
+            ),
+            {"attempt_id": row["attempt_id"], "org_id": row["org_id"]},
+        ).mappings().one_or_none()
+        if stored is None or not hmac.compare_digest(
+            str(stored["canonical_content_hash"]), content_hash
+        ):
+            raise WorkerQueueError("lease_lost", _LEASE_LOST)
+        return CompletionReceipt(
+            attempt_id=str(row["attempt_id"]),
+            suite_execution_id=str(row["suite_execution_id"]),
+            admission_id=str(stored["admission_id"]),
+            evidence_run_id=str(stored["evidence_run_id"]),
+            passport_revision_id=str(stored["passport_revision_id"]),
+            suite_evidence_link_id=str(stored["link_id"]),
+            evidence_result_status=str(stored["evidence_result_status"]),
+            completed_at=_stored_datetime(stored["completed_at"]),
+        )
+
     # ----------------------------------------------------------- expiry sweep
 
     def recover_expired(self, organization_id: str, *, limit: int = 100) -> int:
@@ -994,6 +1157,34 @@ class PostgresEvaluationWorkerQueue:
             )
             for run_id in run_ids
         )
+
+    def recover_all_expired(self, *, limit: int = 100) -> int | None:
+        """Recover every tenant's expired leases; None if another sweep holds the lock."""
+
+        bounded = max(1, min(int(limit), 1000))
+        session = self._session_factory()
+        try:
+            _require_postgresql(session)
+            with session.begin():
+                if session.scalar(text(_RECOVERY_SWEEP_LOCK)) is not True:
+                    return None
+                org_ids = session.execute(
+                    text(
+                        "SELECT DISTINCT org_id FROM governance_evaluation_suite_attempts "
+                        "WHERE technical_status IN ('leased', 'running') "
+                        "AND lease_expires_at::TIMESTAMPTZ <= pg_catalog.clock_timestamp() "
+                        "ORDER BY org_id LIMIT :limit"
+                    ),
+                    {"limit": bounded},
+                ).scalars().all()
+                # Each run recovers in its own transaction; this one only holds the lock.
+                return sum(self.recover_expired(org_id, limit=bounded) for org_id in org_ids)
+        except WorkerQueueError:
+            raise
+        except SQLAlchemyError as error:
+            raise WorkerQueueError("queue_persistence_error", _PERSISTENCE_ERROR) from error
+        finally:
+            session.close()
 
     @staticmethod
     def _recover_run(session: Session, org_id: str, run_id: str) -> int:
@@ -1228,6 +1419,7 @@ class PostgresEvaluationCancellationRepository:
 
 __all__ = [
     "EvidenceAdmitter",
+    "build_worker_session_factory",
     "PostgresEvaluationCancellationRepository",
     "PostgresEvaluationWorkerQueue",
     "lock_run_arbiter",

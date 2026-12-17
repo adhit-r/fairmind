@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -122,11 +123,26 @@ def _running(factory, **kwargs):
     return scenario, worker_id, queue, principal, lease
 
 
+def _latest_attempt(factory, suite_execution_id: str) -> str | None:
+    with factory() as session:
+        row = session.execute(
+            text("SELECT id FROM governance_evaluation_suite_attempts "
+                 "WHERE suite_execution_id=:id ORDER BY attempt_number DESC LIMIT 1"),
+            {"id": suite_execution_id},
+        ).one_or_none()
+    return None if row is None else str(row[0])
+
+
 def _passport(factory, scenario, suite_execution_id, *, binding=None, result=None,
-              artifacts=False) -> bytes:
+              artifacts=False, attempt="latest") -> bytes:
+    """Signed by the scenario evaluator for the suite's latest attempt unless told otherwise."""
     ordinal = next(index for index, row in enumerate(scenario.suite_executions)
                    if str(row["id"]) == suite_execution_id)
     payload, _ = _signed_passport(scenario, suite_ordinal=ordinal, result=result)
+    if attempt == "latest":
+        attempt = _latest_attempt(factory, suite_execution_id)
+    if attempt is not None:
+        payload["passportId"] = attempt
     if not artifacts:
         payload["artifacts"] = []
     now = _database_now(factory)
@@ -243,6 +259,7 @@ def test_signed_completion_moves_attempt_suite_and_run_to_succeeded(factory) -> 
     assert attempt["evidence_run_id"] == suite["evidence_run_id"] == receipt.evidence_run_id
     assert attempt["passport_revision_id"] == suite["passport_revision_id"]
     assert attempt["passport_revision_id"] == receipt.passport_revision_id
+    assert attempt["suite_evidence_link_id"] == receipt.suite_evidence_link_id
     assert suite["admission_status"] == "verified"
     assert suite["linked_by"] == principal.principal_subject
     assert _graph_counts(factory, scenario) == {key: 1 for key in EMPTY_GRAPH}
@@ -250,10 +267,21 @@ def test_signed_completion_moves_attempt_suite_and_run_to_succeeded(factory) -> 
     with factory() as session:
         verify_evaluation_audit_chain(session, org_id=scenario.org_id)
 
-    for operation in ("start", "heartbeat", "fail", "complete"):
+    # An exact retry after commit returns the stored receipt without a mutation.
+    assert queue.complete(principal, lease.credential, raw) == receipt
+    for operation in ("start", "heartbeat", "fail"):
         with pytest.raises(WorkerQueueError) as caught:
             _call(queue, operation, principal, lease.credential, raw)
         assert caught.value.code == "lease_lost"
+    for caller, credential, passport in (
+        (principal, lease.credential, _passport(factory, scenario, lease.suite_execution_id)),
+        (principal, LeaseCredential(lease.credential.attempt_id, "B" * 43), raw),
+        (WorkerQueuePrincipal(scenario.org_id, f"service:foreign:{uuid.uuid4()}"),
+         lease.credential, raw),
+    ):
+        with pytest.raises(WorkerQueueError) as changed:
+            queue.complete(caller, credential, passport)
+        assert changed.value.code == "lease_lost"
     assert _graph_counts(factory, scenario) == {key: 1 for key in EMPTY_GRAPH}
     assert _audits(factory, scenario.org_id, "evaluation_v2.worker.completion_succeeded") == 1
 
@@ -328,11 +356,6 @@ def test_running_expiry_times_out_and_leased_expiry_requeues(factory) -> None:
         "failure_code"] is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs migration 013n: the frozen 013b run guard requires every suite link "
-    "for a non-pending outcome, so an unlinked failed suite cannot terminalize its run",
-)
 def test_explicit_failure_of_the_only_suite_terminalizes_the_run(factory) -> None:
     _scenario, _, queue, principal, lease = _running(factory)
     queue.fail(principal, lease.credential, "worker_execution_failed")
@@ -430,7 +453,13 @@ def test_stale_prior_attempt_token_and_passport_cannot_complete_a_retry(factory)
     with pytest.raises(WorkerQueueError) as stale_evidence:
         queue.complete(principal, retry.credential, stale_passport)
     assert stale_evidence.value.code == "evidence_rejected"
-    assert stale_evidence.value.__cause__.code == "evidence_chronology_invalid"
+    assert stale_evidence.value.__cause__.code == "worker_completion_attempt_mismatch"
+    # Renamed for the retry, the old result still predates the retry's start.
+    renamed = json.loads(stale_passport)
+    renamed["passportId"] = retry.credential.attempt_id
+    with pytest.raises(WorkerQueueError) as predated:
+        queue.complete(principal, retry.credential, _resign(renamed, scenario.signing))
+    assert predated.value.__cause__.code == "evidence_chronology_invalid"
     assert _graph_counts(factory, scenario) == EMPTY_GRAPH
 
     queue.complete(principal, retry.credential, _passport(factory, scenario, suite_id))
@@ -583,7 +612,7 @@ def test_ordinary_admission_and_link_cannot_finalize_a_worker_job(factory, stage
         assert _states(factory, lease.credential.attempt_id)[:2] == (stage, stage)
 
 
-def test_expiry_closes_an_orphaned_attempt_without_wedging_the_org(factory) -> None:
+def test_013o_refuses_evidence_for_a_worker_suite_outside_its_attempt(factory) -> None:
     scenario, worker_id, queue, principal = _job(factory, suite_count=2)
     orphan_suite, sibling = (str(row["id"]) for row in scenario.suite_executions)
     attempt_id = _insert_attempt(factory, scenario=scenario, worker_id=worker_id,
@@ -592,28 +621,49 @@ def test_expiry_closes_an_orphaned_attempt_without_wedging_the_org(factory) -> N
     _project_leased_run(factory, scenario)
     queue.start(principal, LeaseCredential(attempt_id, "A" * 43))
     started_at = _row(factory, "governance_evaluation_suite_attempts", attempt_id)["started_at"]
-    # Reproduce a suite finalized outside its lease by the pre-guard ordinary path.
-    with factory.begin() as session:
-        admit_worker_completion_evidence(
-            SqlAlchemyEvaluationWorkbenchUnitOfWork(session),
-            EvidenceAuthenticityService(Ed25519EvidenceVerifier()),
-            scope=EvidenceAdmissionScope(scenario.org_id, scenario.system_id,
-                                         scenario.run_id, orphan_suite),
-            actor_id=scenario.actor_id,
-            raw_passport=_passport(factory, scenario, orphan_suite),
-            not_before=datetime.fromisoformat(started_at.replace("Z", "+00:00")),
-        )
-    assert _states(factory, attempt_id)[:2] == ("running", "succeeded")
+    # The pre-013o side door: verify and link without completing the attempt.
+    with pytest.raises(Exception, match="requires its succeeded attempt"):
+        with factory.begin() as session:
+            admit_worker_completion_evidence(
+                SqlAlchemyEvaluationWorkbenchUnitOfWork(session),
+                EvidenceAuthenticityService(Ed25519EvidenceVerifier()),
+                scope=EvidenceAdmissionScope(scenario.org_id, scenario.system_id,
+                                             scenario.run_id, orphan_suite),
+                actor_id=scenario.actor_id,
+                raw_passport=_passport(factory, scenario, orphan_suite),
+                not_before=datetime.fromisoformat(started_at.replace("Z", "+00:00")),
+                attempt_id=attempt_id,
+            )
+    assert _states(factory, attempt_id)[:2] == ("running", "running")
+    assert _graph_counts(factory, scenario) == EMPTY_GRAPH
     _sleep_past_expiry(factory, attempt_id)
 
     assert queue.recover_expired(scenario.org_id) == 1
 
-    attempt = _row(factory, "governance_evaluation_suite_attempts", attempt_id)
-    assert (attempt["technical_status"], attempt["failure_code"]) == (
-        "timed_out", "worker_lease_expired")
-    assert _states(factory, attempt_id)[1] == "succeeded"
+    assert _states(factory, attempt_id)[:2] == ("timed_out", "timed_out")
     lease = queue.claim(principal)
     assert lease is not None and lease.suite_execution_id == sibling
+
+
+def test_013o_refuses_a_completion_linked_by_another_principal(factory) -> None:
+    scenario, _, _, principal, lease = _running(factory)
+    authenticity = EvidenceAuthenticityService(Ed25519EvidenceVerifier())
+
+    def foreign_admitter(session, **arguments):
+        # Admission and link recorded under a human, not the attempt's worker.
+        arguments["actor_id"] = scenario.actor_id
+        return admit_worker_completion_evidence(
+            SqlAlchemyEvaluationWorkbenchUnitOfWork(session), authenticity, **arguments)
+
+    queue = PostgresEvaluationWorkerQueue(factory, evidence_admitter=foreign_admitter)
+    with pytest.raises(WorkerQueueError) as caught:
+        queue.complete(principal, lease.credential,
+                       _passport(factory, scenario, lease.suite_execution_id))
+
+    assert caught.value.code == "queue_persistence_error"
+    assert "bind its attempt, worker" in str(caught.value.__cause__)
+    assert _states(factory, lease.credential.attempt_id) == ("running",) * 3
+    assert _graph_counts(factory, scenario) == EMPTY_GRAPH
 
 
 # -------------------------------------------------------- Passport v2 binding
@@ -667,10 +717,15 @@ def test_replayed_passport_cannot_complete_another_job(factory) -> None:
     with pytest.raises(WorkerQueueError) as replay:
         queue.complete(principal, second.credential, raw)
     assert replay.value.code == "evidence_rejected"
-    assert replay.value.__cause__.code == "evidence_authenticity_failed"
-    with pytest.raises(WorkerQueueError) as again:
-        queue.complete(principal, first.credential, raw)
-    assert again.value.code == "lease_lost"
+    assert replay.value.__cause__.code == "worker_completion_attempt_mismatch"
+    # Renamed for the second attempt, the signature no longer verifies.
+    renamed = json.loads(raw)
+    renamed["passportId"] = second.credential.attempt_id
+    with pytest.raises(WorkerQueueError) as forged:
+        queue.complete(principal, second.credential, json.dumps(renamed).encode())
+    assert forged.value.__cause__.code in {"evidence_passport_invalid", "evidence_authenticity_failed"}
+    assert queue.complete(principal, first.credential, raw).attempt_id == (
+        first.credential.attempt_id)
     assert _states(factory, second.credential.attempt_id)[:2] == ("running", "running")
     assert _graph_counts(factory, scenario)["suite_links"] == 1
 

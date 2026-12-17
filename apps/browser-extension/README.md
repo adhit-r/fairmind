@@ -17,7 +17,14 @@ company account seen on one of the AI sites. With no settings installed the exte
 
 ```
 npm test
+npm run pack    # dist/fairmind-browser-extension.zip: only the files the browser loads
+npm run store   # pack, check the zip loads in Edge, and make the store screenshots (needs npm install and Edge)
 ```
+
+Store text, permission justifications, data disclosures and the submission checklist: `store/listing.md`. Privacy
+policy: https://docs.fairmind.xyz/docs/reference/browser-extension-privacy.
+
+Edge does not run extensions on copilot.microsoft.com (seen 2026-12-13), so in Edge only copilot.com is reported.
 
 To try it, load the folder unpacked (`edge://extensions` or `chrome://extensions`, Developer mode). Branded
 Chrome no longer loads unpacked extensions from the command line; Edge and Chromium do.

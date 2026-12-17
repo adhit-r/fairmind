@@ -199,6 +199,36 @@ def test_audit_logs_list_only_the_organisations_members(client, audit_logs):
     assert client.get("/api/v1/audit-logs?action=a-did-this", headers=A).json()["logs"][0]["timestamp"].startswith("2026-01-01")
 
 
+def test_audit_log_filters_narrow_and_never_cross_organisations(client, audit_logs):
+    rows = (
+        (ORG_A, OWNER_A, "a-system-old", "ai_system", "system-a", "2026-01-01"),
+        (ORG_A, OWNER_A, "a-system-new", "ai_system", "system-a", "2026-06-01"),
+        (ORG_A, OWNER_A, "a-other-system", "ai_system", "system-z", "2026-06-02"),
+        (ORG_A, OWNER_A, "a-system-report", "report", "system-a", "2026-06-03"),
+        (ORG_B, OWNER_B, "b-system", "ai_system", "system-b", "2026-06-01"),
+        (ORG_B, OWNER_B, "b-same-id", "ai_system", "system-a", "2026-06-01"),
+    )
+    for org, user, action, kind, resource, when in rows:
+        _insert(audit_logs, "audit_logs", org_id=org, user_id=user, action=action, resource_type=kind,
+                resource_id=resource, created_at=when)
+
+    def actions(query, headers=A):
+        response = client.get(f"/api/v1/audit-logs?{query}", headers=headers)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return {log["action"] for log in body["logs"] if log["action"].startswith(("a-", "b-"))}, body["total"]
+
+    # Any row naming the system matches, whatever kind of resource the route was about.
+    assert actions("system_id=system-a") == ({"a-system-old", "a-system-new", "a-system-report"}, 3)
+    assert actions("system_id=system-a&since=2026-03-01T00:00:00Z") == ({"a-system-new", "a-system-report"}, 2)
+    assert actions("actor=" + OWNER_A + "&since=2026-06-01T12:00:00Z")[0] == {"a-other-system", "a-system-report"}
+    assert actions("system_id=system-a&actor=" + OWNER_B) == (set(), 0)  # the system filter excludes the audited reads
+    # Another organisation's rows never leak in, even under an identical resource id; its system is refused outright.
+    assert actions("system_id=system-b", B) == ({"b-system"}, 1)
+    assert client.get("/api/v1/audit-logs?system_id=system-a", headers=B).status_code == 404
+    assert actions("actor=" + OWNER_B)[0] == set()
+
+
 def test_requests_through_the_app_write_a_readable_audit_row_without_the_body(client, audit_logs):
     secret = "audit-body-secret-5d1c"
     body = {"kind": "github", "name": "models-repo", "config": {"repo": "acme/models"}, "token": secret}
@@ -233,6 +263,14 @@ def test_audit_rows_name_the_route_not_the_credential_in_its_path(client, audit_
         "POST /api/v1/organizations/invitations/{token}/accept",
     ]
     assert token not in repr(stored)
+
+
+def test_a_request_on_a_system_is_found_by_the_system_filter(client, audit_logs):
+    assert client.get(f"{GOV}/systems/system-a", headers=A).status_code == 200
+    assert [row["resource_id"] for row in _stored(audit_logs)] == ["system-a"]
+
+    logs = client.get("/api/v1/audit-logs?system_id=system-a", headers=A).json()["logs"]
+    assert [log["action"] for log in logs] == ["GET /api/v1/ai-governance/systems/{system_id}"]
 
 
 def test_a_shared_members_activity_in_another_organisation_stays_out_of_its_log(client, db, audit_logs):

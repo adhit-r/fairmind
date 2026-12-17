@@ -37,7 +37,7 @@ jobs:
       ENVIRONMENT: development
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Lint (bug-class rules, pyproject.toml [tool.ruff.lint])
         run: uvx ruff@0.17.4 check .
       - name: Unit and Postgres tests
@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:14  # tests/conftest.py requires a disposable server; these tests do not use it
+        image: postgres:14  # disposable; the supervisor's real-Docker end-to-end test uses it
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -72,7 +72,7 @@ jobs:
       FAIRMIND_TEST_POSTGRES_URL: postgresql://postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build the runner image and push it to the job's registry
         working-directory: .
         run: |
@@ -84,6 +84,8 @@ jobs:
           echo "FAIRMIND_SANDBOX_IT_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Sandbox confinement
         run: uv run --frozen --extra test pytest -q -rfEs tests/test_sandbox_docker.py tests/test_sandbox_launcher.py tests/test_eval_runner.py
+      - name: Supervisor end to end on the real sandbox
+        run: uv run --frozen --extra test pytest -q -rfEs tests/test_worker_supervisor_postgres.py
       - name: No sandbox containers left
         run: test -z "$(docker ps --all --quiet --filter label=io.fairmind.sandbox=1)"
 
@@ -95,7 +97,7 @@ jobs:
         working-directory: apps/frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22  # matches apps/frontend/Dockerfile
           cache: npm
@@ -120,7 +122,7 @@ jobs:
         working-directory: apps/frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22  # matches apps/frontend/Dockerfile
           cache: npm
@@ -161,7 +163,7 @@ jobs:
       UV_PYTHON: "3.11"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Tests
         run: uv run --with pytest pytest -q -p no:cacheprovider tests
 
@@ -175,7 +177,7 @@ jobs:
       UV_PYTHON: "3.12"  # atheris ships wheels for 3.12+ on Linux only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Fuzz fairness metrics for 60 seconds
         run: >-
           uv run --no-project

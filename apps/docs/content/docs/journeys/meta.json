@@ -8,6 +8,8 @@
     "reports-approvals",
     "inspection-packs",
     "shadow-ai-laptops",
+    "shadow-ai-unknown-apps",
+    "shadow-ai-defender-cloud-apps",
     "environmental-evaluation"
   ],
   "defaultOpen": false

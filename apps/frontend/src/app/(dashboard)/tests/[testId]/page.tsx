@@ -5,6 +5,7 @@ import { use, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { LABEL, MUTED } from '@/components/packs/parts'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { SystemLink, useLinkedSystem } from '@/components/workflow/SystemPicker'
 import { useOrg } from '@/context/OrgContext'
 import {
   StaleEvaluationResultError,
@@ -111,6 +112,7 @@ export default function EvaluationRunDetailPage({ params }: PageProps) {
   const { testId } = use(params)
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const { selectedSystem, loading: systemLoading } = useSystemContext()
+  useLinkedSystem()
   const realSystem = selectedSystem.metadata?.source === 'fallback' ? undefined : selectedSystem
   const evaluations = useEvaluationRuns(selectedOrg?.id, realSystem?.id)
   const scopeKey = evaluationScopeKey({
@@ -182,9 +184,12 @@ export default function EvaluationRunDetailPage({ params }: PageProps) {
       <div className="text-[12.5px] font-medium text-[var(--fm-ink2)]">
         <Link href="/tests" aria-label="Back to Evaluation Runs" className="hover:text-[var(--fm-ink)]">Evaluation Runs</Link> · Run
       </div>
-      <header className="min-w-0">
-        <h1 className="mt-1.5 text-[30px] font-semibold leading-[1.1] tracking-[-.03em]">Evaluation run</h1>
-        <p className={`mt-2 ${mono} ${MUTED}`}>{testId}</p>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="mt-1.5 text-[30px] font-semibold leading-[1.1] tracking-[-.03em]">Evaluation run</h1>
+          <p className={`mt-2 ${mono} ${MUTED}`}>{testId}</p>
+        </div>
+        {realSystem && <SystemLink id={realSystem.id} name={realSystem.name} />}
       </header>
 
       {!selectedOrg && !initialLoading ? (
