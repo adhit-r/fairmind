@@ -68,7 +68,7 @@ export default function JourneyPage() {
   if (journey.error || journey.data?.key !== frameworkKey) {
     return (
       <div className="flex flex-col gap-4">
-        <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: 'Journey' }]} />
+        <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/frameworks', system) }, { label: 'Journey' }]} />
         <ErrorNote message={`This journey could not be loaded. ${journey.error ?? 'The requested journey was not returned.'}`} onRetry={journey.reload} />
       </div>
     )
@@ -83,7 +83,7 @@ export default function JourneyPage() {
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: j.name }]} />
+      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/frameworks', system) }, { label: j.name }]} />
       <Heading
         title={j.name}
         lead={`Readiness against this framework from the packs you have installed.${view.waiting.length ? ` ${view.waiting.length} ${view.waiting.length === 1 ? 'run is' : 'runs are'} waiting for you.` : ''}`}

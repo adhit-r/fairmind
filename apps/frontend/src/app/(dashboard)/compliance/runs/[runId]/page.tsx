@@ -142,7 +142,7 @@ function RunView({ runId }: { runId: string }) {
   if (run.error || !run.data || !view) {
     return (
       <div className="flex flex-col gap-4">
-        <Crumbs items={[{ label: 'Frameworks', href: '/compliance' }, { label: 'Run' }]} />
+        <Crumbs items={[{ label: 'Runs', href: '/runs' }, { label: 'Run' }]} />
         <ErrorNote message={`This run could not be loaded. ${run.error ?? ''}`} onRetry={run.reload} />
       </div>
     )
@@ -159,7 +159,7 @@ function RunView({ runId }: { runId: string }) {
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', r.systemId) }, { label: r.workflowName, href: withPackSystem(`/compliance/workflows/${encodeURIComponent(r.workflowId)}`, r.systemId) }, { label: 'Run' }]} />
+      <Crumbs items={[{ label: 'Runs', href: withPackSystem('/runs', r.systemId) }, { label: r.workflowName, href: withPackSystem(`/compliance/workflows/${encodeURIComponent(r.workflowId)}`, r.systemId) }, { label: 'Run' }]} />
       <div className="flex max-w-[760px] flex-col gap-2">
         <div className="flex flex-wrap gap-2">
           <StatusPill status={r.status} />

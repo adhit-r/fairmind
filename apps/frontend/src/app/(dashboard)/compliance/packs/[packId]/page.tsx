@@ -21,7 +21,7 @@ export default function PackPage() {
   if (pack.error || pack.data?.id !== packId) {
     return (
       <div className="flex flex-col gap-4">
-        <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: 'Pack' }]} />
+        <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/frameworks', system) }, { label: 'Packs', href: withPackSystem('/frameworks?tab=packs', system) }, { label: 'Pack' }]} />
         <ErrorNote message={`This pack could not be loaded. ${pack.error ?? 'The requested pack was not returned.'}`} onRetry={pack.reload} />
       </div>
     )
@@ -33,7 +33,7 @@ export default function PackPage() {
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: pillar, href: withPackSystem('/compliance', system) }, { label: p.name }]} />
+      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/frameworks', system) }, { label: 'Packs', href: withPackSystem('/frameworks?tab=packs', system) }, { label: p.name }]} />
       <Heading title={p.name} lead={p.description}>
         <button
           type="button"

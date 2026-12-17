@@ -160,7 +160,7 @@ export default function WorkflowBuilderPage() {
   if (wf.error || !wf.data) {
     return (
       <div className="flex flex-col gap-4">
-        <Crumbs items={[{ label: 'Frameworks', href: '/compliance' }, { label: 'Edit workflow' }]} />
+        <Crumbs items={[{ label: 'Runs', href: '/runs' }, { label: 'Workflows', href: '/runs?tab=workflows' }, { label: 'Edit workflow' }]} />
         <ErrorNote message={`This workflow could not be loaded. ${wf.error ?? ''}`} onRetry={wf.reload} />
       </div>
     )
@@ -168,7 +168,8 @@ export default function WorkflowBuilderPage() {
 
   const w = wf.data
   const crumbs = [
-    { label: 'Frameworks', href: '/compliance' },
+    { label: 'Runs', href: '/runs' },
+    { label: 'Workflows', href: '/runs?tab=workflows' },
     { label: w.pack.name, href: `/compliance/packs/${w.pack.id}` },
     { label: w.name, href: `/compliance/workflows/${w.id}` },
     { label: 'Edit' },

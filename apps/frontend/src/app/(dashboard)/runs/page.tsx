@@ -28,24 +28,11 @@ import {
   type RunSummary,
 } from '@/lib/api/hooks/usePacks'
 import { fmtWhen } from '@/astryx/data/evaluations'
+import { packSystem } from '@/lib/assurance/packScope'
 import { EvaluationRuns } from './EvaluationRuns'
+import { STATUS_COLOR, STATUS_WORD } from './status'
+import { Workflows } from './Workflows'
 
-const STATUS_WORD: Record<RunStatus, string> = {
-  queued: 'Queued',
-  running: 'Running',
-  waiting: 'Waiting',
-  blocked: 'Blocked',
-  done: 'Done',
-  failed: 'Failed',
-}
-const STATUS_COLOR: Record<RunStatus, 'blue' | 'yellow' | 'red' | 'green' | 'gray'> = {
-  queued: 'gray',
-  running: 'blue',
-  waiting: 'yellow',
-  blocked: 'red',
-  done: 'green',
-  failed: 'red',
-}
 const DECISION_LABEL: Record<Decision, string> = { approve: 'Approve', request_changes: 'Request changes', reject: 'Reject' }
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
@@ -364,10 +351,11 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
 function RunsTabs() {
   const router = useRouter()
   const params = useSearchParams()
-  const tab = params.get('tab') === 'evaluations' ? 'evaluations' : 'workflows'
+  const raw = params.get('tab')
+  const tab = raw === 'evaluations' || raw === 'workflows' ? raw : 'runs'
   const setTab = (value: string) => {
     const next = new URLSearchParams(params)
-    if (value === 'workflows') next.delete('tab')
+    if (value === 'runs') next.delete('tab')
     else next.set('tab', value)
     // A selected workflow run or system scope belongs to one tab; the system scope is kept.
     next.delete('run')
@@ -375,17 +363,18 @@ function RunsTabs() {
   }
   const tabs = (
     <TabList value={tab} onChange={setTab} hasDivider>
-      <Tab value="workflows" label="Workflow runs" />
+      <Tab value="workflows" label="Workflows" />
+      <Tab value="runs" label="Workflow runs" />
       <Tab value="evaluations" label="Evaluation runs" />
     </TabList>
   )
-  if (tab === 'workflows') return <RunsView tabs={tabs} />
+  if (tab === 'runs') return <RunsView tabs={tabs} />
   return (
     <div className="fm-page">
       <VStack gap={5}>
         <Heading level={1}>Runs</Heading>
         {tabs}
-        <EvaluationRuns />
+        {tab === 'workflows' ? <Workflows system={packSystem(params) || undefined} /> : <EvaluationRuns />}
       </VStack>
     </div>
   )

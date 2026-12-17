@@ -59,9 +59,10 @@ async function fixtures(page: Page) {
 test('a pack and its workflow open the named check on the originating system across Back and reload', async ({ page }) => {
   test.slow()
   await fixtures(page)
-  await page.goto(`/compliance${scope}`)
-  await page.getByRole('tab', { name: 'Packs', exact: true }).click()
-  await page.getByLabel('Pillar').selectOption('GOVERN')
+  await page.goto(`/frameworks${scope}`)
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Packs', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Pillar' }).click()
+  await page.getByRole('option', { name: 'Govern' }).click()
   await page.getByRole('link', { name: `Open ${pack.name}` }).click()
   await expect(page).toHaveURL(packUrl + scope)
 
@@ -100,8 +101,9 @@ test('a pack and its workflow open the named check on the originating system acr
 
   await page.goBack()
   await page.reload()
-  await expect(page.getByRole('tab', { name: 'Packs', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByLabel('Pillar')).toHaveValue('GOVERN')
+  await expect(page).toHaveURL(/[?&]tab=packs/)
+  await expect(page).toHaveURL(/[?&]pillar=GOVERN/)
+  await expect(page.getByRole('combobox', { name: 'Pillar' })).toContainText('Govern')
 })
 
 test('an organisation pack keeps the named check without choosing the first system', async ({ page }) => {
