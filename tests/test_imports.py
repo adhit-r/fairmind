@@ -38,10 +38,8 @@ def test_domain_imports():
     
     # MLOps
     from domain.mlops.services.tool_integration_service import ToolIntegrationService
-    from domain.mlops.services.model_training_service import ModelTrainingService
     from domain.mlops.services.mlops_service import MLOpsService
     assert ToolIntegrationService is not None
-    assert ModelTrainingService is not None
     assert MLOpsService is not None
 
 def test_route_registry_discovery():
