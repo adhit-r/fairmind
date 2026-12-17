@@ -140,7 +140,7 @@ function StateNotice({
       ? 'border-[#D36B1F] bg-[#FFF1D6] text-[#5B492E]'
       : 'border-[var(--fm-line)] bg-[var(--fm-bg)] text-[#303633]'
   return (
-    <div className={`border-4 p-4 ${toneClass}`} role={role}>
+    <div className={`rounded-[14px] border p-4 ${toneClass}`} role={role}>
       <h3 className="text-base font-semibold text-[var(--fm-ink)]">{title}</h3>
       <div className="mt-1 max-w-[78ch] text-sm font-semibold">{children}</div>
     </div>
