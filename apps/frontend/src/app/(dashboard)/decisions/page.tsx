@@ -12,6 +12,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { ApprovalDecision } from './ApprovalDecision'
 import { useApprovalDecisions, useApprovalRequests, useSystemSeals } from '@/astryx/data/approvals'
 
 type Status = 'pending' | 'approved' | 'rejected'
@@ -92,6 +93,8 @@ export default function DecisionsPage() {
                 <Button label="Review and decide" variant="primary" href={`/systems/${encodeURIComponent(open.entity_id)}?decide`} />
               </VStack>
             )}
+
+            <ApprovalDecision key={open.entity_id} systemId={open.entity_id} systemOwner={systems.find((s) => s.id === open.entity_id)?.owner ?? ''} />
 
             <VStack gap={2}>
               <Heading level={3}>Decisions</Heading>

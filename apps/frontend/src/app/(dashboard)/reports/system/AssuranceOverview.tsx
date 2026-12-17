@@ -247,7 +247,7 @@ export default function ReportsPage() {
               <p className={`max-w-[560px] text-[13px] ${MUTED}`}>
                 Assign a framework version to {selectedSystem.name} before preparing an assurance summary. Until then readiness is unknown, not zero.
               </p>
-              {!auditorMode && <Link href="/compliance-dashboard" className={BTN_P}>Assign framework scope</Link>}
+              {!auditorMode && <Link href="/frameworks" className={BTN_P}>Assign framework scope</Link>}
             </section>
           ) : (
             <>
@@ -357,7 +357,7 @@ export default function ReportsPage() {
 
               {!auditorMode && (
                 <nav aria-label="Assurance builder actions" className="flex flex-wrap gap-2.5">
-                  <Link href="/compliance-dashboard" className={BTN_P}>Review control assessments</Link>
+                  <Link href={assignedFramework ? `/frameworks/${encodeURIComponent(assignedFramework.frameworkKey)}` : '/frameworks'} className={BTN_P}>Review control assessments</Link>
                   <Link href="/evidence?view=evaluations" className={BTN}>Review evidence mappings</Link>
                 </nav>
               )}
