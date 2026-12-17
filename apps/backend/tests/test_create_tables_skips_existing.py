@@ -1,8 +1,4 @@
-"""create_tables() must not issue a per-table check for tables that already exist.
-
-Route handlers call it on their first request; against a remote database each
-check is a network round trip, and ~80 of them froze the event loop for minutes.
-"""
+"""Development startup must avoid per-table round trips for existing ORM tables."""
 
 from sqlalchemy import Table, inspect
 

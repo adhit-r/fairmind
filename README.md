@@ -64,15 +64,15 @@ FairMind helps a team get ready for review and shows an auditor the evidence. It
 | Area | Where it stands |
 |---|---|
 | **Agent steps** | The agent drafts a work step when someone presses *Let the agent do this step* or *Run to the next decision*. It uses your own model (19 providers, key encrypted at rest) or, without one, built-in rules that list what is on file and what is missing. It writes text to the ledger; it does not change anything outside FairMind. |
-| **Agent, attack and detector evaluations** | 21 evaluations judge a results file from your own sandbox, drill, attack run or detector. FairMind computes the metric from the raw rows but does not run the scenario or attack itself until sandboxed workers exist. |
+| **Agent, attack and detector evaluations** | 21 evaluations judge a results file from your own sandbox, drill, attack run or detector. FairMind computes the metric from the raw rows but does not run the scenario or attack itself; the sandboxed worker runs one evaluation so far (see below). |
 | **Monitoring** | You push snapshots on your schedule (for example `fairmind monitor` in a cron job). FairMind tracks cadence, flags stale snapshots and opens a finding on sustained drift. It does not pull data itself. |
 | **Older pages** | Bias detection, LLM judge, multimodal bias and similar pages from earlier versions remain outside the main navigation. They are not validated. |
 
 ### Not built yet
 
 - **Automatic workflow starts.** The catalogue lists schedules and triggers, but a person starts every run.
-- **Sandboxed evaluation workers.** Engines run inside the backend process. Uploaded model files are inspected, never loaded or executed.
-- **Signed-evidence control plane (Assurance V2).** Signed evidence, issuer keys, trust policies and four-eyes review are built and tested but **off by default**. See [docs/STATUS.md](docs/STATUS.md).
+- **Sandboxed evaluation workers for most engines.** A worker that claims queued runs, executes them in a rootless, network-less container and signs the result (Ed25519, key in a KMS) is built and runs on the hosted instance, but only one evaluation (EV-TST-01, accuracy against a baseline) runs in it today. The other engines run inside the backend process. Uploaded model files are otherwise inspected, never loaded or executed. Setup: [docs/operations/rootless-docker-sandbox.md](docs/operations/rootless-docker-sandbox.md).
+- **Signed-evidence control plane (Assurance V2) by default.** Signed evidence, issuer keys, trust policies, verified admission and four-eyes review are built and tested. They are **off by default** in the code and switched on, flag by flag, on the hosted instance. See [docs/STATUS.md](docs/STATUS.md).
 - **Runtime guardrails.** FairMind assesses systems; it does not sit in the request path.
 - **Certification.** No compliance certificate, automatic approval or "FairMind Verified" claim.
 

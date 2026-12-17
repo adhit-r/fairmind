@@ -20,7 +20,12 @@ from api.main import app as public_app
 from api.worker_main import create_worker_app, recovery_loop
 from config.auth import PrincipalKind, TokenType, UserRole, auth_manager
 from config.settings import settings
+from src.application.ports.evaluation_artifacts import ArtifactStoreError
 from src.application.ports.evaluation_worker_queue import LeaseCredential
+from src.application.services.evaluation_artifact_service import SCAN_POLICY
+from src.infrastructure.db.repositories.evaluation_artifact_repository import (
+    SqlAlchemyEvaluationArtifactRepository,
+)
 from src.infrastructure.db.repositories.evaluation_worker_queue_repository import (
     _RECOVERY_SWEEP_LOCK,
     build_worker_session_factory,
@@ -28,6 +33,7 @@ from src.infrastructure.db.repositories.evaluation_worker_queue_repository impor
 from tests.auth_helpers import auth_headers
 from tests.test_evaluation_worker_job_lifecycle_postgres import (
     ARBITER,
+    _audits,
     _cancel_now,
     _insert_attempt,
     _job,
@@ -66,6 +72,7 @@ WORKER_PATHS = {
     "/worker/v1/attempts/{attempt_id}/heartbeat",
     "/worker/v1/attempts/{attempt_id}/fail",
     "/worker/v1/attempts/{attempt_id}/complete",
+    "/worker/v1/attempts/{attempt_id}/inputs/{role}",
 }
 
 
@@ -167,6 +174,110 @@ def test_claim_start_heartbeat_complete_and_replay(worker) -> None:
     replay = client.post(f"/worker/v1/attempts/{attempt}/complete",
                          headers=_bearer(token, raw_token), content=raw)
     assert replay.json() == done.json()
+
+
+# ------------------------------------------------------------ input broker
+
+INPUT_DIGEST = "c" * 64  # the scenario_set digest frozen in the seeded target manifest
+INPUT_BYTES = b'{"cases":[]}'
+
+
+class _Store:
+    """Stands in for S3ArtifactStore, whose own tests cover digest verification."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error = error
+        self.reads: list[str] = []
+
+    def get_verified(self, digest: str) -> bytes:
+        self.reads.append(digest)
+        if self.error:
+            raise ArtifactStoreError(self.error)
+        return INPUT_BYTES
+
+
+def _artifact(factory, org_id: str, *, available: bool = True) -> None:
+    session = factory()
+    try:
+        repository = SqlAlchemyEvaluationArtifactRepository(session)
+        record = repository.insert_quarantined(
+            organization_id=org_id, sha256=INPUT_DIGEST, media_type="application/json",
+            size_bytes=len(INPUT_BYTES), scan_policy=SCAN_POLICY,
+        )
+        if available:
+            repository.mark_available(organization_id=org_id, artifact_id=record.artifact_id)
+        session.commit()
+    finally:
+        session.close()
+
+
+def _running_lease(client, token):
+    lease, raw_token = _claim(client, token)
+    attempt = lease["attemptId"]
+    assert client.post(f"/worker/v1/attempts/{attempt}/start",
+                       headers=_bearer(token, raw_token)).status_code == 200
+    return attempt, raw_token
+
+
+def test_input_broker_serves_an_admitted_input_to_its_running_lease(worker) -> None:
+    factory, scenario, _, client, token = worker
+    store = _Store()
+    client.app.state.evaluation_artifact_store = store
+    _artifact(factory, scenario.org_id)
+    lease, raw_token = _claim(client, token)
+    url = f"/worker/v1/attempts/{lease['attemptId']}/inputs/scenario_set"
+    # Leased but not started: no bytes yet.
+    assert _answer(client.get(url, headers=_bearer(token, raw_token))) == STOP
+    client.post(f"/worker/v1/attempts/{lease['attemptId']}/start",
+                headers=_bearer(token, raw_token))
+    response = client.get(url, headers=_bearer(token, raw_token))
+    assert response.status_code == 200, response.text
+    assert response.content == INPUT_BYTES
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers["X-FairMind-Input-Sha256"] == INPUT_DIGEST
+    assert response.headers["Cache-Control"] == "no-store"
+    assert store.reads == [INPUT_DIGEST]
+    assert _audits(factory, scenario.org_id, "evaluation_v2.worker.input_granted") == 1
+
+
+def test_input_broker_refuses_everything_else_with_one_response(worker) -> None:
+    factory, scenario, _, client, token = worker
+    store = _Store()
+    client.app.state.evaluation_artifact_store = store
+    attempt, raw_token = _running_lease(client, token)
+    url = f"/worker/v1/attempts/{attempt}/inputs/scenario_set"
+    # Another tenant admitted the same digest; this tenant has only a quarantined copy.
+    other, *_ = _job(factory)
+    _artifact(factory, other.org_id)
+    answers = [_answer(client.get(url, headers=_bearer(token, raw_token)))]
+    _artifact(factory, scenario.org_id, available=False)
+    answers += [
+        _answer(client.get(url, headers=_bearer(token, raw_token))),
+        _answer(client.get(url, headers=_bearer(token, "B" * 43))),
+        _answer(client.get(url, headers=_bearer(token))),
+        _answer(client.get(f"/worker/v1/attempts/{attempt}/inputs/other_role",
+                           headers=_bearer(token, raw_token))),
+    ]
+    assert answers == [STOP] * len(answers)
+    assert store.reads == []
+
+
+def test_input_broker_store_failures(worker) -> None:
+    factory, scenario, _, client, token = worker
+    _artifact(factory, scenario.org_id)
+    attempt, raw_token = _running_lease(client, token)
+    url = f"/worker/v1/attempts/{attempt}/inputs/scenario_set"
+    headers = _bearer(token, raw_token)
+    client.app.state.evaluation_artifact_store = None
+    assert _answer(client.get(url, headers=headers)) == STOP
+    client.app.state.evaluation_artifact_store = _Store("stored_digest_mismatch")
+    assert _answer(client.get(url, headers=headers)) == STOP
+    client.app.state.evaluation_artifact_store = _Store("store_unavailable")
+    assert _answer(client.get(url, headers=headers)) == (503, {"code": "retry"})
+    # Cancellation ends input access like every other lease operation.
+    client.app.state.evaluation_artifact_store = _Store()
+    _cancel_now(factory, scenario)
+    assert _answer(client.get(url, headers=headers)) == STOP
 
 
 def test_explicit_failure_of_the_last_suite_terminalizes_the_run(worker) -> None:
@@ -397,3 +508,28 @@ def test_cli_mints_only_for_an_active_registered_identity(worker_queue_session_f
     assert (principal.principal_kind, principal.organization_id, principal.user_id) == (
         PrincipalKind.SERVICE, scenario.org_id, subject)
     assert principal.permissions == ["evaluation:worker"]
+
+
+def test_register_cli_creates_one_active_identity_the_mint_accepts(worker_queue_session_factory) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import register_worker_identity as register
+
+    factory = worker_queue_session_factory
+    scenario = _queue_scenario(factory)
+    subject = f"service:register:{uuid.uuid4()}"
+    arguments = {"org_id": scenario.org_id, "subject": subject,
+                 "worker_type": "fairmind_worker", "created_by": "operator"}
+    for bad in ({"worker_type": "not-a-worker"}, {"subject": f" {subject}"}, {"created_by": ""}):
+        with pytest.raises(register.RegisterRefused):
+            register.register_worker_identity(factory, **{**arguments, **bad})
+
+    identity_id = register.register_worker_identity(factory, **arguments)
+    with pytest.raises(register.RegisterRefused):
+        register.register_worker_identity(factory, **arguments)
+    with factory() as session:
+        row = session.execute(text(
+            "SELECT id, worker_type, status, created_by FROM governance_evaluation_worker_identities "
+            "WHERE org_id=:org AND principal_subject=:subject"),
+            {"org": scenario.org_id, "subject": subject}).one()
+    assert tuple(row) == (identity_id, "fairmind_worker", "active", "operator")
+    assert _cli().mint_worker_token(factory, org_id=scenario.org_id, subject=subject, ttl_hours=1)

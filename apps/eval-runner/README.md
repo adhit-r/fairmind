@@ -47,9 +47,12 @@ glibc falls back to `clone` without namespace flags. The default action stays `S
 (EPERM). io_uring and userfaultfd are already absent upstream. To refresh it from a newer upstream
 file, apply the same removals and run `tests/test_sandbox_launcher.py`, which asserts them.
 
-## Publishing (left for the owner)
+## Publishing
 
-The plan has release.yml push this image to ghcr by digest with an SBOM and provenance, and write
-that digest into the suite version's `runner_image_digest`. This branch does not change
-release.yml; the CI lane in `.github/workflows/tests.yml` only builds the image and pushes it to a
-throwaway local registry to test it.
+`.github/workflows/eval-runner-image.yml` pushes this image to
+`ghcr.io/adhit-r/fairmind-eval-runner` with an SBOM and provenance, on every published release or
+by hand. Its job summary prints the digest. That digest goes in the sandbox host's
+`SANDBOX_RUNNER_DIGESTS` and in the suite version's `runnerImageDigest`
+(`docs/operations/rootless-docker-sandbox.md`, steps 10 and 11). The CI lane in
+`.github/workflows/tests.yml` still builds the image itself and tests it from a throwaway local
+registry.

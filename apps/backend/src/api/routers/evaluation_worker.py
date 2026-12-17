@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from config.auth import auth_manager
 from config.settings import settings
 from src.api.evaluation_permissions import require_evaluation_worker_principal
+from src.application.ports.evaluation_artifacts import ArtifactStoreError
 from src.application.ports.evaluation_worker_queue import (
     MAX_COMPLETION_BYTES,
     EvaluationWorkerQueuePort,
@@ -30,6 +31,7 @@ from src.application.ports.evaluation_worker_queue import (
 )
 
 LEASE_TOKEN_HEADER = "X-FairMind-Lease-Token"
+INPUT_DIGEST_HEADER = "X-FairMind-Input-Sha256"
 _RETRY_CODES = frozenset({"queue_persistence_error", "postgres_required"})
 
 
@@ -209,7 +211,42 @@ async def complete(
     }
 
 
+@evaluation_worker_router.get("/attempts/{attempt_id}/inputs/{role}")
+async def read_input(
+    attempt_id: str,
+    role: str,
+    request: Request,
+    queue: EvaluationWorkerQueuePort = Depends(_queue),
+    principal: WorkerQueuePrincipal = Depends(_principal),
+):
+    """Input broker: verified bytes of an admitted input named by the job envelope.
+
+    The worker never holds object-store credentials or a URL; each read needs a
+    live running lease, and the store re-checks the digest before any byte leaves.
+    """
+
+    store = getattr(request.app.state, "evaluation_artifact_store", None)
+    if store is None:
+        raise WorkerStop
+    credential = _credential(request, attempt_id)
+    grant = await _run(lambda: queue.resolve_input(principal, credential, role))
+    try:
+        data = await run_in_threadpool(store.get_verified, grant.sha256)
+    except ArtifactStoreError as error:
+        if error.code == "store_unavailable":
+            raise WorkerRetry from None
+        raise WorkerStop from None
+    if len(data) != grant.size_bytes:
+        raise WorkerStop
+    return Response(
+        content=data,
+        media_type=grant.media_type,
+        headers={INPUT_DIGEST_HEADER: grant.sha256, "Cache-Control": "no-store"},
+    )
+
+
 __all__ = [
+    "INPUT_DIGEST_HEADER",
     "LEASE_TOKEN_HEADER",
     "WorkerRetry",
     "WorkerStop",

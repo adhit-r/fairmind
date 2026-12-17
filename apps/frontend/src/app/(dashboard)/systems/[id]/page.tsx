@@ -45,6 +45,7 @@ import {
 import { AutopilotCard } from './AutopilotCard'
 import { AttestPanel } from './AttestPanel'
 import { FairnessRunPanel } from './FairnessRunPanel'
+import { AssuredInputsPanel } from '@/components/evaluations/AssuredInputsPanel'
 import { MonitoringRunPanel } from './MonitoringRunPanel'
 import { WatchPanel } from './WatchPanel'
 import { DecisionsCard, ReasonStack } from '@/components/explain/ExplainParts'
@@ -785,6 +786,8 @@ function SystemFileBody({ id }: { id: string }) {
           }}
         />
       </section>
+
+      <AssuredInputsPanel systemId={id} hidden={stage !== 'assess'} />
 
       <section className="fm-card" aria-labelledby="sf-trace">
         <VStack gap={4}>

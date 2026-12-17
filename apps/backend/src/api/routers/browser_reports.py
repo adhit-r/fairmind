@@ -73,7 +73,6 @@ async def receive_report(http: Request, db: Session = Depends(get_db)):
         body = BrowserReport.model_validate_json(await http.body())
     except ValidationError:
         raise HTTPException(status_code=422, detail="Send token, person, browser and at least one site")
-    hub._ensure_tables()
     row = db.execute(
         text("SELECT id, org_id FROM governance_integrations WHERE kind = 'laptop_script' AND config_json LIKE :h"), {"h": f'%"browser_token_hash": "{_hash(body.token)}"%'}
     ).fetchone()
@@ -131,7 +130,6 @@ def _status(db: Session, org: str) -> Dict[str, Any]:
 
 @router.get("")
 def status(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     return _status(db, _caller_org(http))
 
 
@@ -153,7 +151,6 @@ def _save(db: Session, row: Any, config: Dict[str, Any]) -> None:
 
 @router.put("")
 def set_banner(body: Settings, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row, config = _config(db, org)
     config["browser"] = {**(config.get("browser") or {}), "banner": body.banner}
@@ -172,7 +169,6 @@ def new_token(http: Request, db: Session = Depends(get_db), who: Any = Depends(o
     from api.routes.shadow_ai import _stance
     from config.settings import settings
 
-    hub._ensure_tables()
     org = _caller_org(http)
     row, config = _config(db, org)
     token = "fmbx_" + secrets.token_urlsafe(32)

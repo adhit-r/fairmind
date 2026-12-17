@@ -20,9 +20,9 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/react": "^19.3.2",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "^5.5.3"
   },

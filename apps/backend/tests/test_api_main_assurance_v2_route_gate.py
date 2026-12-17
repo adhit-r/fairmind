@@ -38,6 +38,8 @@ V2_RUN_PATHS = {
     "/evaluation-v2/runs",
     "/api/v1/ai-governance/organizations/{org_id}/systems/{system_id}"
     "/evaluation-v2/runs/{run_id}",
+    "/api/v1/ai-governance/organizations/{org_id}/systems/{system_id}"
+    "/evaluation-v2/runs/{run_id}/jobs",
 }
 VERIFIED_EVIDENCE_PATH = (
     "/api/v1/ai-governance/organizations/{org_id}/workspaces/{workspace_id}"

@@ -148,7 +148,6 @@ def receive_report(body: LaptopReport, http: Request, db: Session = Depends(get_
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     if len(token) < 20:
         raise HTTPException(status_code=401, detail="Send the ingest token as a bearer token")
-    hub._ensure_tables()
     digest = _hash(token)
     row = db.execute(
         text("SELECT id, org_id FROM governance_integrations WHERE kind = :k AND config_json LIKE :h"), {"k": KIND, "h": f'%"ingest_token_hash": "{digest}"%'}
@@ -189,7 +188,6 @@ class ScriptSetup(BaseModel):
 
 @router.get("")
 def script_status(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -201,7 +199,6 @@ def script_status(http: Request, db: Session = Depends(get_db)):
 
 @router.put("")
 def set_domains(body: ScriptSetup, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     domains = domains_of(body.domains)
     if not domains:
@@ -221,7 +218,6 @@ def set_domains(body: ScriptSetup, http: Request, db: Session = Depends(get_db),
 
 @router.post("/token")
 def new_token(http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -243,7 +239,6 @@ def script_config(domains: List[str], url: str) -> Dict[str, Any]:
 def download(os: Literal["macos", "windows"], http: Request, db: Session = Depends(get_db)):
     from config.settings import settings
 
-    hub._ensure_tables()
     row = _row(db, _caller_org(http))
     if not row:
         raise HTTPException(status_code=409, detail="Set your company domains first")

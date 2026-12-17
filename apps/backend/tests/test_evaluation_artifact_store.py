@@ -591,6 +591,32 @@ def test_route_uploads_idempotently_and_refuses_without_permission_or_tenant(
     assert len(_objects(s3)) == 1
 
 
+def test_lookup_reports_scan_state_by_digest_inside_the_tenant_only(route, factory, s3) -> None:
+    client, active, ids = route
+    stored = _post(client, ids["org"]).json()
+    unknown = "0" * 64
+
+    def lookup(org_id: str, *digests: str):
+        return client.get(_url(org_id), params=[("sha256", d) for d in digests])
+
+    # Any member may read the state, so the viewer sees which inputs are admitted.
+    active["token"] = _token(ids["viewer"])
+    found = lookup(ids["org"], stored["sha256"], unknown, stored["sha256"])
+    assert found.status_code == 200, found.text
+    assert found.json() == [{
+        "sha256": stored["sha256"], "mediaType": "text/csv", "sizeBytes": stored["sizeBytes"],
+        "state": "available", "rejectionReason": None, "createdAt": stored["createdAt"],
+        "availableAt": stored["availableAt"],
+    }]
+    assert lookup(ids["org"], "not-a-digest").status_code == 422
+    assert client.get(_url(ids["org"])).status_code == 422
+    assert lookup(ids["org"], *[unknown] * 33).status_code == 422
+    # A member of another organization learns nothing about this one.
+    active["token"] = _token(ids["foreign_uploader"])
+    assert lookup(ids["org"], stored["sha256"]).status_code in (403, 404)
+    assert lookup(ids["foreign_org"], stored["sha256"]).json() == []
+
+
 def test_route_fails_closed_when_the_store_is_not_configured(route, monkeypatch) -> None:
     client, _active, ids = route
     del app.dependency_overrides[get_evaluation_artifact_service_builder]

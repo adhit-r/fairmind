@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from api.routes import evaluation_runs, llm
 from api.routes.agent_traces import TRACE_ENGINES, read_live_runs
-from api.routes.ai_governance import _authenticated_actor, _caller_org, _ensure_tables, _require_system_access
+from api.routes.ai_governance import _authenticated_actor, _caller_org, _require_system_access
 from api.routes.fairness_runs import (
     MAX_UPLOAD_BYTES,
     RUN_SOURCE,
@@ -592,7 +592,6 @@ async def sweep(session_factory) -> int:
     """Run every system on autopilot once; the background loop calls this. Returns the steps attempted."""
     db = session_factory()
     try:
-        _ensure_tables(db)
         ids = [r[0] for r in db.execute(text("SELECT system_id FROM system_autopilot WHERE mode = 'run'")).fetchall()]
         attempted = 0
         for system_id in ids:
@@ -671,7 +670,6 @@ def _system_or_404(db: Session, system_id: str):
 
 @router.get("/systems/{system_id}/autopilot")
 def get_autopilot(system_id: str, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     return _view(db, _system_or_404(db, system_id))
 
@@ -680,7 +678,6 @@ def get_autopilot(system_id: str, current_user: TokenData = Depends(get_current_
 def set_autopilot(system_id: str, body: ModeBody, background: BackgroundTasks, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     if body.mode not in MODES:
         raise HTTPException(status_code=422, detail="Mode must be off, ask or run")
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
     if body.mode == "run":
@@ -702,7 +699,6 @@ def set_autopilot(system_id: str, body: ModeBody, background: BackgroundTasks, c
 def run_autopilot(system_id: str, background: BackgroundTasks, action: Optional[str] = Query(default=None), current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     if action is not None and action not in (*AGENT_ACTIONS, EVALUATION_RUN):
         raise HTTPException(status_code=422, detail="The agent runs fairness_run, monitoring_snapshot or evaluation_run")
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
     _not_running(db, system_id)
@@ -714,7 +710,6 @@ def run_autopilot(system_id: str, background: BackgroundTasks, action: Optional[
 def set_data_source(system_id: str, purpose: str, body: SourceBody, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     if purpose not in PURPOSES:
         raise HTTPException(status_code=404, detail="Unknown data source")
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
     basis = _basis_run(db, system_id)
@@ -733,7 +728,6 @@ def set_data_source(system_id: str, purpose: str, body: SourceBody, current_user
 def delete_data_source(system_id: str, purpose: str, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     if purpose not in PURPOSES:
         raise HTTPException(status_code=404, detail="Unknown data source")
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
     db.execute(text("DELETE FROM system_data_sources WHERE system_id = :s AND purpose = :p"), {"s": system_id, "p": purpose})
@@ -744,7 +738,6 @@ def delete_data_source(system_id: str, purpose: str, current_user: TokenData = D
 @router.get("/estate/autopilot")
 def estate_autopilot(http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     """Systems on autopilot, what it did this week, and the steps on their routes that need a person."""
-    _ensure_tables(db)
     org = _caller_org(http)
     on = db.execute(text("SELECT system_id FROM system_autopilot WHERE org_id = :org AND mode <> 'off'"), {"org": org}).fetchall()
     since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()

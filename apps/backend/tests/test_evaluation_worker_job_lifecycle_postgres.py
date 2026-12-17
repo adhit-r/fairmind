@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -122,11 +123,26 @@ def _running(factory, **kwargs):
     return scenario, worker_id, queue, principal, lease
 
 
+def _latest_attempt(factory, suite_execution_id: str) -> str | None:
+    with factory() as session:
+        row = session.execute(
+            text("SELECT id FROM governance_evaluation_suite_attempts "
+                 "WHERE suite_execution_id=:id ORDER BY attempt_number DESC LIMIT 1"),
+            {"id": suite_execution_id},
+        ).one_or_none()
+    return None if row is None else str(row[0])
+
+
 def _passport(factory, scenario, suite_execution_id, *, binding=None, result=None,
-              artifacts=False) -> bytes:
+              artifacts=False, attempt="latest") -> bytes:
+    """Signed by the scenario evaluator for the suite's latest attempt unless told otherwise."""
     ordinal = next(index for index, row in enumerate(scenario.suite_executions)
                    if str(row["id"]) == suite_execution_id)
     payload, _ = _signed_passport(scenario, suite_ordinal=ordinal, result=result)
+    if attempt == "latest":
+        attempt = _latest_attempt(factory, suite_execution_id)
+    if attempt is not None:
+        payload["passportId"] = attempt
     if not artifacts:
         payload["artifacts"] = []
     now = _database_now(factory)
@@ -437,7 +453,13 @@ def test_stale_prior_attempt_token_and_passport_cannot_complete_a_retry(factory)
     with pytest.raises(WorkerQueueError) as stale_evidence:
         queue.complete(principal, retry.credential, stale_passport)
     assert stale_evidence.value.code == "evidence_rejected"
-    assert stale_evidence.value.__cause__.code == "evidence_chronology_invalid"
+    assert stale_evidence.value.__cause__.code == "worker_completion_attempt_mismatch"
+    # Renamed for the retry, the old result still predates the retry's start.
+    renamed = json.loads(stale_passport)
+    renamed["passportId"] = retry.credential.attempt_id
+    with pytest.raises(WorkerQueueError) as predated:
+        queue.complete(principal, retry.credential, _resign(renamed, scenario.signing))
+    assert predated.value.__cause__.code == "evidence_chronology_invalid"
     assert _graph_counts(factory, scenario) == EMPTY_GRAPH
 
     queue.complete(principal, retry.credential, _passport(factory, scenario, suite_id))
@@ -610,6 +632,7 @@ def test_013o_refuses_evidence_for_a_worker_suite_outside_its_attempt(factory) -
                 actor_id=scenario.actor_id,
                 raw_passport=_passport(factory, scenario, orphan_suite),
                 not_before=datetime.fromisoformat(started_at.replace("Z", "+00:00")),
+                attempt_id=attempt_id,
             )
     assert _states(factory, attempt_id)[:2] == ("running", "running")
     assert _graph_counts(factory, scenario) == EMPTY_GRAPH
@@ -694,7 +717,13 @@ def test_replayed_passport_cannot_complete_another_job(factory) -> None:
     with pytest.raises(WorkerQueueError) as replay:
         queue.complete(principal, second.credential, raw)
     assert replay.value.code == "evidence_rejected"
-    assert replay.value.__cause__.code == "evidence_authenticity_failed"
+    assert replay.value.__cause__.code == "worker_completion_attempt_mismatch"
+    # Renamed for the second attempt, the signature no longer verifies.
+    renamed = json.loads(raw)
+    renamed["passportId"] = second.credential.attempt_id
+    with pytest.raises(WorkerQueueError) as forged:
+        queue.complete(principal, second.credential, json.dumps(renamed).encode())
+    assert forged.value.__cause__.code in {"evidence_passport_invalid", "evidence_authenticity_failed"}
     assert queue.complete(principal, first.credential, raw).attempt_id == (
         first.credential.attempt_id)
     assert _states(factory, second.credential.attempt_id)[:2] == ("running", "running")

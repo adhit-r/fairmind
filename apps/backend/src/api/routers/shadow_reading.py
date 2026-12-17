@@ -199,7 +199,6 @@ def _out(row: Any, evidence: List[Dict[str, Any]], current_hash: str) -> Dict[st
 
 @router.get("/reading")
 def get_reading(key: str, http: Request, db: Session = Depends(get_db)):
-    sa.hub._ensure_tables()
     org = _caller_org(http)
     findings, grid, story = _subject(db, org, key)
     payload, evidence, _ = build_input(findings, grid, story)
@@ -213,7 +212,6 @@ class ReadingBody(BaseModel):
 
 @router.post("/reading")
 async def write_reading(body: ReadingBody, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    sa.hub._ensure_tables()
     org = _caller_org(http)
     conn = _org_model(db, org)
     if not conn:

@@ -117,11 +117,9 @@ def test_estate_frameworks_count_each_confirmed_framework_once_per_system():
 
 def _plan(sid: str, *frameworks: str) -> None:
     """Write the org's plan framework choice directly, as POST /plan/discovery stores it."""
-    from api.routes.governance_plan import _ensure_tables as ensure_plan
     from database.connection import db_manager
 
     with db_manager.SessionLocal() as session:
-        ensure_plan(session)
         org = session.execute(sql("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": sid}).scalar()
         profile = json.dumps({"frameworks": {"value": list(frameworks), "source": "answer", "basis": "You answered"}})
         session.execute(

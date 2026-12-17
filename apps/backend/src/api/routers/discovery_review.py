@@ -310,7 +310,6 @@ def _hash(token: str) -> str:
 
 
 def _waiting(db: Session, org: str) -> List[Dict[str, Any]]:
-    hub._ensure_tables()
     rows = db.execute(text(f"SELECT {hub._ASSET_COLS} FROM governance_discovered_assets WHERE org_id = :org AND status = 'new'"), {"org": org}).fetchall()
     splits = {r[0] for r in db.execute(text("SELECT asset_id FROM governance_discovery_splits WHERE org_id = :org"), {"org": org}).fetchall()}
     return group_assets([hub._asset_out(r) for r in rows], splits)
@@ -577,7 +576,6 @@ def split_asset(asset_id: str, http: Request, db: Session = Depends(get_db), who
 
 
 def _check_by_token(db: Session, token: str) -> Any:
-    hub._ensure_tables()
     if not token or len(token) > 128:
         raise HTTPException(status_code=404, detail="This link is not valid")
     row = db.execute(

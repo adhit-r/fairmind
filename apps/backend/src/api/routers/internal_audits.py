@@ -33,7 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.routes import llm
-from api.routes.ai_governance import ACTIVE_REMEDIATION_STATUSES, RemediationCreateRequest, _ensure_tables, _utc_now_iso, insert_remediation_task
+from api.routes.ai_governance import ACTIVE_REMEDIATION_STATUSES, RemediationCreateRequest, _utc_now_iso, insert_remediation_task
 from api.routes.discovery_review import _email
 from api.routes.evaluation_runs import list_system_runs
 from api.routes.fairness_runs import _gate_payload
@@ -270,7 +270,6 @@ def _progress(db: Session, audit_id: str) -> Dict[str, tuple]:
 
 @router.post("")
 def create_audit(body: CreateBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     framework = FRAMEWORK_ALIASES.get(body.framework_key, body.framework_key)
     if framework not in _catalogue()["frameworks"]:
         raise HTTPException(status_code=422, detail="That framework is not in the catalogue")
@@ -293,7 +292,6 @@ def create_audit(body: CreateBody, m: OrgMembership = Depends(_manager), db: Ses
 
 @router.get("")
 def list_audits(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     people = _people(db, m.org_id)
     rows = db.execute(text("SELECT * FROM internal_audits WHERE org_id = :org ORDER BY created_at DESC"), {"org": m.org_id}).mappings().all()
     return {"audits": [_audit_json(r, people) for r in rows]}
@@ -302,7 +300,6 @@ def list_audits(m: OrgMembership = Depends(_member), db: Session = Depends(get_d
 @router.get("/mine")
 def my_work(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     """The signed-in person's open audit work: areas to conclude, and areas sent to them as lead to accept."""
-    _ensure_tables(db)
     rows = db.execute(
         text("SELECT a.id AS audit_id, a.title, r.id AS area_id, r.name, "
              "CASE WHEN r.status = 'fieldwork' THEN 'conclude' ELSE 'accept' END AS kind, "
@@ -318,7 +315,6 @@ def my_work(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
 
 @router.get("/areas/{area_id}")
 def read_area(area_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     area = _area(db, m.org_id, area_id)
     audit = _audit(db, m.org_id, area["audit_id"])
     people, systems = _people(db, m.org_id), _systems(db, m.org_id)
@@ -333,7 +329,6 @@ def read_area(area_id: str, m: OrgMembership = Depends(_member), db: Session = D
 
 @router.get("/{audit_id}")
 def read_audit(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _audit(db, m.org_id, audit_id)
     people, systems = _people(db, m.org_id), _systems(db, m.org_id)
     progress = _progress(db, audit_id)
@@ -361,7 +356,6 @@ def read_audit(audit_id: str, m: OrgMembership = Depends(_member), db: Session =
 
 @router.post("/{audit_id}/plan")
 def upload_plan(audit_id: str, file: UploadFile = File(...), m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _lock_audit(db, m.org_id, audit_id)
     if not _may_write(m, audit):
         raise HTTPException(status_code=403, detail="Only the lead auditor or a manager can upload the plan")
@@ -402,7 +396,6 @@ def upload_plan(audit_id: str, file: UploadFile = File(...), m: OrgMembership = 
 
 @router.post("/{audit_id}/plan/approve")
 def approve_plan(audit_id: str, body: ApproveBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _lock_audit(db, m.org_id, audit_id)
     if not audit["plan_filename"] or not db.execute(text("SELECT 1 FROM internal_audit_checks WHERE audit_id = :a LIMIT 1"), {"a": audit_id}).fetchone():
         raise HTTPException(status_code=409, detail="Upload a plan with at least one check first")
@@ -417,7 +410,6 @@ def approve_plan(audit_id: str, body: ApproveBody, m: OrgMembership = Depends(_m
 
 @router.patch("/areas/{area_id}")
 def reassign_area(area_id: str, body: ReassignBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     area = _area(db, m.org_id, area_id)
     if _lock_audit(db, m.org_id, area["audit_id"])["status"] == "issued":
         raise HTTPException(status_code=409, detail="The audit was issued")
@@ -480,7 +472,6 @@ def _plain_summary(evidence: List[Dict[str, Any]], cell: str) -> str:
 @router.post("/{audit_id}/prepare")
 async def prepare(audit_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     """Read the evidence for every check that is not concluded. Writes only the audit's own rows."""
-    _ensure_tables(db)
     audit = _audit(db, m.org_id, audit_id)
     _fieldwork(audit)
     framework = audit["framework_key"]
@@ -547,7 +538,6 @@ def _my_area_check(db: Session, m: OrgMembership, check_id: str):
 
 @router.post("/checks/{check_id}/ask-owner")
 def ask_owner(check_id: str, body: AskBody, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     check, area, audit = _my_area_check(db, m, check_id)
     email = _email(body.email)
     if not email:
@@ -578,7 +568,6 @@ def ask_owner(check_id: str, body: AskBody, m: OrgMembership = Depends(_member),
 
 @router.post("/checks/{check_id}/conclude")
 def conclude(check_id: str, body: ConcludeBody, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     check, area, audit = _my_area_check(db, m, check_id)
     if area["status"] != "fieldwork":
         raise HTTPException(status_code=409, detail="The area was already sent to the lead auditor")
@@ -623,7 +612,6 @@ def conclude(check_id: str, body: ConcludeBody, m: OrgMembership = Depends(_memb
 
 @router.post("/areas/{area_id}/send-to-lead")
 def send_to_lead(area_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _lock_audit(db, m.org_id, _area(db, m.org_id, area_id)["audit_id"])
     area = _area(db, m.org_id, area_id)
     if area["auditor_id"] != m.user_id:
@@ -650,7 +638,6 @@ def _lead(db: Session, m: OrgMembership, audit, people, systems) -> None:
 
 @router.post("/areas/{area_id}/accept")
 def accept_area(area_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _lock_audit(db, m.org_id, _area(db, m.org_id, area_id)["audit_id"])
     area = _area(db, m.org_id, area_id)
     _lead(db, m, audit, _people(db, m.org_id), _systems(db, m.org_id))
@@ -664,7 +651,6 @@ def accept_area(area_id: str, m: OrgMembership = Depends(_member), db: Session =
 
 @router.post("/{audit_id}/issue")
 def issue(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _lock_audit(db, m.org_id, audit_id)
     _lead(db, m, audit, _people(db, m.org_id), _systems(db, m.org_id))
     waiting = db.execute(text("SELECT COUNT(*) FROM internal_audit_areas WHERE audit_id = :a AND status <> 'accepted'"), {"a": audit_id}).scalar()
@@ -683,7 +669,6 @@ def issue(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depe
 
 @router.get("/{audit_id}/trace")
 def trace(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     audit = _audit(db, m.org_id, audit_id)
     rows = db.execute(text("SELECT * FROM internal_audit_events WHERE audit_id = :a ORDER BY seq"), {"a": audit_id}).mappings().all()
     events = [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
@@ -702,7 +687,6 @@ def trace(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depe
 @router.get("/{audit_id}/management-review")
 def management_review(audit_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     """What clause 9.3 needs from the audit: results by clause, the nonconformities still open, and counts."""
-    _ensure_tables(db)
     audit = _audit(db, m.org_id, audit_id)
     people, systems, titles = _people(db, m.org_id), _systems(db, m.org_id), _titles(audit["framework_key"])
     checks = db.execute(text("SELECT * FROM internal_audit_checks WHERE audit_id = :a ORDER BY clause, system_id"), {"a": audit_id}).mappings().all()
