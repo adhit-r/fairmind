@@ -14,12 +14,14 @@ except Exception:
 
 from src.domain.compliance.services.compliance_audit_engine import ComplianceAuditEngine
 from src.domain.compliance.services.compliance_automation_service import compliance_automation_service
-from src.infrastructure.db.database.models import ComplianceSchedule, ComplianceViolation
+from src.infrastructure.db.database.models import AuditLog, ComplianceReport, ComplianceSchedule, ComplianceViolation
 from src.infrastructure.email.resend_service import email_service
 from src.infrastructure.llm import grok_cli
 
 __all__ = [
+    "AuditLog",
     "ComplianceAuditEngine",
+    "ComplianceReport",
     "ComplianceSchedule",
     "ComplianceViolation",
     "compliance_automation_service",
