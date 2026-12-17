@@ -12,7 +12,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _require_system_access,
     _risk_score,
 )
@@ -180,7 +179,6 @@ def _org_judge(db: Session, org_id: str, judge: JudgeModel):
         return None, judge.value
     from api.routes.packs import _ai_row, _stored_connection
 
-    _ensure_tables(db)
     row = _ai_row(db, org_id)
     if not row or not row["enabled"] or getattr(llm.BY_ID.get(row["provider"]), "kind", None) == "cli":
         return None, judge.value
@@ -221,20 +219,17 @@ def _persist(db: Session, http: Request, user: TokenData, system_id: Optional[st
 
 def _check_system(db: Session, user: TokenData, system_id: Optional[str]) -> None:
     if system_id:
-        _ensure_tables(db)
         _require_system_access(db, system_id, user, mutate=True)
 
 
 @router.get("/systems/{system_id}/analyses")
 def list_analyses(system_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     return store.list_for_system(db, _caller_org(http), system_id, [KIND])
 
 
 @router.get("/analyses/{analysis_id}")
 def get_analysis(analysis_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = store.get_one(db, _caller_org(http), analysis_id, [KIND])
     if not row:
         raise HTTPException(status_code=404, detail="Analysis not found")

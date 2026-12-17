@@ -28,7 +28,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _find_system_assurance_definition,
     _require_report_access,
     _require_system_access,
@@ -88,7 +87,6 @@ def list_report_versions(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     definition = _find_system_assurance_definition(db, org_id, definition_id)
     if definition is None:
@@ -120,7 +118,6 @@ def list_deliveries(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = _approved_version(db, http, report_id, current_user)
     rows = db.execute(
         text(f"SELECT {_COLUMNS} FROM report_deliveries WHERE org_id = :org AND report_id = :id ORDER BY created_at, id"),
@@ -171,7 +168,6 @@ def add_recipient(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = _approved_version(db, http, report_id, current_user)
     _require_org_mutator(db, row.org_id, current_user)
     email = body.email.strip()
@@ -200,7 +196,6 @@ def retry_delivery(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     delivery = db.execute(
         text(f"SELECT {_COLUMNS} FROM report_deliveries WHERE id = :id AND org_id = :org"), {"id": delivery_id, "org": _caller_org(http)}
     ).one_or_none()
@@ -220,7 +215,6 @@ def send_as_auditor_pack(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = _approved_version(db, http, report_id, current_user)
     _require_org_mutator(db, row.org_id, current_user)
     framework = json.loads(row.data_json or "{}").get("framework", {}).get("key")

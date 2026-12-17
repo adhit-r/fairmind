@@ -30,7 +30,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _require_system_access,
 )
 from api.routes.fairness_runs import _gate_payload, _system_row
@@ -104,7 +103,6 @@ def create_pack(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     known = {f["key"] for f in clause_frameworks()}
     unknown = [f for f in body.frameworks if f not in known]
@@ -140,7 +138,6 @@ def create_pack(
 
 @router.get("/packs")
 def list_packs(http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     rows = db.execute(
         text(f"SELECT {_COLUMNS} FROM governance_evidence_packs WHERE org_id = :org ORDER BY created_at DESC"), {"org": _caller_org(http)}
     ).fetchall()
@@ -149,7 +146,6 @@ def list_packs(http: Request, current_user: TokenData = Depends(get_current_acti
 
 @router.get("/packs/{pack_id}")
 def get_pack(pack_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = _pack_row(db, pack_id, _caller_org(http))
     return {**_summary(row), "manifest": json.loads(row[5])}
 
@@ -162,7 +158,6 @@ def download_pack(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = _pack_row(db, pack_id, _caller_org(http))
     if format == "csv":
         # utf-8-sig: the byte-order mark makes spreadsheet apps read names outside ASCII correctly
@@ -176,7 +171,6 @@ def download_pack(
 
 @router.post("/packs/{pack_id}/share")
 def share_pack(pack_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     _pack_row(db, pack_id, org_id)
     _require_org_mutator(db, org_id, current_user)
@@ -191,7 +185,6 @@ def share_pack(pack_id: str, http: Request, current_user: TokenData = Depends(ge
 
 @router.delete("/packs/{pack_id}/share")
 def revoke_pack_share(pack_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     _pack_row(db, pack_id, org_id)
     _require_org_mutator(db, org_id, current_user)
@@ -203,7 +196,6 @@ def revoke_pack_share(pack_id: str, http: Request, current_user: TokenData = Dep
 @public_router.get("/packs/{pack_id}")
 def public_pack(pack_id: str, t: Optional[str] = Query(None, max_length=256), db: Session = Depends(get_db)):
     """Read-only pack for an auditor holding the share token. Unknown pack and wrong token look the same."""
-    _ensure_tables(db)
     row = db.execute(text(f"SELECT {_COLUMNS} FROM governance_evidence_packs WHERE id = :id"), {"id": pack_id}).fetchone()
     if not row or not t or not token_matches(t, row[9]):
         raise HTTPException(status_code=404, detail="Pack not found")

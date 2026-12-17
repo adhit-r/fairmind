@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import insert, select, text
 from sqlalchemy.orm import Session
 
-from api.routes.ai_governance import CLOSED_RISK_STATUSES, _ensure_tables, _load_json_value, _risk_score, _utc_now_iso
+from api.routes.ai_governance import CLOSED_RISK_STATUSES, _load_json_value, _risk_score, _utc_now_iso
 from api.routes import llm, platform_connections
 from api.routes.agent_traces import (LIVE_RUNS, TRACE_ENGINES, TRACE_READERS, TRACE_UPLOADS, Insufficient, has_runs_this_week,
                                      read_live_runs, save_explanations)
@@ -198,7 +198,6 @@ _RUN_COLS = (
 
 def system_setup(db: Session, org_id: str, system_id: str) -> Dict[str, Any]:
     """The system's kind and which ways of running it are set up; 404 for a system outside the organisation."""
-    _ensure_tables(db)
     row = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
     if not row or str(row[0]) != org_id:
         raise HTTPException(status_code=404, detail="AI system not found")
@@ -264,7 +263,6 @@ async def create_run(
     m: OrgMembership = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     form = await request.form()
     engine = _engine(evaluation_id, str(form.get("mode") or ""))
     system_id = str(form.get("system_id") or "")
@@ -644,7 +642,6 @@ class RunnerAnswers(BaseModel):
 
 
 def _runner_job(db: Session, m: OrgMembership, job_id: str):
-    _ensure_tables(db)
     row = _job_row(db, job_id)
     if not row or row["org_id"] != m.org_id:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -686,7 +683,6 @@ def runner_answers(job_id: str, body: RunnerAnswers, m: OrgMembership = Depends(
 
 @router.get("/evaluation-jobs/{job_id}")
 def get_job(job_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = _job_row(db, job_id)
     if not row or row["org_id"] != m.org_id:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -702,7 +698,6 @@ def list_runs(
 ):
     if evaluation_id not in EVALUATIONS:
         raise HTTPException(status_code=404, detail="Evaluation not found")
-    _ensure_tables(db)
     if system_id is not None:
         _require_org_system(db, m.org_id, system_id)
     rows = db.execute(
@@ -724,7 +719,6 @@ def get_run(
     m: OrgMembership = Depends(_member),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = db.execute(
         text(_RUN_COLS + "WHERE e.id = :id AND s.org_id = :org AND e.evidence_type = :type"),
         {"id": evidence_id, "org": m.org_id, "type": EVIDENCE_TYPE},
@@ -774,7 +768,6 @@ class ReviewBody(BaseModel):
 
 @router.post("/evaluation-runs/{evidence_id}/reviews")
 def review_item(evidence_id: str, body: ReviewBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     note = body.note.strip()
     if not note:
         raise HTTPException(status_code=422, detail="Say what you checked in the note")
@@ -818,7 +811,6 @@ def review_item(evidence_id: str, body: ReviewBody, m: OrgMembership = Depends(_
 @router.get("/systems/{system_id}/evaluation-runs")
 def list_system_runs(system_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     """The system's recent catalogue runs, every evaluation, newest first: what its system file shows."""
-    _ensure_tables(db)
     rows = db.execute(
         text(_RUN_COLS + "WHERE s.org_id = :org AND e.evidence_type = :type AND e.system_id = :sys ORDER BY e.created_at DESC LIMIT 20"),
         {"org": m.org_id, "type": EVIDENCE_TYPE, "sys": system_id},
