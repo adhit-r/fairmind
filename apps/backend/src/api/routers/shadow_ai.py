@@ -956,6 +956,8 @@ class FindingAction(BaseModel):
 
 
 def _set_state(db: Session, org: str, key: str, who: Any, **cols: Any) -> None:
+    if not cols or cols.keys() - {"status", "reason", "nudged_at"}:
+        raise ValueError("Unsupported shadow finding fields")
     sets = ", ".join(f"{c} = :{c}" for c in cols)
     params = {"org": org, "k": key, "by": getattr(who, "user_id", None), "now": _now(), **cols}
     res = db.execute(text(f"UPDATE governance_shadow_states SET {sets}, updated_by = :by, updated_at = :now WHERE org_id = :org AND finding_key = :k"), params)

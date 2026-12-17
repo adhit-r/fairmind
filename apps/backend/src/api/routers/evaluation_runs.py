@@ -479,6 +479,8 @@ def _job_row(db: Session, job_id: str):
 
 
 def _update_job(db: Session, job_id: str, **values) -> None:
+    if not values or values.keys() - {"done", "total", "phase", "status", "evidence_id", "error"}:
+        raise ValueError("Unsupported evaluation job fields")
     sets = ", ".join(f"{k} = :{k}" for k in values)
     db.execute(text(f"UPDATE governance_evaluation_jobs SET {sets}, updated_at = :now WHERE id = :id"), {**values, "now": _utc_now_iso(), "id": job_id})
     db.commit()

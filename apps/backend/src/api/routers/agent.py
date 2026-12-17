@@ -72,9 +72,12 @@ def _row(db: Session, org: str) -> Optional[Any]:
 
 _NAMES = sorted({n for names, _ in APPS.values() for n in names})
 _BUNDLES = sorted({b for _, bundles in APPS.values() for b in bundles})
+_PROCESS_NAMES = _NAMES + [n + ".exe" for n in _NAMES]
 
 
 def _sql_list(values: List[str]) -> str:
+    if values not in (_BUNDLES, _PROCESS_NAMES):
+        raise ValueError("Expected an osquery application catalogue")
     return ", ".join("'" + v.replace("'", "") + "'" for v in values)
 
 
@@ -121,6 +124,12 @@ def account_tables(domains: List[str], platform: str) -> Dict[str, Any]:
     Only the cached email key is read; the sign-in tokens beside it are never selected."""
     if not domains:
         return {}
+    # osquery receives a complete SQL string without a parameter channel. Recheck
+    # the same domain alphabet here even when called without org_domains().
+    from api.routes.laptop_reports import _DOMAIN
+
+    if any(not _DOMAIN.fullmatch(d) for d in domains):
+        raise ValueError("Expected plain company domains")
     email = "lower(trim(value, '\"'))"
     domain = f"substr({email}, instr({email}, '@') + 1)"
     work = " OR ".join(f"{domain} = '{d}' OR {domain} LIKE '%.{d}'" for d in domains)  # domains are validated plain names
@@ -154,9 +163,8 @@ def _schedule(platform: str) -> Dict[str, Any]:
             "fm_ai_started": {"query": started, "interval": 60, "removed": False},
             "fm_models": {"query": _models_query("darwin"), "interval": 21600, "snapshot": True},
         }
-    names = _NAMES + [n + ".exe" for n in _NAMES]
     return {
-        "fm_ai_started": {"query": f"SELECT name, path, start_time FROM processes WHERE lower(name) IN ({_sql_list(names)});", "interval": 60, "removed": False},
+        "fm_ai_started": {"query": f"SELECT name, path, start_time FROM processes WHERE lower(name) IN ({_sql_list(_PROCESS_NAMES)});", "interval": 60, "removed": False},
         "fm_models": {"query": _models_query("windows"), "interval": 21600, "snapshot": True},
     }
 

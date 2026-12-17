@@ -17,15 +17,6 @@ from core.base_service import AsyncBaseService
 from core.container import service, ServiceLifetime
 from core.exceptions import ValidationError, InvalidDataError, NotFoundError
 from core.interfaces import ILogger
-from config.settings import settings
-
-
-def _quote_ident(name: str) -> str:
-    """Quote an SQL identifier (DuckDB): wrap in double quotes and double any
-    embedded quote. Required for identifiers derived from untrusted file content
-    (column names, table names) — DuckDB cannot bind identifiers as parameters,
-    so f-stringing a raw name is SQL injection."""
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 class UploadedFile(Protocol):
@@ -530,58 +521,32 @@ class DatasetService(AsyncBaseService):
         """Analyze CSV file using DuckDB."""
         try:
             from database.duckdb_manager import DuckDBManager
-            from core.container import inject, provide
-            
-            duckdb_manager = inject(DuckDBManager)
-            
-            # Register file as a view. table_name is derived from the uploaded
-            # file name, so sanitize it to a bare identifier (letters, digits,
-            # underscore) before it reaches any query — never trust file_path.stem.
-            safe_stem = re.sub(r"\W", "_", file_path.stem)
-            table_name = f"dataset_{safe_stem}"
-            duckdb_manager.register_file(table_name, str(file_path))
+            from core.container import inject
 
-            # Get schema info
-            schema_query = f"DESCRIBE {table_name}"
-            schema_df = duckdb_manager.query_df(schema_query)
-            
-            # Get row count
-            count_query = f"SELECT COUNT(*) as count FROM {table_name}"
-            row_count = duckdb_manager.execute_query(count_query)[0][0]
-            
-            # Get sample data
-            sample_query = f"SELECT * FROM {table_name} LIMIT 5"
-            sample_df = duckdb_manager.query_df(sample_query)
-            
-            columns = []
-            for _, row in schema_df.iterrows():
-                col_name = row['column_name']
-                col_type = row['column_type']
-                
-                # Basic stats for each column
-                # Note: Doing this for every column might be slow for huge datasets
-                # Optimization: Only do it for numeric columns or use APPROX_COUNT_DISTINCT
-                
-                # col_name comes from the file's own header row — quote it as an
-                # identifier so a crafted column name can't break out into SQL.
-                qcol = _quote_ident(col_name)
-                stats_query = f"""
-                    SELECT
-                        COUNT({qcol}) as non_null_count,
-                        APPROX_COUNT_DISTINCT({qcol}) as unique_count
-                    FROM {table_name}
-                """
-                stats = duckdb_manager.execute_query(stats_query)[0]
-                
-                col_info = {
-                    "name": col_name,
-                    "type": col_type,
-                    "null_count": row_count - stats[0],
-                    "unique_count": stats[1]
+            # Keep the existing view naming convention, then operate on the relation.
+            safe_stem = re.sub(r"\W", "_", file_path.stem)
+            relation = inject(DuckDBManager).register_file(f"dataset_{safe_stem}", str(file_path))
+
+            # Each COLUMNS(*) expands in schema order, including literal punctuation
+            # in uploaded headers. Compute all the statistics in a single scan.
+            row_count, *counts = relation.aggregate(
+                "COUNT(*), COUNT(COLUMNS(*)), APPROX_COUNT_DISTINCT(COLUMNS(*))"
+            ).fetchone()
+            names = relation.columns
+            width = len(names)
+            columns = [
+                {
+                    "name": name,
+                    "type": str(dtype),
+                    "null_count": row_count - non_null,
+                    "unique_count": distinct,
                 }
-                
-                columns.append(col_info)
-            
+                for name, dtype, non_null, distinct in zip(
+                    names, relation.types, counts[:width], counts[width:], strict=True
+                )
+            ]
+            sample_df = relation.limit(5).df()
+
             return DatasetSchema(
                 columns=columns,
                 row_count=row_count,

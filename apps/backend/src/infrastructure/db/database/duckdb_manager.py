@@ -51,19 +51,21 @@ class DuckDBManager(BaseService):
             self.logger.error(f"DataFrame query failed: {e}")
             raise
             
-    def register_file(self, table_name: str, file_path: str):
-        """Register a CSV/Parquet file as a table view."""
+    def register_file(self, table_name: str, file_path: str) -> duckdb.DuckDBPyRelation:
+        """Register a file as a view and return the relation for further analysis."""
         conn = self.get_connection()
         try:
-            # Auto-detect file type
+            # The relation API keeps paths and view names out of SQL text.
             if file_path.endswith('.csv'):
-                conn.execute(f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM read_csv_auto('{file_path}')")
+                relation = conn.read_csv(file_path)
             elif file_path.endswith('.parquet'):
-                conn.execute(f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM read_parquet('{file_path}')")
+                relation = conn.from_parquet(file_path)
             else:
                 raise ValueError(f"Unsupported file type for {file_path}")
-                
+
+            relation.create_view(table_name, replace=True)
             self.logger.info(f"Registered file {file_path} as view {table_name}")
+            return relation
         except Exception as e:
             self.logger.error(f"Failed to register file: {e}")
             raise

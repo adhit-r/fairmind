@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.sql.elements import TextClause
 
 from config.migration_integrity import bind_postgresql_engine_search_path
 
@@ -149,6 +150,16 @@ def _lease_token_hash(raw_token: object) -> str:
     return hashlib.sha256(raw_token.encode("ascii")).hexdigest()
 
 
+def _worker_timeouts(statement_timeout_ms: int, lock_timeout_ms: int) -> TextClause:
+    return text(
+        "SELECT pg_catalog.set_config('statement_timeout', :statement_ms, true), "
+        "pg_catalog.set_config('lock_timeout', :lock_ms, true)"
+    ).bindparams(
+        statement_ms=str(int(statement_timeout_ms)),
+        lock_ms=str(int(lock_timeout_ms)),
+    )
+
+
 def build_worker_session_factory(
     database_url: str,
     *,
@@ -168,12 +179,8 @@ def build_worker_session_factory(
     if trusted_schema is not None:
         bind_postgresql_engine_search_path(engine, trusted_schema)
     # Transaction-local, so a pooled server connection never keeps the caps.
-    caps = (
-        "SELECT pg_catalog.set_config('statement_timeout', "
-        f"'{int(statement_timeout_ms)}', true), "
-        f"pg_catalog.set_config('lock_timeout', '{int(lock_timeout_ms)}', true)"
-    )
-    event.listen(engine, "begin", lambda connection: connection.exec_driver_sql(caps))
+    caps = _worker_timeouts(statement_timeout_ms, lock_timeout_ms)
+    event.listen(engine, "begin", lambda connection: connection.execute(caps))
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

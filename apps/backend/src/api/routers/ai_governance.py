@@ -1207,6 +1207,8 @@ def _already_created(db: Session, table: str, row_id: str, org_id: str) -> bool:
 
     ponytail: two concurrent replays can both see False; the primary key then rejects the second insert.
     """
+    if table not in _SCOPED_IDS.values():
+        raise ValueError("Unsupported creation table")
     row = db.execute(text(f"SELECT org_id FROM {table} WHERE id = :id"), {"id": row_id}).fetchone()
     if row is None:
         return False
