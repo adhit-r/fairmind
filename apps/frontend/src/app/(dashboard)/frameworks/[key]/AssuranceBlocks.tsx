@@ -68,7 +68,8 @@ export function AssuranceBlocks({ frameworkKey }: { frameworkKey: string }) {
   const assignedVersion = activeScope?.version
   const frameworkName = activeScope?.framework.name || catalogEntry?.name || assignedVersion?.name || 'Framework'
   const readiness = assurance.readiness
-  const loading = assuranceBase.loading || assurance.loading || assurance.readinessLoading
+  // Only the first load replaces the blocks; a refresh after a save keeps the table (and its open trace) mounted.
+  const loading = (assuranceBase.loading || assurance.loading || assurance.readinessLoading) && !(activeAssignment && readiness)
   const error = actionError || assuranceBase.error?.message || assurance.error?.message || null
   const canEdit = selectedOrg?.role === 'admin'
     || selectedOrg?.role === 'owner'

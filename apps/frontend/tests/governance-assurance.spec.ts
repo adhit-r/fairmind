@@ -623,6 +623,16 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
       return fulfillJson(route, generated, 201)
     }
 
+    // The system file: the record itself; every other part of the file is absent, as for a system with nothing recorded.
+    if (path === `/api/v1/ai-governance/systems/${system.id}`) return fulfillJson(route, system)
+    if (path.startsWith(`/api/v1/ai-governance/systems/${system.id}/`)) return fulfillJson(route, { detail: 'Not found' }, 404)
+    if (path === `/api/v1/packs/ai-systems/${system.id}/traces/summary`) return fulfillJson(route, null)
+    if (
+      path.startsWith(`/api/v1/ai-governance/evidence/${system.id}/`)
+      || path === '/api/v1/ai-governance/remediation'
+      || path === '/api/v1/ai-governance/dashboard/risk'
+      || path.includes('/policies/gate/')
+    ) return fulfillJson(route, { detail: 'Not found' }, 404)
     // The framework page reads the journey, the systems in scope and the scope list beside its assurance blocks.
     const journeyKey = path.match(/^\/api\/v1\/packs\/journeys\/([^/]+)$/)?.[1]
     if (journeyKey) {
@@ -719,7 +729,7 @@ test('shows a loading state, then nothing extra when the framework has no assura
 
 test('recovers from an assurance error with a retry', async ({ page }) => {
   await mockWorkbench(page, { initiallyAssigned: true })
-  await page.route('**/framework-assignments/assignment-1/controls', (route) => fulfillJson(route, { detail: 'Controls unavailable' }, 500))
+  await page.route('**/framework-assignments/assignment-1/controls', (route) => fulfillJson(route, { detail: 'Controls unavailable' }, 404))
   await page.goto('/frameworks/aiuc-1')
   const workbench = page.getByTestId('framework-assurance')
   await expect(workbench.getByRole('alert')).toContainText('Controls unavailable')
@@ -1148,7 +1158,8 @@ test('shows the environmental assessment on the system file from the scoped reco
   })
 
   await page.goto(`/systems/${system.id}`)
-  await expect(page.getByText('Assessed, conditional')).toBeVisible()
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('Assessed, conditional')).toBeVisible()
   expect(mocks.environmentalImpactRequests).toContain(
     '/api/v1/ai-governance/organizations/org-1/systems/system-1/environmental-impact',
   )
@@ -1168,8 +1179,9 @@ test('rejects environmental governance returned for another organization', async
   })
 
   await page.goto(`/systems/${system.id}`)
-  await expect(page.getByText('No assessment yet')).toBeVisible()
-  await expect(page.getByText(/^Assessed/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('No assessment yet')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText(/^Assessed/)).toHaveCount(0)
 })
 
 test('rejects a nested environmental record returned for another system', async ({ page }) => {
@@ -1188,8 +1200,9 @@ test('rejects a nested environmental record returned for another system', async 
   })
 
   await page.goto(`/systems/${system.id}`)
-  await expect(page.getByText('No assessment yet')).toBeVisible()
-  await expect(page.getByText(/^Assessed/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('No assessment yet')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText(/^Assessed/)).toHaveCount(0)
 })
 
 test('matches each selected assignment to its own framework version across multiple catalogs', async ({ page }) => {
