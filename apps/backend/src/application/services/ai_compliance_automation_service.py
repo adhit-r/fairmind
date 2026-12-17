@@ -107,8 +107,7 @@ class AIComplianceAutomationService:
             
         elif self.provider == LLMProvider.GEMINI:
             if not self.api_key:
-                logger.warning("Google API key not found. Returning mock response.")
-                return "Mock response: Google API key missing."
+                raise ValueError("Gemini provider selected but no Google API key is configured.")
 
             full_prompt = f"{system_prompt}\n\n{user_prompt}"
             try:

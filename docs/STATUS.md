@@ -1,6 +1,6 @@
 # Project status
 
-The product status (what works today, what is partly done, what is not built) is in the [README](../README.md#current-status). This page covers the claim boundary of the Assurance V2 signed-evidence control plane, which is built but off by default.
+The product status (what works today, what is partly done, what is not built) is in the [README](../README.md#current-status). This page covers the claim boundary of the Assurance V2 signed-evidence control plane, which is built, off by default in the code, and switched on flag by flag on the hosted instance.
 
 ## Assurance V2 claim boundary
 
@@ -14,7 +14,7 @@ The product status (what works today, what is partly done, what is not built) is
 | Legacy contract v1 plans and runs | Preserved as readable historical records; v2 activation blocks legacy creation, activation, run preparation, and evidence linking | Clone into an exactly bound v2 plan before new execution |
 | Environmental governance evidence | Canonical organization/system API and tenant-bound persistence verified on PostgreSQL 14 | Scoped evidence workflow only; not validated emissions accounting or compliance proof |
 | Admission, reviewer, and governance-decision workflow | Internal routes and PostgreSQL gates are implemented but remain default-off and are not a public execution capability | Internal alpha only; do not claim general availability |
-| Sandboxed worker execution | Not yet shipped | Do not claim |
+| Sandboxed worker execution | Worker API, supervisor, rootless network-less sandbox and KMS-signed Passports are built and run on the hosted instance; one evaluation (EV-TST-01) is containerised; a run has gone from claim to verified admission | One sandboxed evaluation with signed evidence; do not claim sandboxed execution for the other engines |
 | LLM, agent, code, vision, image, audio, video, and multimodal evaluations | All 109 catalogue evaluations have an engine (104 in the engine registry, 5 that evaluate stored runs), including behaviour tests against the live system and agent-platform configuration audits; none is independently benchmarked | Runs in FairMind; do not claim independent validation |
 | Pre-deployment, realtime, and post-deployment assurance | Release gate (pre-deployment) and pushed monitoring snapshots (post-deployment) are shipped; realtime assurance is not | Gate and monitoring only; do not claim realtime assurance |
 | Compliance, certification, automatic approval, or automatic enforcement | Not provided by this branch | Do not claim |
@@ -26,7 +26,7 @@ See the [2027 assurance roadmap](superpowers/plans/2026-07-19-fairmind-2027-ai-a
 The current branch is an internal trust-foundation alpha. The trustworthy
 control-plane checklist is 19/19 complete, the P0 frontend checklist is 10/10,
 and the full roadmap is 42/92 complete (45.7%), re-scored against main on
-2026-11-08. The P1 worker layer, real evaluation engines, modality packs,
+2026-11-08. The P1 worker layer is built for one evaluation; moving the other engines into it, real evaluation engines, modality packs,
 lifecycle workflows, and rollout gates remain open.
 
 **Implemented and verified for the current slice**
@@ -34,7 +34,7 @@ lifecycle workflows, and rollout gates remain open.
 - Immutable target and suite identity contracts
 - Narrow Assurance V2 catalog/version, planning, run, evidence, review,
   decision, and trust application boundaries sharing one audited transactional
-  UoW; the worker port remains declaration-only and default-deny
+  UoW; the worker API is a separate default-off service that only claims queued fairmind_worker suites
 - Server-generated execution-envelope binding
 - Passport v2 scope, signature, expiry, replay, and admission primitives
 - A separate default-off, dual-permission imported-report route that persists
@@ -74,7 +74,7 @@ lifecycle workflows, and rollout gates remain open.
   runtime-stable catalog proof, and a reviewed purge/erasure lifecycle before
   describing the idempotency store as production-ready data retention
 - Pass the private governance pilot (Gate A)
-- Build the isolated worker and sandbox (Gate B)
+- Move the remaining engines into the isolated worker and sandbox (Gate B; the worker, sandbox and signing path exist for EV-TST-01)
 - Connect and independently benchmark real modality evaluators (Gate C)
 - Earn capability-specific public claims only after the execution, sandbox, red-team, and soak requirements pass (Gate D)
 
