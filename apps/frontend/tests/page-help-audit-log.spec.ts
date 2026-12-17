@@ -73,11 +73,11 @@ test.describe('audit log filters', () => {
     const requests: URL[] = []
     await mock(page, requests)
     await page.goto('/settings?section=audit-log')
-    await expect(page.getByRole('status')).toHaveText('Page 1 of 2, 41 entries')
+    await expect(page.getByRole('status').filter({ hasText: /entries$/ })).toHaveText('Page 1 of 2, 41 entries')
 
     await page.getByRole('combobox', { name: 'Who' }).click()
     await page.getByRole('option', { name: 'Analyst' }).click()
-    await expect(page.getByRole('status')).toHaveText('Page 1 of 1, 1 entries')
+    await expect(page.getByRole('status').filter({ hasText: /entries$/ })).toHaveText('Page 1 of 1, 1 entries')
     expect(requests[requests.length - 1].searchParams.get('limit')).toBe('500')
 
     await page.getByRole('combobox', { name: 'System' }).click()
