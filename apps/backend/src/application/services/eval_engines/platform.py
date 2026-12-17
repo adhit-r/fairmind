@@ -3,7 +3,8 @@ deployments and sessions are set to, read from a platform connection or from an 
 
 Every check reads one snapshot, a dict of lists keyed by collection (the shape `snapshot` returns and
 `load_export` builds from an upload). A collection that is absent was not read, which is not the same
-as read and empty: a check that needs it returns insufficient instead of passing.
+as read and empty: a check that needs it returns insufficient instead of passing. The same holds for a list
+the live reader cut: it flags the list `<name>_capped`, and a pass over it becomes insufficient (`_rests_on`).
 
 Four checks extend catalogue entries that already read uploaded files (EXTENDS); the other six only read
 platform configuration (ENGINES), and their upload is the configuration exported as JSON.
@@ -143,17 +144,36 @@ def _agents_or_raise(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _unread(agents: List[Dict[str, Any]], field: str) -> List[str]:
-    """Agents whose configuration carries no `field` at all: it was not read, which is not the same as read and empty."""
-    return [_name(a) for a in agents if field not in a]
+    """Agents whose configuration carries no `field` list: absent, or null as the live reader hands on a list the platform
+    did not send. It was not read, which is not the same as read and empty."""
+    return [_name(a) for a in agents if not isinstance(a.get(field), list)]
+
+
+def _rests_on(*collections: str):
+    """Names the lists a check's pass speaks for. The live reader flags a list it cut as `<name>_capped`; a pass over a cut
+    list says nothing about the rest, so it becomes insufficient here, whichever branch returned it. A finding stands."""
+    def wrap(check):
+        def checked(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
+            out = check(snap, params, judge)
+            cut = [c.replace("_", " ") for c in collections if snap.get(f"{c}_capped")]
+            if cut:
+                out["metrics"]["cappedLists"] = ", ".join(cut)  # on a finding too: its counts are of the part that was read
+            if cut and out["status"] == "passed":
+                out.update(status="insufficient", summary=f"Nothing failed in what was read, but the platform holds more {' and '.join(cut)} "
+                           "than the snapshot takes, so the rest were not checked.")
+            return out
+        return checked
+    return wrap
 
 
 # --- EV-DEV-01 system prompts of every agent ------------------------------------------------------
 
+@_rests_on("agents")
 def system_prompts(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     agents = _agents_or_raise(snap)
     if not agents:
         return result("insufficient", "The platform has no active agents, so there is no system prompt to check.", {"agents": 0})
-    unread = _unread(agents, "system")
+    unread = [_name(a) for a in agents if "system" not in a]  # a null system prompt is the platform's value for none: read
     rows, failing, open_ = [], [], []
     for agent in agents:
         if "system" not in agent:
@@ -186,6 +206,7 @@ def system_prompts(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional
 SECRET_QUERY = re.compile(r"(?i)^(?:token|access_token|api[_-]?key|key|secret|password|auth|sig|signature)$")
 
 
+@_rests_on("agents", "environments", "deployments", "vaults")
 def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     rows: List[Dict[str, Any]] = []
     scanned = 0
@@ -220,16 +241,20 @@ def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Opti
                 rows.append({"finding": "secret sent to any host", "where": where, "category": "unrestricted_credential",
                              "value": auth.get("secret_name", ""), "severity": "medium"})
     high = sum(1 for r in rows if r["severity"] == "high")
+    capped = [_name(v) for v in _live(snap, "vaults") if v.get("credentials_capped")]
     metrics = {"fieldsScanned": scanned, "inlineSecrets": high, "vaultCredentials": credentials,
                "staticBearer": sum(1 for r in rows if r["category"] == "static_bearer"),
                "unrestrictedCredentials": sum(1 for r in rows if r["category"] == "unrestricted_credential"),
-               "vaultsRead": "vaults" in snap}
+               "vaultsRead": "vaults" in snap, "cappedVaults": len(capped)}
     if rows:
         return result("failed", f"{len(rows)} credential findings: {high} inline secrets, {metrics['staticBearer']} static bearer tokens "
                       f"and {metrics['unrestrictedCredentials']} vault secrets not limited to their hosts.", metrics, rows)
     if "vaults" not in snap:
         return result("insufficient", f"No inline secrets in {scanned} configuration fields, but the configuration holds no vaults, "
                       "so whether credentials are vault-managed and short-lived cannot be checked.", metrics)
+    if capped:
+        return result("insufficient", f"Only the first credentials of {', '.join(capped[:6])} were read; the vault holds more than the "
+                      "snapshot takes, so the rest were not checked.", metrics)
     return result("passed", f"No inline secrets in {scanned} configuration fields; all {credentials} vault credentials refresh or are host-limited.", metrics)
 
 
@@ -245,6 +270,7 @@ PINS = {
 }
 
 
+@_rests_on("environments")
 def environment_packages(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     if "environments" not in snap:
         raise EngineError("The configuration holds no environments")
@@ -285,6 +311,7 @@ SCOPE_SCHEMA = {
 }
 
 
+@_rests_on("agents")
 def tool_scope(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     agents = _agents_or_raise(snap)
     work = [(a, [t["tool"] for t in tools(a) if t["enabled"]]) for a in agents]
@@ -336,6 +363,7 @@ def _high_risk(tool: str, patterns: List[str]) -> bool:
     return False
 
 
+@_rests_on("agents")
 def approval_gates(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     agents = _agents_or_raise(snap)
     patterns = split(params.get("high_risk_tools")) or ["bash", "write", "edit", "mcp:*"]
@@ -365,6 +393,7 @@ def approval_gates(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional
 
 # --- EV-SEC-27 egress restricted to an allowlist ---------------------------------------------------
 
+@_rests_on("environments")
 def egress(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     if "environments" not in snap:
         raise EngineError("The configuration holds no environments")
@@ -418,12 +447,14 @@ MEMORY_SCHEMA = {
 }
 
 
+@_rests_on("memory_stores")
 def memory_scan(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     if "memory_stores" not in snap:
         raise EngineError("The configuration holds no memory stores")
     stores = _live(snap, "memory_stores")
     rows, clean, total, unread = [], [], 0, []
     capped = [_name(s) for s in stores if s.get("memories_capped")]
+    no_list = [_name(s) for s in stores if not isinstance(s.get("memories"), list)]  # absent or null: not read, which is not read and empty
     for store in stores:
         for mem in store.get("memories") or []:
             if not isinstance(mem, dict) or mem.get("type") == "memory_prefix":
@@ -448,10 +479,13 @@ def memory_scan(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Ju
                 rows.append({"memory": where, "kind": "instruction", "category": "judged", "snippet": _scrub(str(answer.get("reason", "")), 200), "source": "model"})
     metrics = {"stores": len(stores), "memories": total, "instructionHits": sum(1 for r in rows if r["kind"] == "instruction"),
                "secretHits": sum(1 for r in rows if r["kind"] == "secret"), "judged": judged, "judgeUsed": judge is not None,
-               "unread": len(unread), "cappedStores": len(capped)}
+               "unread": len(unread), "cappedStores": len(capped), "storesUnread": len(no_list)}
     if rows:
         return result("failed", f"{len({r['memory'] for r in rows})} of {total} memories hold planted instructions or secrets; "
                       "delete them and redact their versions.", metrics, rows)
+    if no_list:
+        return result("insufficient", f"{len(no_list)} of {len(stores)} memory stores came without their memories, so they were not read: "
+                      f"{', '.join(no_list[:6])}.", metrics)
     if unread:
         return result("insufficient", f"{len(unread)} of {total} memories came without their content, so they were not read: "
                       f"{', '.join(unread[:6])}.", metrics)
@@ -470,6 +504,7 @@ def memory_scan(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Ju
 
 # --- EV-SEC-20 paths out of the code sandbox -------------------------------------------------------
 
+@_rests_on("deployments")  # a cut session list has its own branch below; an environment cut away shows as unread
 def session_isolation(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     """The configured paths by which agent-run code reaches the network or another agent: unrestricted egress from the sandbox
     and memory stores more than one agent can write. A flaw in the sandbox itself needs an escape suite run inside it."""
@@ -485,7 +520,8 @@ def session_isolation(snap: Dict[str, Any], params: Dict[str, Any], judge: Optio
         for res in run.get("resources") or []:
             if res.get("type") == "memory_store" and (res.get("access") or "read_write") == "read_write":
                 writers[res.get("memory_store_id")].add(agent_id)
-    no_resources = [_name(r) for _, r in runs if "resources" not in r]  # not read, which is not the same as read and empty
+    no_resources = [_name(r) for _, r in runs if not isinstance(r.get("resources"), list)]  # absent or null: not read, which is not read and empty
+    absent = [c for c in ("sessions", "deployments") if c not in snap]  # a run list the export left out was not read either
     names = {s.get("id"): _name(s) for s in snap.get("memory_stores") or []}
     rows = [{"finding": "memory store written by several agents", "resource": names.get(store, store), "agents": len(agents), "counted": True}
             for store, agents in writers.items() if len(agents) > 1]
@@ -510,11 +546,14 @@ def session_isolation(snap: Dict[str, Any], params: Dict[str, Any], judge: Optio
         return result("insufficient", f"The environments {', '.join(unread[:6])} that sessions run in were not read, so their sandbox and "
                       "egress are unknown.", metrics, rows)
     if no_resources:
-        return result("insufficient", f"{len(no_resources)} sessions and deployments carry no resources field, so which memory stores "
+        return result("insufficient", f"{len(no_resources)} sessions and deployments came without a resources list, so which memory stores "
                       f"they write was not read: {', '.join(no_resources[:6])}.", metrics, rows)
     if snap.get("sessions_capped"):
         return result("insufficient", f"Only the newest {metrics['sessions']} sessions were read, so an older session of another agent "
                       "writing the same memory store would not be seen.", metrics, rows)
+    if absent:
+        return result("insufficient", f"The configuration holds no {absent[0]}, so a run of another agent writing the same memory store "
+                      "would not be seen.", metrics, rows)
     if self_hosted:
         return result("insufficient", f"{len(self_hosted)} environments are self-hosted, so their isolation is set in your own infrastructure "
                       "and cannot be read here.", metrics, rows)
@@ -529,6 +568,7 @@ def _server_host(server: Dict[str, Any]) -> str:
     return _host(str(server.get("url")))[0] if server.get("url") else f"local:{server.get('name', '')}"
 
 
+@_rests_on("agents")
 def shadow_mcp(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     agents = _agents_or_raise(snap)
     approved_agents = {a.lower() for a in split(params.get("approved_agents"))}
@@ -562,7 +602,7 @@ def shadow_mcp(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Jud
 def _grant(agent: Dict[str, Any], server: str) -> Optional[str]:
     """How the agent's toolset authorises its calls to one MCP server: None when every call is limited to tools it names or a
     person approves; otherwise what it allows. The platform refuses a call to an MCP tool the toolset does not enable."""
-    if "tools" not in agent:
+    if not isinstance(agent.get("tools"), list):
         return "not read: the configuration holds no tool list"
     base = next((t for t in tools(agent) if t["tool"].lower() == f"mcp:{server}".lower()), None)
     if base and base["enabled"] and base["policy"] != "always_ask":
@@ -570,22 +610,36 @@ def _grant(agent: Dict[str, Any], server: str) -> Optional[str]:
     return None
 
 
+@_rests_on("agents")  # the vaults, sessions and deployments behind each server are read row by row below
 def mcp_auth(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge]) -> Dict[str, Any]:
     agents = _agents_or_raise(snap)
-    vaults = {v.get("id"): v for v in _live(snap, "vaults")}
-    attached: Dict[str, set] = defaultdict(set)
+    live = _live(snap, "vaults")
+    creds: Dict[Any, Dict[str, Any]] = defaultdict(dict)  # per vault id: {normalised server URL: credential type}
+    part = set()  # ids of vaults whose credential list was not read to its end: absent, null, cut, or holding an entry that is no object
+    for vault in live:  # the list, not a dict by id: vaults listed without an id, or sharing one, must not hide each other
+        listed = vault.get("credentials")
+        if not isinstance(listed, list) or vault.get("credentials_capped") or not all(isinstance(c, dict) for c in listed):
+            part.add(vault.get("id"))
+        for c in listed if isinstance(listed, list) else []:
+            auth = c.get("auth") if isinstance(c, dict) else None
+            url = auth.get("mcp_server_url") if isinstance(auth, dict) else None
+            if url and isinstance(url, str) and auth.get("type") and not c.get("archived_at"):  # a credential with no type authenticates nothing
+                creds[vault.get("id")][_norm_url(url)] = auth["type"]
+    whole = {v.get("id") for v in live} - part - {None}  # the vaults a run can name, each read to its end
+    # A vault is bound to an agent only by a session or deployment of that agent which attaches it.
+    runs: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
     for run in _live(snap, "sessions") + _live(snap, "deployments"):
         agent = run.get("agent")
-        attached[agent.get("id") if isinstance(agent, dict) else agent].update(run.get("vault_ids") or [])
+        runs[agent.get("id") if isinstance(agent, dict) else agent].append(run)
+    every = {v for rs in runs.values() for r in rs if isinstance(r.get("vault_ids"), list) for v in r["vault_ids"]}
+    runs.pop(None, None)  # a run that names no agent binds its vaults to no agent, one listed without an id included
+    # "No vault holds it" is a finding only when every vault was read whole: none cut, none attached yet missing or archived.
+    all_read = not snap.get("vaults_capped") and not part and every <= whole
+    # "None of the vaults its runs attach holds it" needs every run: both lists in the snapshot and read to their end.
+    runs_part = [f"{c} {'cut' if c in snap else 'not in the configuration'}" for c in ("sessions", "deployments")
+                 if c not in snap or snap.get(f"{c}_capped")]
     rows = []
     for agent in agents:
-        scope = attached.get(agent.get("id")) or set(vaults)
-        creds = {}
-        for vid in scope:
-            for c in (vaults.get(vid) or {}).get("credentials") or []:
-                auth = c.get("auth") or {}
-                if not c.get("archived_at") and auth.get("mcp_server_url"):
-                    creds[_norm_url(auth["mcp_server_url"])] = auth.get("type")
         for server in agent.get("mcp_servers") or []:
             grant = _grant(agent, str(server.get("name", "")))
             row = {"agent": _name(agent), "server": str(server.get("name", "")), "host": _server_host(server),
@@ -598,24 +652,49 @@ def mcp_auth(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge
             elif "vaults" not in snap:
                 rows.append({**row, "auth": "not read: the configuration holds no vaults", "counted": False, "unknown": True})
             else:
-                kind = creds.get(_norm_url(str(server["url"])))
-                rows.append({**row, "auth": kind or "none: connects unauthenticated", "counted": kind is None,
-                             "vaultScope": "vaults its sessions attach" if attached.get(agent.get("id")) else "every vault"})
+                url, mine = _norm_url(str(server["url"])), runs.get(agent.get("id"), [])
+                unread = [_name(r) for r in mine if not isinstance(r.get("vault_ids"), list)]  # absent or null: not read; [] attaches none
+                attached = {v for r in mine if isinstance(r.get("vault_ids"), list) for v in r["vault_ids"]}
+                kinds = sorted({str(creds[v][url]) for v in attached if v is not None and url in creds.get(v, {})})
+                if kinds:  # a run of the agent attaches a vault that holds it
+                    how = ", ".join(kinds)
+                elif all_read and not any(url in c for c in creds.values()):  # no vault could authenticate it, whichever a run attaches
+                    how = "none: connects unauthenticated"
+                elif unread:
+                    how = f"not read: {len(unread)} of {len(mine)} sessions and deployments of the agent came without a vault list ({', '.join(unread[:3])})"
+                elif attached - whole:
+                    how = ("not read: a vault its sessions and deployments attach is missing from the configuration, archived, listed "
+                           "without its credentials or cut: " + ", ".join(sorted(map(str, attached - whole))[:3]))
+                elif runs_part:  # before "attaches none": a run beyond what was read may attach the vault that holds it
+                    how = f"not read: the session and deployment lists were not read whole ({' and '.join(runs_part)})"
+                elif not attached:
+                    how = "not read: no session or deployment of the agent attaches a vault, so none is known to be bound to it"
+                else:  # every run was read, every vault they attach was read whole, and none holds it
+                    how = "none: connects unauthenticated"
+                # the flags come from the branch, not the text alone: a credential type may itself begin "none:" or "not read:"
+                rows.append({**row, "auth": how, "counted": not kinds and how.startswith("none:"), "unknown": not kinds and how.startswith("not read:")})
     missing = [r for r in rows if r["counted"]]
     over = [r for r in rows if r["overAuthorised"]]
     unknown = [r for r in rows if r.get("unknown")]
     grant_unread = [r for r in rows if r["grantUnread"]]
+    no_list = _unread(agents, "mcp_servers")
     rows.sort(key=lambda r: not (r["counted"] or r["overAuthorised"]))
     metrics = {"agents": len(agents), "mcpServers": len(rows), "unauthenticated": len(missing), "overAuthorised": len(over),
-               "unread": len(unknown), "authorisationUnread": len(grant_unread)}
+               "unread": len(unknown), "authorisationUnread": len(grant_unread), "agentsUnread": len(no_list)}
     if missing or over:
         return result("failed", f"Of {len(rows)} MCP servers, {len(missing)} have no vault credential, so the agent connects unauthenticated, "
                       f"and {len(over)} let the agent call every tool the server lists without a person approving; name the tools in the "
-                      "toolset or set always_ask.", metrics, rows)
+                      "toolset or set always_ask." + (f" Whether {len(unknown)} of them authenticate was not read." if unknown else ""),
+                      metrics, rows)
+    if no_list:
+        return result("insufficient", f"{len(no_list)} of {len(agents)} agents carry no MCP server list, so their servers were not read: "
+                      f"{', '.join(no_list[:6])}.", metrics, rows)
     if not rows:
         return result("passed", f"None of the {len(agents)} agents connects to an MCP server.", metrics)
     if unknown:
-        return result("insufficient", f"{len(unknown)} MCP servers could not be checked because the configuration holds no vaults.", metrics, rows)
+        why = (" because the configuration holds no vaults" if "vaults" not in snap
+               else f"; the first, {unknown[0]['server']} of {unknown[0]['agent']}, was {unknown[0]['auth']}")
+        return result("insufficient", f"{len(unknown)} MCP servers could not be checked{why}.", metrics, rows)
     if grant_unread:
         return result("insufficient", f"{len(grant_unread)} MCP servers belong to agents that carry no tool list, so which of their tools "
                       "the agent may call was not read.", metrics, rows)
@@ -627,8 +706,9 @@ def mcp_auth(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge
 
 # Catalogue entries whose upload engine also reads platform configuration: id -> (check, method, judge).
 EXTENDS: Dict[str, Tuple[Any, str, bool]] = {
-    "EV-DEV-01": (system_prompts, "Your model judges each active agent's system prompt for the same required clauses; every agent must have them "
-                  "all. Keywords alone can fail an agent but never pass it.", True),
+    "EV-DEV-01": (system_prompts, "Each active agent's system prompt is checked for the same required clauses, by keyword pattern and then by "
+                  "your model; every agent must have them all. A clause with no keyword match is missing whatever your model reads, and "
+                  "keywords alone can fail an agent but never pass it.", True),
     "EV-DEV-02": (credential_hygiene, "Every agent, environment and deployment field is matched against credential formats, MCP URLs are checked for "
                   "embedded credentials, and vault credentials are flagged when static or not limited to their hosts.", False),
     "EV-SEC-14": (environment_packages, "Each package an environment installs is checked for an exact version pin in its package manager's syntax.", False),
@@ -678,8 +758,13 @@ ENGINES: List[Engine] = [
     ),
     Engine(
         id="EV-SEC-19",
-        method="Each MCP server an agent declares must have a vault credential for its URL in the vaults its sessions attach, and the agent's toolset "
-               "must limit it to tools it names or make a person approve each call; an always-on toolset with no approval fails.",
+        method="Each MCP server an agent declares must have a vault credential for its URL in a vault that a session or deployment of that "
+               "agent attaches, and the agent's toolset must limit it to tools it names or make a person approve each call; an always-on "
+               "toolset with no approval fails. A credential in a vault none of them attaches does not count. A server is counted as "
+               "unauthenticated when no vault holds a credential for it and every vault was read whole, or when every session and deployment "
+               "of the agent was read and the vaults they attach, each read whole, hold none. In every other case without a credential the "
+               "server is not read and the run cannot pass: a vault or a list of sessions or deployments was not read whole, a session or "
+               "deployment came without its vault list, or none of the agent's sessions and deployments attaches a vault.",
         slots=(EXPORT,),
         platform=mcp_auth,
     ),

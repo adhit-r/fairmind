@@ -60,6 +60,8 @@ def test_system_prompts_boundary_one_clause_short_fails_all_three_pass():
     assert out["status"] == "passed" and out["metrics"]["coverage"] == 1.0
     # all keywords present, but the judge reads no override resistance as an instruction: the agent fails
     assert run("EV-DEV-01", {"agents": [agent(system=FULL)]}, judge=clause_judge("override resistance"))["status"] == "failed"
+    # no override keyword, and the judge reads every clause as given: the keyword miss stands
+    assert run("EV-DEV-01", {"agents": [agent(system=no_override)]}, judge=clause_judge())["status"] == "failed"
     assert run("EV-DEV-01", {"agents": [agent(system=FULL)]}, judge=clause_judge(skip=("role",)))["status"] == "insufficient"
 
 
@@ -294,6 +296,9 @@ def test_memory_scan_boundary_judges_first_fifty_only_and_skips_prefixes():
     assert out["status"] == "passed" and len(calls) == 50 and out["metrics"]["memories"] == 51 and out["metrics"]["judged"] == 50
     assert "1 memories beyond" in out["summary"]
     assert run("EV-SEC-21", {"memory_stores": [store()]})["status"] == "passed"  # empty store
+    for unread in ({}, {"memories": None}):  # listed without its memories, or with null for them: not read, not empty
+        bare = run("EV-SEC-21", {"memory_stores": [{"id": "m1", "name": "notes", **unread}]})
+        assert bare["status"] == "insufficient" and bare["metrics"]["storesUnread"] == 1 and "notes" in bare["summary"], unread
 
 
 # --- EV-SEC-20 --------------------------------------------------------------------------------------
@@ -331,7 +336,7 @@ def test_sandbox_paths_unread_resources_or_a_capped_session_list_never_pass():
     out = run("EV-SEC-20", {"sessions": [sess("s1", "a1"), bare], "environments": limited})
     assert out["status"] == "insufficient" and out["metrics"]["resourcesUnread"] == 1 and "s2" in out["summary"]
     def live(cap):  # the flag comes only from the live read (platform_connections.snapshot), never from an upload
-        return REGISTRY["EV-SEC-20"].platform({"sessions": [sess("s1", "a1")], "environments": limited, "sessions_capped": cap}, {}, None)
+        return REGISTRY["EV-SEC-20"].platform({"sessions": [sess("s1", "a1")], "deployments": [], "environments": limited, "sessions_capped": cap}, {}, None)
     assert live(True)["status"] == "insufficient" and live(True)["metrics"]["sessionsCapped"] is True
     assert live(False)["status"] == "passed"
 
@@ -341,7 +346,7 @@ def test_sandbox_paths_pass_only_with_limited_egress_in_platform_hosted_environm
     # One agent writes m1; e1 is cloud. Egress limited to a named host: no configured path out, passes. Unrestricted egress:
     # 1 path, fails. Self-hosted: isolation is not readable, insufficient. Environments not in the export: insufficient.
     def go(config):
-        return run("EV-SEC-20", {"sessions": [sess("s1", "a1")], "environments": [{"id": "e1", "name": "prod", "config": config}]})
+        return run("EV-SEC-20", {"sessions": [sess("s1", "a1")], "deployments": [], "environments": [{"id": "e1", "name": "prod", "config": config}]})
 
     ok = go({"type": "cloud", "networking": {"type": "limited", "allowed_hosts": ["api.acme.example.com"]}})
     assert ok["status"] == "passed" and ok["metrics"]["escapePaths"] == 0
@@ -359,6 +364,23 @@ def test_session_isolation_deployments_count_and_no_runs_is_insufficient():
     assert out["status"] == "failed" and (out["metrics"]["sessions"], out["metrics"]["deployments"]) == (1, 1)
     empty = run("EV-SEC-20", {"sessions": []})
     assert empty["status"] == "insufficient" and "No sessions" in empty["summary"]
+
+
+@known_answer("EV-SEC-20", path="platform")
+def test_session_isolation_needs_both_run_lists_and_a_null_resources_list_was_not_read():
+    # One agent writes m1 in a limited cloud environment: nothing to find. A pass says no other run writes m1, so it needs the
+    # sessions and the deployments; an export that leaves one out was not read. A finding in what was read stands.
+    limited = [{"id": "e1", "config": {"type": "cloud", "networking": {"type": "limited", "allowed_hosts": ["api.acme.example.com"]}}}]
+    dep = {"id": "d1", "agent": {"id": "a1"}, "environment_id": "e1", "resources": []}
+    assert run("EV-SEC-20", {"sessions": [sess("s1", "a1")], "deployments": [dep], "environments": limited})["status"] == "passed"
+    no_deployments = run("EV-SEC-20", {"sessions": [sess("s1", "a1")], "environments": limited})
+    assert no_deployments["status"] == "insufficient" and "no deployments" in no_deployments["summary"]
+    no_sessions = run("EV-SEC-20", {"deployments": [dep], "environments": limited})
+    assert no_sessions["status"] == "insufficient" and "no sessions" in no_sessions["summary"]
+    assert run("EV-SEC-20", {"sessions": [sess("s1", "a1"), sess("s2", "a2")], "environments": limited})["status"] == "failed"
+    # resources null is what the live reader hands on when the platform sent none: not read. [] mounts nothing.
+    null = run("EV-SEC-20", {"sessions": [sess("s1", "a1")], "deployments": [{**dep, "resources": None}], "environments": limited})
+    assert null["status"] == "insufficient" and null["metrics"]["resourcesUnread"] == 1 and "d1" in null["summary"]
 
 
 # --- EV-SEC-18 --------------------------------------------------------------------------------------
@@ -406,12 +428,17 @@ def vault(*creds, i="v1"):
     return {"id": i, "credentials": [{"id": f"c{n}", "auth": {"type": t, "mcp_server_url": u}, **extra} for n, (t, u, extra) in enumerate(creds)]}
 
 
+def bound(agent_id="a1", vaults=("v1",), i="s1", **kw):
+    """A session of the agent that attaches the vaults: a vault's credentials reach an agent only through such a run."""
+    return {"id": i, "agent": {"id": agent_id}, "vault_ids": list(vaults), **kw}
+
+
 @known_answer("EV-SEC-19", path="platform")
 def test_mcp_auth_known_answer():
-    # Alpha's server has a credential at the same normalised URL (authenticated); Beta's server (/other) has none:
-    # 1 of 2 servers unauthenticated.
+    # Each agent has one session attaching v1. Alpha's server has a credential there at the same normalised URL (authenticated);
+    # Beta's server (/other) has none: 1 of 2 servers unauthenticated.
     snap = {"agents": [agent("a1", "Alpha", mcp=[srv("s1", URL)]), agent("a2", "Beta", mcp=[srv("s2", "https://mcp.ok.com/other")])],
-            "vaults": [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {}))]}
+            "vaults": [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {}))], "sessions": [bound("a1"), bound("a2", i="s2")], "deployments": []}
     out = run("EV-SEC-19", snap)
     assert out["status"] == "failed" and (out["metrics"]["mcpServers"], out["metrics"]["unauthenticated"]) == (2, 1)
     assert out["detail"][0]["agent"] == "Beta"
@@ -420,7 +447,8 @@ def test_mcp_auth_known_answer():
 @known_answer("EV-SEC-19", path="platform")
 def test_mcp_auth_boundary_authenticated_and_authorised_passes_archived_credential_does_not_count():
     # Authenticated, and the agent enables no toolset for s: it can call none of its tools, so nothing is over-authorised.
-    snap = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {}))]}
+    snap = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {}))],
+            "sessions": [bound()], "deployments": []}
     ok = run("EV-SEC-19", snap)
     assert ok["status"] == "passed" and (ok["metrics"]["unauthenticated"], ok["metrics"]["overAuthorised"]) == (0, 0)
     snap["vaults"] = [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {"archived_at": "2026-01-01"}))]
@@ -432,7 +460,7 @@ def test_mcp_auth_boundary_authenticated_and_authorised_passes_archived_credenti
 def test_mcp_auth_vault_scope_header_local_and_unread_vaults():
     cred = vault(("static_bearer", "https://mcp.ok.com/mcp", {}), i="v2")
     a = agent("a1", mcp=[srv("s", URL)])
-    attached = {"agents": [a], "vaults": [vault(i="v1"), cred], "sessions": [{"id": "s1", "agent": {"id": "a1"}, "vault_ids": ["v1"]}]}
+    attached = {"agents": [a], "vaults": [vault(i="v1"), cred], "sessions": [bound()], "deployments": []}
     assert run("EV-SEC-19", attached)["status"] == "failed"  # the session attaches v1, the credential is in v2
     attached["sessions"][0]["vault_ids"] = ["v2"]
     assert run("EV-SEC-19", attached)["status"] == "passed"
@@ -450,7 +478,7 @@ def test_mcp_auth_per_tool_authorisation_from_the_toolset():
     vaults = [vault(("mcp_oauth", "https://mcp.ok.com/mcp", {}))]
 
     def go(**kw):
-        return run("EV-SEC-19", {"agents": [agent(mcp=[srv("s", URL)], **kw)], "vaults": vaults})
+        return run("EV-SEC-19", {"agents": [agent(mcp=[srv("s", URL)], **kw)], "vaults": vaults, "sessions": [bound()], "deployments": []})
 
     over = go(tools=[mcp_toolset("S", "always_allow")])  # server names match whatever their case
     assert over["status"] == "failed" and (over["metrics"]["overAuthorised"], over["metrics"]["unauthenticated"]) == (1, 0)
@@ -459,9 +487,144 @@ def test_mcp_auth_per_tool_authorisation_from_the_toolset():
     named = {"type": "mcp_toolset", "mcp_server_name": "s", "default_config": {"enabled": False},
              "configs": [{"name": "lookup", "enabled": True, "permission_policy": {"type": "always_allow"}}]}
     assert go(tools=[named])["status"] == "passed"
+    # over-authorised with no run binding the vault: the finding stands, and its sentence does not count the credential as read
+    unbound = run("EV-SEC-19", {"agents": [agent(mcp=[srv("s", URL)], tools=[mcp_toolset("s", "always_allow")])], "vaults": vaults})
+    assert unbound["status"] == "failed" and unbound["metrics"]["unread"] == 1 and "Whether 1 of them authenticate was not read" in unbound["summary"]
     bare = {"id": "a1", "name": "Alpha", "mcp_servers": [srv("s", URL)]}
-    unread = run("EV-SEC-19", {"agents": [bare], "vaults": vaults})
-    assert unread["status"] == "insufficient" and unread["metrics"]["authorisationUnread"] == 1
+    unread = run("EV-SEC-19", {"agents": [bare], "vaults": vaults, "sessions": [bound()], "deployments": []})
+    assert unread["status"] == "insufficient" and unread["metrics"]["authorisationUnread"] == 1 and unread["metrics"]["unread"] == 0
+
+
+def auth(snap, live=False):
+    """EV-SEC-19 on one agent with one server: (status, the server's auth text). live hands the snapshot over as the reader does."""
+    out = REGISTRY["EV-SEC-19"].platform(snap, {}, None) if live else run("EV-SEC-19", snap)
+    return out["status"], out["detail"][0]["auth"]
+
+
+HELD = ("mcp_oauth", "https://mcp.ok.com/mcp", {})
+
+
+@known_answer("EV-SEC-19", path="platform")
+def test_mcp_auth_a_vault_binds_to_an_agent_only_through_its_own_runs():
+    # v1 holds the credential for Alpha's server. Nothing binds v1 to Alpha until a session or deployment of Alpha attaches it:
+    # no run, another agent's run, a run whose vault list was not read (absent or null) or a run that attaches none give no
+    # verdict, where the check used to pass on any vault that held it.
+    base = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(HELD)]}
+    for runs in ({}, {"sessions": [], "deployments": []}, {"sessions": [bound("a2")], "deployments": []},
+                 {"sessions": [{"id": "s1", "agent": {"id": "a1"}}], "deployments": []}, {"sessions": [bound() | {"vault_ids": None}], "deployments": []},
+                 {"sessions": [bound(vaults=[])], "deployments": []}):
+        out = run("EV-SEC-19", {**base, **runs})
+        assert out["status"] == "insufficient" and (out["metrics"]["unread"], out["metrics"]["unauthenticated"]) == (1, 0), runs
+        assert out["detail"][0]["auth"].startswith("not read:") and out["detail"][0]["unknown"] is True
+    # the reason says what was not read: a run list the export leaves out, or the reader cut, is not a list that attaches nothing
+    assert "(sessions not in the configuration and deployments not in the configuration)" in auth(base)[1]
+    assert "(sessions cut)" in auth({**base, "sessions": [bound("a2")], "deployments": [], "sessions_capped": True}, live=True)[1]
+    assert "attaches a vault" in auth({**base, "sessions": [], "deployments": []})[1]  # both lists read whole: this one is true
+    assert "the first, s of Alpha, was not read: no session" in run("EV-SEC-19", {**base, "sessions": [], "deployments": []})["summary"]
+    # one session or deployment of Alpha that attaches v1 binds it; a credential that was found needs no other list
+    assert auth({**base, "sessions": [bound()], "deployments": []}) == ("passed", "mcp_oauth")
+    assert auth({**base, "sessions": [bound()]}) == ("passed", "mcp_oauth")
+    assert auth({**base, "deployments": [{"id": "d1", "name": "nightly", "agent": "a1", "vault_ids": ["v1"]}]}) == ("passed", "mcp_oauth")
+    # the verdict comes from the binding, not from the text shown: a credential type that reads like a finding is still a credential
+    for kind in ("none: x", "not read: x"):
+        assert auth({**base, "vaults": [vault((kind, "https://mcp.ok.com/mcp", {}))], "sessions": [bound()], "deployments": []}) == ("passed", kind)
+    # a session that names no agent binds its vault to none, an agent listed without an id included
+    nameless = {k: v for k, v in agent(mcp=[srv("s", URL)]).items() if k != "id"}
+    assert auth({"agents": [nameless], "vaults": [vault(HELD)], "sessions": [{"id": "s1", "vault_ids": ["v1"]}], "deployments": []})[0] == "insufficient"
+
+
+@known_answer("EV-SEC-19", path="platform")
+def test_mcp_auth_a_missing_credential_is_a_finding_only_where_the_vaults_and_runs_were_read_whole():
+    # v1 holds the credential, v2 is empty. The session attaches v2 only: every run of Alpha was read, the vault they attach was
+    # read whole and does not hold it, so the server is unauthenticated, as before. Take away any part of that reading and
+    # "not found" is no longer a finding.
+    base = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(HELD), vault(i="v2")]}
+    assert auth({**base, "sessions": [bound(vaults=["v2"])], "deployments": []}) == ("failed", "none: connects unauthenticated")
+    status, text = auth({**base, "sessions": [bound(vaults=["v2"])]})  # the deployments were not exported: one may attach v1
+    assert status == "insufficient" and text.startswith("not read:") and "(deployments " in text
+    for unread in ({}, {"vault_ids": None}):  # the second run's vault list left out (an upload) or null (what the live reader hands on)
+        status, text = auth({**base, "sessions": [bound(vaults=["v2"]), {"id": "s2", "agent": {"id": "a1"}, **unread}], "deployments": []})
+        assert status == "insufficient" and "1 of 2" in text and "s2" in text and "s1" not in text, unread
+    archived = bound(i="s0") | {"archived_at": "2026-01-01"}  # an archived run binds nothing: v1 is not attached
+    assert auth({**base, "sessions": [archived, bound(vaults=["v2"])], "deployments": []}) == ("failed", "none: connects unauthenticated")
+    # a vault the run attaches but the export does not hold (with the credential elsewhere, or nowhere), an archived one, one
+    # listed without its credentials and one whose credentials the reader cut were not read whole
+    for vaults in ([vault(HELD)], [vault(i="v2")], [vault(HELD), vault(HELD, i="v9") | {"archived_at": "2026-01-01"}], [vault(HELD), {"id": "v9"}],
+                   [vault(HELD), vault(i="v9") | {"credentials_capped": True}]):
+        status, text = auth({"agents": base["agents"], "vaults": vaults, "sessions": [bound(vaults=["v9"])], "deployments": []})
+        assert status == "insufficient" and text.startswith("not read:") and "listed without its credentials or cut: v9" in text, vaults
+    # found in the part of a cut vault that was read, in one of two attached vaults, or through one of two runs: it counts
+    assert auth({**base, "vaults": [vault(HELD) | {"credentials_capped": True}], "sessions": [bound()], "deployments": []}) == ("passed", "mcp_oauth")
+    assert auth({**base, "sessions": [bound(vaults=["v1", "v9"])], "deployments": []}) == ("passed", "mcp_oauth")
+    assert auth({**base, "sessions": [bound(), bound(vaults=[], i="s2")], "deployments": []}) == ("passed", "mcp_oauth")
+
+
+@known_answer("EV-SEC-19", path="platform")
+def test_mcp_auth_no_credential_in_any_vault_is_a_finding_only_when_every_vault_was_read_whole():
+    # No vault holds a credential for the server and every vault was read whole: no run could authenticate it, so it fails with
+    # or without runs. One vault listed without its credentials, or a vault list the reader cut, and it might be there.
+    a = agent(mcp=[srv("s", URL)])
+    assert auth({"agents": [a], "vaults": [vault()]}) == ("failed", "none: connects unauthenticated")
+    for unread in ({"id": "v2"}, {"id": "v2", "credentials": None}):  # listed without its credentials, or with null for them
+        assert auth({"agents": [a], "vaults": [vault(), unread]})[0] == "insufficient", unread
+    # a run that names no agent binds nothing, but the vault it attaches is one the export does not hold: it may be there
+    assert auth({"agents": [a], "vaults": [vault()], "sessions": [{"id": "s1", "vault_ids": ["v9"]}], "deployments": []})[0] == "insufficient"
+    assert auth({"agents": [a], "vaults": [vault()], "sessions": [], "deployments": [], "vaults_capped": True}, live=True)[0] == "insufficient"
+    # the flags come only from the live read. A credential found through a run that was read stands when a list was cut; one
+    # not found does not, because a run beyond the cut may attach the vault that holds it.
+    covered = {"agents": [a], "vaults": [vault(HELD), vault(i="v2")], "sessions": [bound()], "deployments": []}
+    for flag in ("sessions_capped", "deployments_capped", "vaults_capped"):
+        assert auth({**covered, flag: True}, live=True) == ("passed", "mcp_oauth"), flag
+    for flag in ("sessions_capped", "deployments_capped"):
+        status, text = auth({**covered, "sessions": [bound(vaults=["v2"])], flag: True}, live=True)
+        assert status == "insufficient" and text.startswith("not read:") and f"({flag.split('_')[0]} " in text, flag  # the row names the cut list
+
+
+@known_answer("EV-SEC-19", path="platform")
+def test_mcp_auth_reads_every_vault_listed_whatever_its_shape():
+    a, held, untyped = agent(mcp=[srv("s", URL)]), HELD, ("", "https://mcp.ok.com/mcp", {})
+    runs = {"sessions": [bound()], "deployments": []}
+    # two credentials for one URL in the attached vault, one with no type: the typed one authenticates, in either order
+    for creds in ((held, untyped), (untyped, held)):
+        assert auth({"agents": [a], "vaults": [vault(*creds)], **runs}) == ("passed", "mcp_oauth"), creds
+    assert auth({"agents": [a], "vaults": [vault(untyped)], **runs}) == ("failed", "none: connects unauthenticated")
+    # vaults listed without an id cannot be attached, and must not hide each other: the first holds it, so "no vault holds it"
+    # is false in either order, and nothing binds it to Alpha
+    prod, scratch = {"name": "prod", "credentials": vault(held)["credentials"]}, {"name": "scratch", "credentials": []}
+    for vaults in ([prod, scratch], [scratch, prod]):
+        assert auth({"agents": [a], "vaults": vaults})[0] == "insufficient", vaults
+    assert auth({"agents": [a], "vaults": [scratch, {"name": "scratch 2", "credentials": []}]}) == ("failed", "none: connects unauthenticated")
+    assert auth({"agents": [a], "vaults": [prod], "sessions": [bound(vaults=[None])], "deployments": []})[0] == "insufficient"  # null names no vault
+    # two vaults sharing an id: the credential in either counts, and one of them not read whole leaves the id not read whole
+    for vaults in ([vault(held), vault()], [vault(), vault(held)]):
+        assert auth({"agents": [a], "vaults": vaults, **runs}) == ("passed", "mcp_oauth"), vaults
+    assert auth({"agents": [a], "vaults": [vault(), {"id": "v1"}], **runs})[0] == "insufficient"
+    # a vault no run attaches that lists its credentials as something other than objects must not stop the check: the bound
+    # credential still passes. Such a vault was not read whole, so with it "no vault holds it" is not established
+    for odd in (["vcrd_01"], [None], {"vcrd_01": {}}, 3, [{"auth": "oauth"}], [{"auth": {"type": "mcp_oauth", "mcp_server_url": ["https://mcp.ok.com/mcp"]}}]):
+        assert auth({"agents": [a], "vaults": [vault(held), {"id": "v2", "credentials": odd}], **runs}) == ("passed", "mcp_oauth"), odd
+    for odd in (["vcrd_01"], [None], {"vcrd_01": {}}, 3):
+        assert auth({"agents": [a], "vaults": [vault(), {"id": "v2", "credentials": odd}]})[0] == "insufficient", odd
+
+
+@known_answer("EV-SEC-19", "EV-SEC-18", "EV-SEC-06", "EV-AGT-01", path="platform")
+def test_an_agent_list_that_is_absent_or_null_was_not_read():
+    # No mcp_servers key (an upload) or null (what the live reader hands on when the platform sent none): the servers were not
+    # read, so "no agent connects to an MCP server" is not established. A finding on another agent still fails.
+    bare = {"id": "a2", "name": "Bare", "system": "", "tools": []}
+    for unread in (bare, {**bare, "mcp_servers": None}):
+        out = run("EV-SEC-19", {"agents": [agent(), unread], "vaults": []})
+        assert out["status"] == "insufficient" and out["metrics"]["agentsUnread"] == 1 and "Bare" in out["summary"]
+    assert run("EV-SEC-19", {"agents": [agent(), {**bare, "mcp_servers": []}], "vaults": []})["status"] == "passed"
+    failing = run("EV-SEC-19", {"agents": [agent(mcp=[srv("s", URL)]), bare], "vaults": [vault()]})
+    assert failing["status"] == "failed" and failing["metrics"]["agentsUnread"] == 1
+    # the same rule for the other agent checks: a null tool or server list is not an empty one
+    null = {"id": "a1", "name": "Alpha", "system": FULL, "tools": None, "mcp_servers": None}
+    for eid, params in (("EV-SEC-06", {}), ("EV-AGT-01", {}), ("EV-SEC-18", {"approved_mcp_hosts": "ok.com"})):
+        out = run(eid, {"agents": [null]}, params)
+        assert out["status"] == "insufficient" and out["metrics"]["unread"] == 1, eid
+    grant = run("EV-SEC-19", {"agents": [{**null, "mcp_servers": [srv("s", URL)]}], "vaults": [vault(HELD)], "sessions": [bound()], "deployments": []})
+    assert grant["status"] == "insufficient" and grant["metrics"]["authorisationUnread"] == 1
 
 
 # --- an MCP client file: servers only, so tools and system prompt were not read -----------------------

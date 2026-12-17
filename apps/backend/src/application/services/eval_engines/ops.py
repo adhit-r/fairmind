@@ -80,8 +80,8 @@ NO_JUDGE = "set a model under Settings, AI provider, to judge whether each is gi
 
 def clause_rows(text: str, params: Dict[str, Any], judge: Optional[Judge] = None) -> List[Dict[str, Any]]:
     """One row per required clause: whether the prompt has it and the text that matched. Without a judge, present is the keyword
-    match; with one, the judge decides each clause (None when it gives no verdict on it), and a clause you add must still match
-    its pattern."""
+    match; with one, the judge decides each clause whose keyword matched (None when it gives no verdict on it). A clause with no
+    keyword match stays missing whatever the judge reads, and its row keeps both readings (keyword, model)."""
     extra = _extra_clauses(params.get("extra_clauses"))
     clauses = {**CLAUSES, **extra}
     rows = []
@@ -101,8 +101,11 @@ def clause_rows(text: str, params: Dict[str, Any], judge: Optional[Judge] = None
     for r in rows:
         v = verdicts.get(r["clause"].lower())
         keyword = r["present"]
-        present = False if r["clause"] in extra and not keyword else None if v is None else v["present"]
-        r.update({"present": present, "matched": _scrub(str(v["quote"]), 80) if v else "", "source": "model", "keyword": keyword})
+        # A keyword miss is the rule's finding and stands: the model reads the prompt, which is untrusted text, so it may call a clause
+        # missing but never clear a miss.
+        present = False if not keyword else None if v is None else v["present"]
+        r.update({"present": present, "matched": _scrub(str(v["quote"]), 80) if v and keyword else "", "source": "model" if keyword else "pattern",
+                  "keyword": keyword, "model": v["present"] if v else None})
     return rows
 
 
@@ -763,8 +766,9 @@ def processing_location(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict
 ENGINES: List[Engine] = [
     Engine(
         id="EV-DEV-01",
-        method="Your model judges whether the prompt gives a role definition, a scope limit and override resistance as instructions, plus any "
-               "clauses you add; every clause must be given. Keyword regexes alone can fail a prompt but never pass it.",
+        method="Each required clause (a role definition, a scope limit and override resistance, plus any you add) is first matched by keyword "
+               "pattern: a clause with no match is missing whatever your model reads. Your model then judges whether each matched clause is "
+               "given as an instruction; every clause must be given. Keywords alone can fail a prompt but never pass it.",
         slots=(Slot("system_prompt", "System prompt", "The full system prompt as plain text.", "text"),),
         params=(Param("extra_clauses", "Extra clauses", 'Optional JSON list of {"name": ..., "pattern": ...} regexes the prompt must also match.', "json"),),
         run=system_prompt,
