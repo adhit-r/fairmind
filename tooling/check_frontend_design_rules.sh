@@ -26,10 +26,6 @@ RETIRED='bg-gradient|linear-gradient|radial-gradient|\bborder-([xytrblse]-)?[248
 PINS=(
   'app/(auth)/callback/page.tsx:2'
   'app/(dashboard)/admin/registrations/page.tsx:2'
-  'app/(dashboard)/ai-governance/page.tsx:7'
-  'app/(dashboard)/compliance-dashboard/components/ControlTracePanel.tsx:1'
-  'app/(dashboard)/compliance-dashboard/components/FrameworkCatalog.tsx:1'
-  'app/(dashboard)/compliance-dashboard/page.tsx:1'
   'app/(dashboard)/compliance/workflows/[workflowId]/page.tsx:2'
   'app/globals.css:1'
   'components/ErrorBoundary.tsx:1'

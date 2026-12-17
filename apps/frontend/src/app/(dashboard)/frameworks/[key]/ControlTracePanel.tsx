@@ -82,7 +82,7 @@ export function ControlTracePanel({ control, canEdit, onUpdate }: ControlTracePa
           <div className="mt-4">
             <p className="text-xs font-semibold uppercase tracking-[0.1em]">Evidence trail</p>
             {control.evidenceTrace?.length ? (
-              <ol className="mt-2 divide-y-2 divide-[var(--fm-line)] border border-[var(--fm-line)] bg-white">
+              <ol className="mt-2 divide-y divide-[var(--fm-line)] border border-[var(--fm-line)] bg-white">
                 {control.evidenceTrace.map((item) => (
                   <li key={item.id} className="grid gap-1 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                     <div className="flex items-start gap-2">
@@ -181,7 +181,7 @@ export function ControlTracePanel({ control, canEdit, onUpdate }: ControlTracePa
             <Button
               type="submit"
               disabled={saving}
-              className="mt-2 w-full border-[var(--fm-line)] bg-[#FF6B35] font-semibold text-[var(--fm-ink)]"
+              className="mt-2 w-full border-[var(--fm-line)] bg-[var(--fm-ink)] font-semibold text-white"
             >
               {saving ? 'Saving changes' : 'Save control changes'}
             </Button>

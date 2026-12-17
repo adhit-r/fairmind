@@ -19,6 +19,7 @@ import { useJourney } from '@/lib/api/hooks/usePacks'
 import { GROUP_LABEL, Glyph, Legend, NEEDS_WORK, READINESS_LABEL, READINESS_OF, READINESS_ORDER, STATE_LABEL, WEAKEST_FIRST, cellIndex, groupOf, readinessCounts, requirementHref, stateFor, type ReqState } from '../parts'
 import { MatrixView } from './MatrixView'
 import { ScopeCard } from './ScopeCard'
+import { AssuranceBlocks } from './AssuranceBlocks'
 import { useFrameworkScope } from '@/lib/api/hooks/useFrameworkScope'
 import { PrepareAudit } from './PrepareAudit'
 import { TaskForm, initials, personName, useAssignees } from '@/components/tasks/TaskForm'
@@ -166,6 +167,8 @@ function ClauseView() {
       )}
 
       <ScopeCard frameworkKey={key} view={scope.data} onChange={scope.reload} />
+
+      <AssuranceBlocks frameworkKey={key} />
 
       <section className="fm-card" aria-label="Readiness">
         <div className="fx-summary">
