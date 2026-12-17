@@ -51,11 +51,14 @@ import {
   useJoinRequests,
   useMembers,
   useOrgAuditLog,
+  usePlatformUsers,
+  FILTERED_WINDOW,
   usePendingAccessRequests,
   useRoles,
   type ApiKeyRow,
   type AuditEntry,
   type OrgMember,
+  type PlatformUser,
 } from '@/astryx/data/settings'
 
 const SECTIONS = [
@@ -67,6 +70,7 @@ const SECTIONS = [
   { id: 'audit-log', label: 'Audit log' },
   // Shown to platform admins only: approving a request creates a new organisation.
   { id: 'access-requests', label: 'Access requests' },
+  { id: 'platform-users', label: 'User accounts' },
   { id: 'release-emails', label: 'Release emails' },
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
@@ -88,7 +92,7 @@ export default function SettingsPage() {
 function Settings() {
   const requested = useSearchParams().get('section')
   const platformAdmin = useSession().user?.role === 'admin'
-  const sections = SECTIONS.filter((s) => !['access-requests', 'release-emails'].includes(s.id) || platformAdmin)
+  const sections = SECTIONS.filter((s) => !['access-requests', 'platform-users', 'release-emails'].includes(s.id) || platformAdmin)
   const [active, setActive] = useState<SectionId>(SECTIONS.find((s) => s.id === requested)?.id ?? 'organisation')
   const title = sections.find((s) => s.id === active)?.label
 
@@ -119,6 +123,7 @@ function Settings() {
               {active === 'developers' && <DevelopersSection />}
               {active === 'audit-log' && <AuditSection />}
               {active === 'access-requests' && platformAdmin && <AccessRequestsSection />}
+              {active === 'platform-users' && platformAdmin && <PlatformUsersSection />}
               {active === 'release-emails' && platformAdmin && <ReleaseEmailsSection />}
             </VStack>
           </div>
@@ -141,6 +146,36 @@ function AccessRequestsSection() {
           : `${n} ${n === 1 ? 'request is' : 'requests are'} waiting. Approving one creates the organisation and emails the requester a link to choose a password.`}
       </Text>
       <HStack><Button label="Review access requests" variant={n ? 'primary' : 'secondary'} href="/admin/registrations" /></HStack>
+    </VStack>
+  )
+}
+
+function PlatformUsersSection() {
+  const users = usePlatformUsers(true)
+  const columns: TableColumn<PlatformUser & Record<string, unknown>>[] = [
+    { key: 'name', header: 'Name', width: proportional(2), renderCell: (u) => <Text maxLines={1}>{u.name || u.username}</Text> },
+    { key: 'email', header: 'Email', width: proportional(2), renderCell: (u) => <Text color="secondary" maxLines={1}>{u.email}</Text> },
+    {
+      key: 'roles',
+      header: 'Roles',
+      width: proportional(2),
+      renderCell: (u) => <HStack gap={1}>{u.roles.map((r) => <Token key={r} size="sm" label={r} />)}</HStack>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      width: pixel(110),
+      renderCell: (u) => <Token size="sm" color={u.is_active ? 'green' : 'red'} label={u.is_active ? 'Active' : 'Inactive'} />,
+    },
+    { key: 'login', header: 'Last login', width: pixel(170), renderCell: (u) => <Text color="secondary" hasTabularNumbers>{u.last_login ? day(u.last_login) : 'Never'}</Text> },
+  ]
+  if (users.loading) return <Skeleton height={120} />
+  if (users.error) return <Problem message={users.error} retry={users.reload} />
+  if (users.data.length === 0) return <Text color="secondary">No users found.</Text>
+  return (
+    <VStack gap={3}>
+      <Text color="secondary">Accounts in this organisation, newest 100, with sign-in status. Users are synced at sign-in; roles are changed in the identity provider.</Text>
+      <Table<PlatformUser & Record<string, unknown>> data={users.data as (PlatformUser & Record<string, unknown>)[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />
     </VStack>
   )
 }
@@ -658,11 +693,45 @@ function DevelopersSection() {
 
 type AuditRow = AuditEntry & Record<string, unknown>
 
+const RANGES = ['7', '30', '90']
+
+const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+
 function AuditSection() {
   const { selectedOrg } = useOrg()
+  const { systems } = useSystemContext()
+  const members = useMembers(selectedOrg?.id).data
   const [page, setPage] = useState(0)
-  const log = useOrgAuditLog(selectedOrg?.id, page)
-  const last = Math.max(0, Math.ceil(log.data.total / PAGE_SIZE) - 1)
+  const [system, setSystem] = useState('')
+  const [who, setWho] = useState('')
+  const [days, setDays] = useState('')
+  const [now] = useState(() => Date.now())
+  const filtered = Boolean(system || who || days)
+  const log = useOrgAuditLog(selectedOrg?.id, page, filtered)
+  const change = (set: (v: string) => void) => (v: string) => { set(v); setPage(0) }
+
+  // The endpoint cannot filter by system, person or time, so a filtered view narrows the loaded window here.
+  const cutoff = days ? now - Number(days) * 86_400_000 : 0
+  const rows = filtered
+    ? log.data.logs.filter((e) =>
+        (!system || e.resource_id === system || e.changes?.system_id === system) &&
+        (!who || e.user_id === who) &&
+        (!days || (e.created_at !== null && new Date(e.created_at).getTime() >= cutoff)))
+    : log.data.logs
+  const total = filtered ? rows.length : log.data.total
+  const shown = filtered ? rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : rows
+  const last = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
+
+  const exportCsv = () => {
+    const header = ['Timestamp', 'User', 'Action', 'Resource type', 'Resource', 'Status']
+    const lines = rows.map((e) => [e.created_at, e.user_id, e.action, e.resource_type, e.resource_id, e.status])
+    const csv = [header, ...lines].map((r) => r.map(csvCell).join(',')).join('\n')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+    a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
 
   const columns: TableColumn<AuditRow>[] = [
     { key: 'when', header: 'When', width: pixel(170), renderCell: (e) => <Text color="secondary" hasTabularNumbers>{day(e.created_at)}</Text> },
@@ -685,12 +754,23 @@ function AuditSection() {
   if (!selectedOrg) return <Problem message="No organisation is selected." />
   if (log.loading && log.data.logs.length === 0) return <Skeleton height={200} />
   if (log.error) return <Problem message={log.error} retry={log.reload} />
-  if (log.data.logs.length === 0) return <Text color="secondary">Nothing has been logged for this organisation yet.</Text>
   return (
     <VStack gap={3}>
-      <Table<AuditRow> data={log.data.logs as AuditRow[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />
+      <HStack gap={3} vAlign="end" hAlign="between">
+        <HStack gap={3} vAlign="end">
+          <Selector label="System" value={system} onChange={change(setSystem)} options={[{ value: '', label: 'All systems' }, ...systems.map((s) => ({ value: s.id, label: s.name }))]} />
+          <Selector label="Who" value={who} onChange={change(setWho)} options={[{ value: '', label: 'Everyone' }, ...members.map((m) => ({ value: m.user_id, label: m.name || m.email || m.user_id }))]} />
+          <Selector label="When" value={days} onChange={change(setDays)} options={[{ value: '', label: 'All time' }, ...RANGES.map((d) => ({ value: d, label: `Last ${d} days` }))]} />
+        </HStack>
+        <Button label="Export CSV" size="sm" variant="secondary" isDisabled={rows.length === 0} onClick={exportCsv} />
+      </HStack>
+      {filtered && log.data.total > FILTERED_WINDOW && (
+        <Text color="secondary" size="sm">Filters look at the latest {FILTERED_WINDOW} of {log.data.total} entries.</Text>
+      )}
+      {shown.length === 0 && <Text color="secondary">{filtered ? 'No entries match these filters.' : 'Nothing has been logged for this organisation yet.'}</Text>}
+      {shown.length > 0 && <Table<AuditRow> data={shown as AuditRow[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />}
       <HStack gap={3} vAlign="center" hAlign="between">
-        <Text color="secondary" size="sm">Page {page + 1} of {last + 1}, {log.data.total} entries</Text>
+        <Text color="secondary" size="sm" role="status">Page {page + 1} of {last + 1}, {total} entries</Text>
         <HStack gap={2}>
           <Button label="Newer" size="sm" variant="secondary" isDisabled={page === 0} onClick={() => setPage(page - 1)} />
           <Button label="Older" size="sm" variant="secondary" isDisabled={page >= last} onClick={() => setPage(page + 1)} />

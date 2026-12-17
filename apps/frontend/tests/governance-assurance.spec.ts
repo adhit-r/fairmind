@@ -275,6 +275,8 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
     window.localStorage.setItem('fairmind:selected-ai-system', 'system-1')
   })
 
+  const frameworkTitle = (key: string) => key === nistFramework.framework_key ? nistFramework.name : options.frameworkName ?? framework.name
+
   await page.route('**/api/proxy/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -546,6 +548,11 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
       }
       return fulfillJson(route, { systemId: system.id, request: approvalRequest, decisions: approvalDecisions })
     }
+    if (path === '/api/v1/ai-governance/approval-requests') {
+      return fulfillJson(route, approvalRequest
+        ? [{ ...approvalRequest, entity_type: 'ai_system', entity_id: system.id, updatedAt: approvalRequest.createdAt }]
+        : [])
+    }
     if (path === '/api/v1/ai-governance/approval/system/system-2') {
       if (options.secondApprovalDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, options.secondApprovalDelayMs))
@@ -616,6 +623,37 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
       return fulfillJson(route, generated, 201)
     }
 
+    // The system file: the record itself; every other part of the file is absent, as for a system with nothing recorded.
+    if (path === `/api/v1/ai-governance/systems/${system.id}`) return fulfillJson(route, system)
+    if (path.startsWith(`/api/v1/ai-governance/systems/${system.id}/`)) return fulfillJson(route, { detail: 'Not found' }, 404)
+    if (path === `/api/v1/packs/ai-systems/${system.id}/traces/summary`) return fulfillJson(route, null)
+    if (
+      path.startsWith(`/api/v1/ai-governance/evidence/${system.id}/`)
+      || path === '/api/v1/ai-governance/remediation'
+      || path === '/api/v1/ai-governance/dashboard/risk'
+      || path.includes('/policies/gate/')
+    ) return fulfillJson(route, { detail: 'Not found' }, 404)
+    // The framework page reads the journey, the systems in scope and the scope list beside its assurance blocks.
+    const journeyKey = path.match(/^\/api\/v1\/packs\/journeys\/([^/]+)$/)?.[1]
+    if (journeyKey) {
+      return fulfillJson(route, {
+        key: journeyKey, name: frameworkTitle(journeyKey), pillar: 'governance', version: null, type: null,
+        binding: null, status: null, active: 0, coveredAll: 0, coveredInstalled: 0, groups: [], steps: [],
+      })
+    }
+    const scopedFramework = path.match(/^\/api\/v1\/ai-governance\/frameworks\/([^/]+)\/(systems|scope)$/)
+    if (scopedFramework) {
+      const [, key, kind] = scopedFramework
+      const fw = { key, name: frameworkTitle(key) }
+      return fulfillJson(route, kind === 'systems'
+        ? {
+          framework: fw,
+          systems: [system, secondSystem].map((item) => ({ id: item.id, name: item.name, riskTier: item.riskTier })),
+          unconfirmed: 0, notInScope: 0, requirements: [],
+        }
+        : { framework: fw, items: [], summary: { total: 0, sure: 0, check: 0, waitingOwner: 0, confirmedIn: 0, confirmedOut: 0 } })
+    }
+
     return fulfillJson(route, [])
   })
 
@@ -624,25 +662,23 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
 
 test('activates a framework and completes the control review journey by keyboard', async ({ page }) => {
   await mockWorkbench(page)
-  await page.goto('/compliance-dashboard')
+  await page.goto('/frameworks/aiuc-1')
 
-  const workbench = page.getByTestId('framework-controls-workbench')
-  await expect(workbench.getByRole('heading', { name: 'Frameworks & Controls' })).toBeVisible()
+  const workbench = page.getByTestId('framework-assurance')
+  await expect(workbench.getByRole('heading', { name: 'Assurance state' })).toBeVisible()
   await expect(workbench).toContainText('Activate a framework version for this AI system')
 
-  const januaryVersion = workbench.getByRole('radio', { name: /AIUC-1 January, 2026/i })
-  const aprilVersion = workbench.getByRole('radio', { name: /AIUC-1 April, 2026/i })
-  await januaryVersion.focus()
-  await page.keyboard.press('Space')
-  await expect(januaryVersion).toBeChecked()
-  await page.keyboard.press('ArrowUp')
-  await expect(aprilVersion).toBeChecked()
+  const versionPicker = workbench.getByLabel('Version to activate')
+  await versionPicker.selectOption({ label: 'AIUC-1 January, 2026' })
+  await expect(versionPicker).toHaveValue(previousVersion.id)
+  await versionPicker.selectOption({ label: 'AIUC-1 April, 2026' })
+  await expect(versionPicker).toHaveValue(version.id)
 
   const activate = workbench.getByRole('button', { name: /Activate AIUC-1 April, 2026/i })
   await activate.focus()
   await page.keyboard.press('Enter')
 
-  await expect(workbench.getByText('AIUC-1 readiness')).toBeVisible()
+  await expect(workbench.getByRole('heading', { name: 'AIUC-1 Readiness' })).toBeVisible()
   await expect(workbench.getByText('A006.1', { exact: true })).toBeVisible()
 
   await workbench.getByRole('checkbox', { name: 'Mandatory controls' }).check()
@@ -673,20 +709,31 @@ test('activates a framework and completes the control review journey by keyboard
   await expect(workbench).not.toContainText(/certif|compliant|compliance/i)
 })
 
-test('shows loading, empty, and recoverable catalog states', async ({ page }) => {
+test('shows a loading state, then nothing extra when the framework has no assurance version', async ({ page }) => {
   await mockWorkbench(page, { catalogDelayMs: 500, emptyCatalog: true })
-  await page.goto('/compliance-dashboard')
-  const workbench = page.getByTestId('framework-controls-workbench')
+  await page.goto('/frameworks/aiuc-1')
+  const workbench = page.getByTestId('framework-assurance')
 
-  await expect(workbench.getByLabel('Loading framework catalog')).toBeVisible()
-  await expect(workbench.getByRole('heading', { name: 'No framework versions available' })).toBeVisible()
+  await expect(page.getByLabel('Loading assurance state')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'AIUC-1', level: 1 })).toBeVisible()
+  await expect(page.getByLabel('Loading assurance state')).toHaveCount(0)
+  await expect(workbench).toHaveCount(0)
 
+  // A catalogue that cannot be read is not shown as an error on the framework page.
   await page.unroute('**/api/proxy/**')
   await mockWorkbench(page, { catalogError: true })
   await page.reload()
-  await expect(workbench.getByRole('alert')).toContainText('Framework catalog unavailable')
-  await expect(workbench.getByRole('button', { name: 'Retry loading frameworks' })).toBeVisible()
-  await expect(workbench.getByRole('heading', { name: 'No framework versions available' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'AIUC-1', level: 1 })).toBeVisible()
+  await expect(workbench).toHaveCount(0)
+})
+
+test('recovers from an assurance error with a retry', async ({ page }) => {
+  await mockWorkbench(page, { initiallyAssigned: true })
+  await page.route('**/framework-assignments/assignment-1/controls', (route) => fulfillJson(route, { detail: 'Controls unavailable' }, 404))
+  await page.goto('/frameworks/aiuc-1')
+  const workbench = page.getByTestId('framework-assurance')
+  await expect(workbench.getByRole('alert')).toContainText('Controls unavailable')
+  await expect(workbench.getByRole('button', { name: 'Retry assurance data' })).toBeVisible()
 })
 
 test('uses framework names dynamically and enforces read-only governance access', async ({ page }) => {
@@ -696,34 +743,36 @@ test('uses framework names dynamically and enforces read-only governance access'
     role: 'viewer',
     permissions: ['model:read'],
   })
-  await page.goto('/compliance-dashboard')
-  const workbench = page.getByTestId('framework-controls-workbench')
+  await page.goto('/frameworks/aiuc-1')
+  const workbench = page.getByTestId('framework-assurance')
 
-  await expect(workbench.getByRole('heading', { name: 'Review Standard readiness' })).toBeVisible()
+  await expect(workbench.getByRole('heading', { name: 'Review Standard Readiness' })).toBeVisible()
   await workbench.getByRole('button', { name: /Expand control A006\.1/i }).click()
   const trace = workbench.getByRole('region', { name: 'Trace for A006.1' })
   await expect(trace.getByText('Read-only access')).toBeVisible()
   await expect(trace.getByLabel('Control owner')).toHaveCount(0)
 
-  await workbench.getByRole('radio', { name: /AIUC-1 January, 2026/i }).check()
+  await workbench.getByLabel('Version to activate').selectOption({ label: 'AIUC-1 January, 2026' })
   await expect(workbench.getByRole('button', { name: /Activate AIUC-1 January, 2026/i })).toBeDisabled()
 })
 
 test('does not present unresolved readiness counts as zero', async ({ page }) => {
   await mockWorkbench(page, { initiallyAssigned: true, readinessDelayMs: 650 })
-  await page.goto('/compliance-dashboard')
-  const readiness = page.getByRole('region', { name: 'AIUC-1 readiness' })
+  await page.goto('/frameworks/aiuc-1')
+  const workbench = page.getByTestId('framework-assurance')
+  const readiness = workbench.getByRole('region', { name: 'AIUC-1 readiness' })
 
-  await expect(readiness.getByLabel('Loading readiness summary')).toBeVisible()
-  await expect(readiness.locator('dd', { hasText: /^0$/ })).toHaveCount(0)
-  await expect(readiness.getByLabel('Loading readiness summary')).toHaveCount(0)
-  await expect(readiness.locator('dd').first()).toHaveText('2')
+  await expect(workbench.getByLabel('Loading assurance overview')).toBeVisible()
+  await expect(readiness).toHaveCount(0)
+  await expect(workbench.locator('dd', { hasText: /^0 / })).toHaveCount(0)
+  await expect(workbench.getByLabel('Loading assurance overview')).toHaveCount(0)
+  await expect(readiness.locator('dd').first()).toContainText('2')
 })
 
 test('permits model writers to activate and edit controls', async ({ page }) => {
   await mockWorkbench(page, { role: 'member', permissions: ['model:write'] })
-  await page.goto('/compliance-dashboard')
-  const workbench = page.getByTestId('framework-controls-workbench')
+  await page.goto('/frameworks/aiuc-1')
+  const workbench = page.getByTestId('framework-assurance')
 
   await workbench.getByRole('button', { name: /Activate AIUC-1 April, 2026/i }).click()
   await workbench.getByRole('button', { name: /Expand control A006\.1/i }).click()
@@ -733,10 +782,10 @@ test('permits model writers to activate and edit controls', async ({ page }) => 
 test('keeps the expanded trace inline in the mobile stacked record', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockWorkbench(page)
-  await page.goto('/compliance-dashboard')
+  await page.goto('/frameworks/aiuc-1')
 
-  const workbench = page.getByTestId('framework-controls-workbench')
-  await workbench.getByRole('radio', { name: /AIUC-1 April, 2026/i }).check()
+  const workbench = page.getByTestId('framework-assurance')
+  await workbench.getByLabel('Version to activate').selectOption({ label: 'AIUC-1 April, 2026' })
   await workbench.getByRole('button', { name: /Activate AIUC-1 April, 2026/i }).click()
   await workbench.getByRole('button', { name: /Expand control A006\.1/i }).click()
 
@@ -963,10 +1012,10 @@ test('shows framework scope and backend blockers before the overview readiness a
     evidenceRuns: [evidenceRun()],
   })
 
-  await page.goto('/ai-governance')
-  const overview = page.getByTestId('governance-assurance-overview')
+  await page.goto('/frameworks/aiuc-1')
+  const overview = page.getByTestId('framework-assurance')
 
-  await expect(overview.getByRole('heading', { name: 'AI Governance Assurance' })).toBeVisible()
+  await expect(overview.getByRole('heading', { name: 'Assurance state' })).toBeVisible()
   const scope = overview.getByRole('region', { name: 'Assurance scope' })
   await expect(scope).toContainText('Acme Assurance')
   await expect(scope).toContainText('Claims Review Agent')
@@ -1046,12 +1095,54 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await page.goto('/audit-reports')
   await expect(page).toHaveURL(/\/reports\/system\?view=assurance$/)
   await page.goto('/compliance/dashboard')
-  await expect(page).toHaveURL(/\/compliance-dashboard$/)
+  await expect(page).toHaveURL(/\/frameworks$/)
   await page.goto('/remediation-wizard')
   await expect(page).toHaveURL(/\/findings$/)
 })
 
-test('retains persisted approval decisions and environmental governance on the assurance overview', async ({ page }) => {
+test('decides a release approval request from the Decisions page', async ({ page }) => {
+  await mockWorkbench(page, {
+    initiallyAssigned: true,
+    initialApprovalRequest: { id: 'approval-1', status: 'pending', requested_by: 'model-owner@acme.test', createdAt: '2026-07-17T13:00:00Z' },
+  })
+
+  await page.goto('/decisions')
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  const approval = page.getByRole('region', { name: 'Approval decision' })
+  await expect(approval).toContainText('Pending')
+  await expect(approval.getByRole('button', { name: 'Approve request' })).toBeVisible()
+  await expect(approval.getByRole('button', { name: 'Reject request' })).toBeVisible()
+  await approval.getByRole('button', { name: 'Approve request' }).click()
+  await expect(approval).toContainText('Approved')
+})
+
+test('submits a new approval request from the Decisions page and keeps it read-only for viewers', async ({ page }) => {
+  await mockWorkbench(page, {
+    initiallyAssigned: true,
+    initialApprovalRequest: { id: 'approval-0', status: 'rejected', requested_by: 'model-owner@acme.test', createdAt: '2026-07-16T13:00:00Z' },
+  })
+  await page.goto('/decisions')
+  await page.getByRole('radio', { name: /Rejected/ }).click()
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  const approval = page.getByRole('region', { name: 'Approval decision' })
+  await approval.getByRole('button', { name: 'Submit for approval' }).click()
+  await expect(approval).toContainText('Pending')
+
+  await page.unroute('**/api/proxy/**')
+  await mockWorkbench(page, {
+    initiallyAssigned: true,
+    role: 'viewer',
+    permissions: ['model:read'],
+    initialApprovalRequest: { id: 'approval-1', status: 'pending', requested_by: 'model-owner@acme.test', createdAt: '2026-07-17T13:00:00Z' },
+  })
+  await page.reload()
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  const readOnly = page.getByRole('region', { name: 'Approval decision' })
+  await expect(readOnly).toContainText('Read-only access')
+  await expect(readOnly.getByRole('button', { name: 'Approve request' })).toHaveCount(0)
+})
+
+test('shows the environmental assessment on the system file from the scoped record', async ({ page }) => {
   const mocks = await mockWorkbench(page, {
     initiallyAssigned: true,
     environmentalImpact: {
@@ -1066,22 +1157,9 @@ test('retains persisted approval decisions and environmental governance on the a
     },
   })
 
-  await page.goto('/ai-governance')
-  const overview = page.getByTestId('governance-assurance-overview')
-  const approval = overview.getByRole('region', { name: 'Approval decision' })
-  await approval.getByRole('button', { name: 'Submit for approval' }).click()
-  await expect(approval).toContainText('Pending')
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Reject request' })).toBeVisible()
-  await approval.getByRole('button', { name: 'Approve request' }).click()
-  await expect(approval).toContainText('Approved')
-
-  const environmental = overview.getByRole('region', { name: 'Environmental governance' })
-  await expect(environmental.getByRole('heading', { name: 'Environmental Governance' })).toBeVisible()
-  await expect(environmental).toContainText('92.4 kWh')
-  await expect(environmental).toContainText('31.8 kg CO2e')
-  await expect(environmental).toContainText('Conditional')
-  await expect(environmental).toContainText('Cloud energy export')
+  await page.goto(`/systems/${system.id}`)
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('Assessed, conditional')).toBeVisible()
   expect(mocks.environmentalImpactRequests).toContain(
     '/api/v1/ai-governance/organizations/org-1/systems/system-1/environmental-impact',
   )
@@ -1100,11 +1178,10 @@ test('rejects environmental governance returned for another organization', async
     },
   })
 
-  await page.goto('/ai-governance')
-  const environmental = page
-    .getByTestId('governance-assurance-overview')
-    .getByRole('region', { name: 'Environmental governance' })
-  await expect(environmental.getByRole('alert')).toContainText('response scope did not match')
+  await page.goto(`/systems/${system.id}`)
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('No assessment yet')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText(/^Assessed/)).toHaveCount(0)
 })
 
 test('rejects a nested environmental record returned for another system', async ({ page }) => {
@@ -1122,22 +1199,24 @@ test('rejects a nested environmental record returned for another system', async 
     },
   })
 
-  await page.goto('/ai-governance')
-  const environmental = page
-    .getByTestId('governance-assurance-overview')
-    .getByRole('region', { name: 'Environmental governance' })
-  await expect(environmental.getByRole('alert')).toContainText('response scope did not match')
-  await expect(environmental).not.toContainText('999 kWh')
+  await page.goto(`/systems/${system.id}`)
+  await page.getByRole('button', { name: 'Details' }).click()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('No assessment yet')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText(/^Assessed/)).toHaveCount(0)
 })
 
 test('matches each selected assignment to its own framework version across multiple catalogs', async ({ page }) => {
   await mockWorkbench(page, { initiallyAssigned: true, multipleFrameworks: true })
 
-  await page.goto('/ai-governance')
-  const overview = page.getByTestId('governance-assurance-overview')
-  await expect(overview.getByRole('region', { name: 'Assurance scope' })).toContainText('NIST AI RMF 1.0')
-  await overview.getByRole('combobox', { name: 'Framework scope' }).selectOption('assignment-1')
+  await page.goto('/frameworks/nist-ai-rmf')
+  const nist = page.getByTestId('framework-assurance')
+  await expect(nist.getByRole('region', { name: 'Assurance scope' })).toContainText('NIST AI RMF 1.0')
+  await expect(nist.getByRole('region', { name: 'Assurance scope' })).not.toContainText('AIUC-1')
+
+  await page.goto('/frameworks/aiuc-1')
+  const overview = page.getByTestId('framework-assurance')
   await expect(overview.getByRole('region', { name: 'Assurance scope' })).toContainText('AIUC-1 April, 2026')
+  await expect(overview.getByRole('region', { name: 'Assurance scope' })).not.toContainText('NIST AI RMF')
 
   await page.goto('/reports/system?view=assurance')
   const report = page.getByTestId('assurance-report')
@@ -1216,9 +1295,9 @@ test('keeps legacy report history and preview pinned to the system in the addres
   await expect(studio).not.toContainText('Underwriting assurance snapshot')
 })
 
-test('the framework and governance pages name their system in a For system picker', async ({ page }) => {
+test('the framework page names its system in a For system picker', async ({ page }) => {
   await mockWorkbench(page)
-  await page.goto('/compliance-dashboard?system=system-2')
+  await page.goto('/frameworks/aiuc-1?system=system-2')
   const picker = page.getByRole('combobox', { name: 'For system' })
   await expect(picker).toContainText('Underwriting Copilot')
 
@@ -1226,7 +1305,4 @@ test('the framework and governance pages name their system in a For system picke
   await page.getByRole('option', { name: 'Claims Review Agent' }).click()
   await expect(page).toHaveURL(/[?&]system=system-1/)
   await expect(picker).toContainText('Claims Review Agent')
-
-  await page.goto('/ai-governance?system=system-2')
-  await expect(page.getByRole('combobox', { name: 'For system' })).toContainText('Underwriting Copilot')
 })

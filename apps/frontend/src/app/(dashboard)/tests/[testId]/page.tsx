@@ -182,7 +182,7 @@ export default function EvaluationRunDetailPage({ params }: PageProps) {
   return (
     <div className="grid gap-4 text-[var(--fm-ink)]">
       <div className="text-[12.5px] font-medium text-[var(--fm-ink2)]">
-        <Link href="/tests" aria-label="Back to Evaluation Runs" className="hover:text-[var(--fm-ink)]">Evaluation Runs</Link> · Run
+        <Link href="/runs?tab=evaluations" aria-label="Back to Evaluation runs" className="hover:text-[var(--fm-ink)]">Evaluation runs</Link> · Run
       </div>
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">

@@ -84,7 +84,7 @@ async function expectSessionStorageCleared(page: Page) {
 test('shares one verified session across the dashboard shell', async ({ context, page }) => {
   const session = await installSessionShell(context)
 
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   await expect(page.getByText(currentUser.username, { exact: true }).locator('visible=true').first()).toBeVisible()
   await expect(page.getByText(currentUser.email, { exact: true }).locator('visible=true').first()).toBeVisible()
@@ -95,7 +95,7 @@ test('shares one verified session across the dashboard shell', async ({ context,
 
 test('sign out clears the browser session when revocation fails', async ({ context, page }) => {
   const session = await installSessionShell(context)
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Sign out' }).click()
@@ -108,14 +108,14 @@ test('sign out clears the browser session when revocation fails', async ({ conte
 test('sign out clears sibling tabs before slow revocation settles', async ({ context, page }) => {
   const session = await installSessionShell(context, { delayLogout: true })
   const sibling = await context.newPage()
-  await Promise.all([page.goto('/tests'), sibling.goto('/tests')])
+  await Promise.all([page.goto('/runs?tab=evaluations'), sibling.goto('/runs?tab=evaluations')])
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
   await expect(sibling.getByRole('button', { name: 'Sign out' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Sign out' }).click()
 
   // The sibling is sent to sign in and keeps the page it was on as the return address.
-  await expect(sibling).toHaveURL(/\/login(\?next=%2Ftests)?$/)
+  await expect(sibling).toHaveURL(/\/login(\?next=%2Fruns%3Ftab%3Devaluations)?$/)
   await expectSessionStorageCleared(sibling)
   expect(session.getLogoutRequests()).toBe(1)
 

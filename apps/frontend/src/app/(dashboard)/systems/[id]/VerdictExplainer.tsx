@@ -135,7 +135,7 @@ export const STEP_LINK: Record<Exclude<GatePathStep['action'], 'attest'>, { labe
   fairness_run: { label: 'Open the test', href: '#first-verdict' },
   evaluation_run: { label: 'Open evaluations', href: '/evaluations' },
   monitoring_snapshot: { label: 'Open monitoring', href: '#operate' },
-  environmental_assessment: { label: 'Open assessment', href: '/ai-governance' },
+  environmental_assessment: { label: 'Open assessment', href: '/evaluations?category=environment' },
   evidence_upload: { label: 'Record evidence', href: '/evidence?view=artifacts' },
 }
 
