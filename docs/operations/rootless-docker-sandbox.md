@@ -1,8 +1,8 @@
 # Rootless Docker sandbox on the Lightsail host
 
 Runbook for P1 slice S4, owner decision 2026-11-08: evaluation sandboxes run under a second,
-rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). Steps 1 to 11 were run on the
-production host on 2026-12-15; step 12 is in progress. Do it by hand, in order, and check each step before going on.
+rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). All 12 steps were run on the
+production host on 2026-12-15, and the first evaluation run went through the sandbox there on 2026-12-16. Do it by hand, in order, and check each step before going on.
 
 The trade-off was accepted knowingly: a kernel exploit from inside a sandbox lands on the box that
 holds the production database credentials. What this setup does guarantee is that the sandbox runs as
