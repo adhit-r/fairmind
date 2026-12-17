@@ -20,7 +20,6 @@ const origin = (url: string | undefined) => {
 // Origins the browser talks to besides this one: an API on another origin (local
 // development), Neon realtime, and Cloudflare Turnstile.
 const API = origin(process.env.NEXT_PUBLIC_API_URL)
-const REALTIME = origin(process.env.NEXT_PUBLIC_NEON_REALTIME_URL)
 const TURNSTILE = 'https://challenges.cloudflare.com'
 
 export const CSP_HEADER = 'Content-Security-Policy-Report-Only'
@@ -34,7 +33,7 @@ export function buildCsp(nonce: string, dev: boolean): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' blob: data: https:",
     "font-src 'self' data:",
-    `connect-src 'self' ${[...new Set([API, REALTIME, REALTIME.replace(/^http/, 'ws'), TURNSTILE])].filter(Boolean).join(' ')}`,
+    `connect-src 'self' ${[...new Set([API, TURNSTILE])].filter(Boolean).join(' ')}`,
     `frame-src ${TURNSTILE}`,
     "worker-src 'self' blob:",
     "object-src 'none'",

@@ -310,7 +310,6 @@ UNSIGNED = [
     ("GET", "/api/v1/compliance/model/system-a/compliance"),
     ("GET", "/api/v1/mlops/status"),
     ("POST", "/api/v1/mlops/log-test"),
-    ("GET", "/api/v1/provenance/system-a"),
     ("POST", "/api/v1/datasets/upload"),
     ("POST", "/api/v1/datasets/cleanup"),
     ("GET", "/api/v1/core/models"),

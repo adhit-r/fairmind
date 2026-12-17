@@ -327,10 +327,6 @@ openapi_tags = [
         "description": "Fairness governance and policy management",
     },
     {
-        "name": "provenance",
-        "description": "Model provenance and lineage tracking",
-    },
-    {
         "name": "advanced-fairness",
         "description": "Advanced fairness analysis and evaluation",
     },
@@ -720,7 +716,6 @@ _include_router("api.routes.agent", prefix="/api/v1/public", tags=["shadow-ai"],
 _include_router("api.routes.agent", prefix="/api/v1/public", tags=["shadow-ai"], required=False, attr="notifier_router")
 _include_router("api.routes.consent", prefix="/api/v1", tags=["consent"], required=False)
 _include_router("api.routes.monitoring", prefix="/api/v1", tags=["monitoring"], required=False)
-_include_router("api.routes.provenance", prefix="/api/v1/provenance", tags=["provenance"], required=False)
 _include_router("api.routes.reports", tags=["reports"], required=False)
 _include_router("api.routes.compliance_automation", prefix="/api/v1", tags=["Compliance & Reporting"], required=False)
 _include_router("api.routes.registration", prefix="/api/v1", tags=["registration"], required=False)

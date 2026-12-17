@@ -20,11 +20,10 @@ rg -n 'testImage|testText|installLibrary|countryMetrics|\.templates\b|\.biasDete
 
 The last two operations were additional uncalled 501 handlers found during the scan. No router became empty. No `_include_router` line needs removal from `apps/backend/api/main.py`. The unused frontend declarations remain in the other engineer's files.
 
-## Kept three operations with callers
+## Kept two operations with callers
 
 | Method and path | Frontend call |
 | --- | --- |
-| GET `/provenance/{model_id}` | `lib/api/hooks/useProvenance.ts:31-32` calls `apiClient.get`. |
 | PATCH `/compliance/violations/{violation_id}/acknowledge` | `lib/api/compliance-automation-service.ts:208` calls `api.patch`. |
 | GET `/compliance/reports` | `lib/api/compliance-automation-service.ts:227` calls `api.get`. |
 
@@ -33,3 +32,7 @@ Two working POST routes had unsupported options with no callers. `/india/bias-de
 ## Verification
 
 Six tests passed with `uv run --offline --no-sync --with pytest pytest --noconftest -q tests/test_auth_fail_closed.py tests/test_api.py::TestDatasetsEndpoints` in development mode. A separate FastAPI smoke check verified 13 removals and 13 retained methods in OpenAPI, four HTTP responses, and nine validation cases. The PostgreSQL-backed tests in `test_org_isolation_audit.py` and `test_no_fabricated_numbers.py` were updated but could not run without a disposable PostgreSQL server.
+
+## Later: provenance removed
+
+`GET /provenance/{model_id}` was kept above because `lib/api/hooks/useProvenance.ts` requested it, but no page imported that hook. The route, its router mount, the hook and its endpoint constants were removed together.

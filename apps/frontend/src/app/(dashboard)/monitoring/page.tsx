@@ -120,10 +120,13 @@ export default function MonitoringPage() {
   return (
     <div className="fm-page">
       <VStack gap={5}>
-        <VStack gap={1}>
-          <Heading level={1}>Monitoring</Heading>
-          <Text color="secondary">Is each active registered system still behaving the way it was released? Uploaded snapshots are compared against a baseline on a schedule.</Text>
-        </VStack>
+        <HStack gap={3} justify="between" align="start" wrap="wrap">
+          <VStack gap={1}>
+            <Heading level={1}>Monitoring</Heading>
+            <Text color="secondary">Is each active registered system still behaving the way it was released? Uploaded snapshots are compared against a baseline on a schedule.</Text>
+          </VStack>
+          <Button label="Scheduled compliance checks" href="/compliance-automation" />
+        </HStack>
 
         {registryError && <Banner status="error" title="The system register could not load" description={registryError} endContent={<Button label="Retry register" size="sm" onClick={() => void refreshSystems()} />} />}
         {gates.loading && <Text color="secondary">Loading gate coverage…</Text>}

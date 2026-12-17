@@ -1,0 +1,54 @@
+import { type Finding, type FindingType, type ShadowAI, type Stance } from '@/astryx/data/review'
+
+export const TYPE_LABEL: Record<FindingType, string> = {
+  personal_account: 'people on personal accounts',
+  leaver_key: "leavers' keys still active",
+  leaver_seat: "leavers' seats still held",
+  gateway_bypass: 'calls skipping the gateway',
+  not_allowed: "tools you don't allow",
+  self_consent: 'apps people let in on their own',
+  unregistered_mcp: 'MCP servers not in your registry',
+}
+
+export const TYPES = Object.keys(TYPE_LABEL) as FindingType[]
+
+export const SEV_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium' } as const
+
+export const CONF = ['possible', 'likely', 'confirmed'] as const
+
+export const STANCE_LABEL: Record<Stance, string> = { approved: 'Approved', limited: 'Approved for some teams', not_allowed: 'Not allowed', not_reviewed: 'Not reviewed' }
+
+const cloudDiscovery = (c: ShadowAI['coverage']) => !!c.sourceKinds?.includes('defender_cloud_apps')
+
+/** What each check needs, for the coverage list. */
+export const CHECKS: { type: FindingType; needs: string; on: (c: ShadowAI['coverage']) => boolean }[] = [
+  {
+    type: 'personal_account',
+    needs: 'the laptop script and an approved tool; or a seat list (Cursor, Copilot or ChatGPT Enterprise) with proxy logs, Defender for Cloud Apps or a laptop source; or proxy logs with a user column, Okta, and an approved tool marked "company accounts sign in through Okta"',
+    on: (c) => (c.proxyLogs && c.okta && c.ssoTools > 0) || (c.seatLists.length > 0 && (c.proxyLogs || cloudDiscovery(c) || c.laptops > 0)) || (!!c.laptopScript && c.approvedTools > 0),
+  },
+  { type: 'leaver_key', needs: 'OpenAI Admin API or LiteLLM, and Okta or Entra ID with the people step on', on: (c) => c.people > 0 },
+  { type: 'leaver_seat', needs: 'a seat list, and Okta or Entra ID with the people step on', on: (c) => c.seatLists.length > 0 && c.people > 0 },
+  { type: 'gateway_bypass', needs: 'proxy logs and a LiteLLM gateway', on: (c) => c.proxyLogs && c.gateway },
+  { type: 'not_allowed', needs: 'any sign-in, traffic or laptop source, and a tool marked not allowed', on: (c) => (c.proxyLogs || cloudDiscovery(c) || c.okta || c.entra || c.laptops > 0) && c.approvedTools > 0 },
+  { type: 'self_consent', needs: 'Entra ID', on: (c) => c.entra },
+  { type: 'unregistered_mcp', needs: 'an MCP registry, and GitHub or the laptop script', on: (c) => c.mcpRegistry && (!!c.sourceKinds?.includes('github') || !!c.laptopScript) },
+]
+
+export function nudgeText(f: Finding): string {
+  const tool = f.title.replace(/^Personal | account$/g, '')
+  return `Hi,\n\nIt looks like ${tool} on your account is being used with a personal login rather than your company account. Please sign in with your company account, so your work stays under the company's agreement with the vendor.\n\nIf this is wrong, reply to this email and let us know.`
+}
+
+export function saveFile(name: string, body: string) {
+  const url = URL.createObjectURL(new Blob([body], { type: 'text/plain' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export function size(n: number): string {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : 'Size not known'
+}
