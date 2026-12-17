@@ -30,7 +30,7 @@ import {
   type EvaluationScopeState,
 } from '@/lib/evaluation-scope-state'
 import { cn } from '@/lib/utils'
-import { TechnicalStatusPill, VerdictPill } from './pills'
+import { TechnicalStatusPill, VerdictPill } from '../tests/pills'
 
 const fieldClass = 'h-9 w-full rounded-[10px] border border-[rgba(21,23,26,.14)] bg-white px-3 text-[13.5px] text-[var(--fm-ink)] outline-none focus:border-[var(--fm-ink)] disabled:cursor-not-allowed disabled:bg-[var(--fm-bg)]'
 const labelClass = 'block text-[12px] font-medium text-[var(--fm-ink2)]'
@@ -477,13 +477,9 @@ function ScopedEvaluationRunsPage({
 
   return (
     <div data-testid="evaluation-runs-workbench" className="grid grid-cols-1 gap-4 text-[var(--fm-ink)]">
-      <div className="text-[12.5px] font-medium text-[var(--fm-ink2)]">
-        <Link href="/dashboard" className="hover:text-[var(--fm-ink)]">Home</Link> · Evaluations
-      </div>
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="mt-1.5 text-[30px] font-semibold leading-[1.1] tracking-[-.03em]">Evaluation Runs</h1>
-          <p className={`mt-2 max-w-[640px] text-[15px] ${MUTED}`}>
+          <p className={`max-w-[640px] text-[15px] ${MUTED}`}>
             Plan evaluations, check each plan can run, and link the evidence a run produces. A finished run is not an approval: the governance verdict is kept separate.
           </p>
         </div>
@@ -638,7 +634,7 @@ function ScopedEvaluationRunsPage({
   )
 }
 
-export default function EvaluationRunsPage() {
+export function EvaluationRuns() {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const { selectedSystem, loading: systemLoading } = useSystemContext()
   const realSystem = selectedSystem.metadata?.source === 'fallback' ? undefined : selectedSystem

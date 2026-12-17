@@ -12,6 +12,7 @@ import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { MetadataList, MetadataListItem } from '@astryxdesign/core/MetadataList'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
+import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
@@ -27,6 +28,7 @@ import {
   type RunSummary,
 } from '@/lib/api/hooks/usePacks'
 import { fmtWhen } from '@/astryx/data/evaluations'
+import { EvaluationRuns } from './EvaluationRuns'
 
 const STATUS_WORD: Record<RunStatus, string> = {
   queued: 'Queued',
@@ -267,7 +269,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
   )
 }
 
-function RunsView() {
+function RunsView({ tabs }: { tabs: React.ReactNode }) {
   const router = useRouter()
   const params = useSearchParams()
   const runs = useRuns()
@@ -301,6 +303,8 @@ function RunsView() {
             </SegmentedControl>
           )}
         </HStack>
+
+        {tabs}
 
         {runs.error && (
           <Banner
@@ -357,10 +361,40 @@ function RunsView() {
   )
 }
 
+function RunsTabs() {
+  const router = useRouter()
+  const params = useSearchParams()
+  const tab = params.get('tab') === 'evaluations' ? 'evaluations' : 'workflows'
+  const setTab = (value: string) => {
+    const next = new URLSearchParams(params)
+    if (value === 'workflows') next.delete('tab')
+    else next.set('tab', value)
+    // A selected workflow run or system scope belongs to one tab; the system scope is kept.
+    next.delete('run')
+    router.push(`/runs${next.size ? `?${next}` : ''}`, { scroll: false })
+  }
+  const tabs = (
+    <TabList value={tab} onChange={setTab} hasDivider>
+      <Tab value="workflows" label="Workflow runs" />
+      <Tab value="evaluations" label="Evaluation runs" />
+    </TabList>
+  )
+  if (tab === 'workflows') return <RunsView tabs={tabs} />
+  return (
+    <div className="fm-page">
+      <VStack gap={5}>
+        <Heading level={1}>Runs</Heading>
+        {tabs}
+        <EvaluationRuns />
+      </VStack>
+    </div>
+  )
+}
+
 export default function RunsPage() {
   return (
     <Suspense fallback={<div className="fm-page"><Skeleton height={320} /></div>}>
-      <RunsView />
+      <RunsTabs />
     </Suspense>
   )
 }

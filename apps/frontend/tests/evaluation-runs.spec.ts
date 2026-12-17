@@ -309,10 +309,10 @@ async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
 
 test('keeps Evaluation Runs inside the app shell with labelled identity and controls', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page)
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Evaluation Runs', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Runs', level: 1 })).toBeVisible()
   await expect(page.getByText('Acme Assurance', { exact: true })).toBeVisible()
   await expect(page.getByRole('img', { name: 'reviewer' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
@@ -328,9 +328,9 @@ test('keeps Evaluation Runs inside the app shell with labelled identity and cont
 test('keeps the workbench usable in the mobile shell', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockEvaluationWorkbench(page, { plans: [basePlan], runs: [awaitingRun] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
-  await expect(page.getByRole('heading', { name: 'Evaluation Runs', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Runs', level: 1 })).toBeVisible()
   const layout = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     documentScrollWidth: document.documentElement.scrollWidth,
@@ -342,7 +342,7 @@ test('keeps the workbench usable in the mobile shell', async ({ page }) => {
 
 test('treats the synthetic fallback system as missing and makes no evaluation request', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page, { systems: [] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   await expect(page.getByRole('heading', { name: 'Choose an AI system' })).toBeVisible()
   await expect(page.getByText('Acme Pricing Lab', { exact: true })).toHaveCount(0)
@@ -398,7 +398,7 @@ test('does not bind a delayed prior-plan preflight to the next selected plan', a
       },
     },
   })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
   await oldRequestObserved
 
   await page.getByLabel('Selected plan').selectOption(nextPlan.id)
@@ -411,7 +411,7 @@ test('does not bind a delayed prior-plan preflight to the next selected plan', a
 
 test('requires an organization before rendering the scoped workbench', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page, { organizations: [] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   await expect(page.getByRole('heading', { name: 'You are not in an organisation yet' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Evaluation plan' })).toHaveCount(0)
@@ -421,7 +421,7 @@ test('requires an organization before rendering the scoped workbench', async ({ 
 
 test('creates a version-pinned plan from the compact empty-state form', async ({ page }) => {
   await mockEvaluationWorkbench(page)
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const form = page.getByRole('form', { name: 'Create evaluation plan' })
   await expect(form.getByLabel('Plan name')).toBeVisible()
@@ -445,7 +445,7 @@ test('creates a version-pinned plan from the compact empty-state form', async ({
 
 test('never offers automatic enforcement or FairMind worker delivery in plan creation', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page)
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const form = page.getByRole('form', { name: 'Create evaluation plan' })
   const enforcement = form.getByLabel('Enforcement mode')
@@ -473,7 +473,7 @@ test('shows historical automatic plans as readable but blocked', async ({ page }
     enforcementMode: 'automatic',
   }
   await mockEvaluationWorkbench(page, { plans: [automaticPlan] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
   await expect(preflight.getByText('Automatic enforcement unavailable', { exact: true })).toBeVisible()
@@ -485,7 +485,7 @@ test('shows historical automatic plans as readable but blocked', async ({ page }
 test('keeps historical FairMind worker plans readable with an explicit unavailable state', async ({ page }) => {
   const workerPlan = { ...basePlan, id: 'plan-worker', deliveryMode: 'fairmind_worker' }
   await mockEvaluationWorkbench(page, { plans: [workerPlan] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
   await expect(preflight.getByText('Executor unavailable', { exact: true })).toBeVisible()
@@ -497,7 +497,7 @@ test('keeps historical FairMind worker plans readable with an explicit unavailab
 test('requires an active plan even when delivery preflight can prepare evidence', async ({ page }) => {
   const draftPlan = { ...basePlan, id: 'plan-draft', status: 'draft' }
   await mockEvaluationWorkbench(page, { plans: [draftPlan] })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
   await expect(preflight.getByText('Run preparation: blocked', { exact: true })).toBeVisible()
@@ -523,7 +523,7 @@ test('prepares external evidence runs without conflating technical status and go
     plans: [basePlan],
     runs: [reviewedRun, awaitingRun],
   })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
 
   const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
   await expect(preflight.getByText('Evidence link required', { exact: true })).toBeVisible()
@@ -564,7 +564,7 @@ test('shows truthful run detail, distinct layer axes, and exact Passport identif
   await expect(page.getByText('passport-revision-7', { exact: true })).toBeVisible()
   await expect(page.getByText(/import \{MlopsRunLinks\}/)).toHaveCount(0)
   await expect(page.getByText('// ...', { exact: true })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Back to Evaluation Runs' })).toHaveAttribute('href', '/tests')
+  await expect(page.getByRole('link', { name: 'Back to Evaluation runs' })).toHaveAttribute('href', '/runs?tab=evaluations')
 })
 
 test('labels absent layer axes as not assessed and never invents evidence', async ({ page }) => {
@@ -583,7 +583,7 @@ test('labels absent layer axes as not assessed and never invents evidence', asyn
 
 test('separates loading, server failure, and focused action failure states', async ({ page }) => {
   await mockEvaluationWorkbench(page, { listDelayMs: 500 })
-  await page.goto('/tests')
+  await page.goto('/runs?tab=evaluations')
   await expect(page.getByLabel('Loading evaluation workspace')).toBeVisible()
   await expect(page.getByText('No evaluation runs yet', { exact: true })).toBeVisible()
 
@@ -616,7 +616,7 @@ test('names the system in a For system picker and switches it in place', async (
     plans: [basePlan],
     secondaryScope: { systemId: 'system-2', plans: [{ ...basePlan, id: 'plan-claims', systemId: 'system-2', name: 'Claims release check' }] },
   })
-  await page.goto('/tests?system=system-1')
+  await page.goto('/runs?tab=evaluations&system=system-1')
 
   const picker = page.getByRole('combobox', { name: 'For system' })
   await expect(picker).toContainText('Decisioning Agent')
@@ -634,7 +634,7 @@ test('opens the system a link names', async ({ page }) => {
     systems: [governedSystem, secondSystem],
     secondaryScope: { systemId: 'system-2', plans: [{ ...basePlan, id: 'plan-claims', systemId: 'system-2', name: 'Claims release check' }] },
   })
-  await page.goto('/tests?system=system-2')
+  await page.goto('/runs?tab=evaluations&system=system-2')
 
   await expect(page.getByRole('combobox', { name: 'For system' })).toContainText('Claims Triage Model')
   await expect(page.getByLabel('Selected plan')).toContainText('Claims release check')
