@@ -1440,6 +1440,8 @@ class GovernanceEvaluationSuiteAttempt(Base):
     failure_message = Column(Text, nullable=True)
     created_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
     updated_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
+    # 013o: the suite evidence link a succeeded attempt produced.
+    suite_evidence_link_id = Column(String, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(
@@ -1447,6 +1449,10 @@ class GovernanceEvaluationSuiteAttempt(Base):
             "suite_execution_id",
             "org_id",
             name="uq_governance_evaluation_suite_attempt_tenant",
+        ),
+        CheckConstraint(
+            "(technical_status = 'succeeded') = (suite_evidence_link_id IS NOT NULL)",
+            name="ck_governance_evaluation_suite_attempt_link_013o",
         ),
         UniqueConstraint(
             "suite_execution_id",
@@ -4269,6 +4275,55 @@ class GovernanceShadowState(Base):
     __table_args__ = (
         Index("idx_governance_shadow_states_org_key", "org_id", "finding_key", unique=True),
     )
+
+
+class GovernanceUnknownApp(Base):
+    """An app or host the sources saw that the catalogue does not know but that looks like AI: when it was first
+    and last seen, and what a person decided (added as a tool, counted as one, or not AI)."""
+
+    __tablename__ = "governance_unknown_apps"
+
+    id = Column(String, primary_key=True, default=_new_id)
+    org_id = Column(String, nullable=False, index=True)
+    app_key = Column(String, nullable=False)  # app:<normalised name> or host:<host>
+    status = Column(String, nullable=False, default="open")  # open | added | counted | not_ai
+    tool_key = Column(String, nullable=True)  # the tool it was added as or counted as
+    first_seen = Column(String, nullable=False)
+    last_seen = Column(String, nullable=False)
+    decided_by = Column(String, nullable=True)
+    decided_at = Column(String, nullable=True)
+
+    __table_args__ = (Index("idx_governance_unknown_apps_org_key", "org_id", "app_key", unique=True),)
+
+
+class GovernanceOrgTool(Base):
+    """An AI tool one organisation added to its own catalogue, beside FairMind's."""
+
+    __tablename__ = "governance_org_tools"
+
+    key = Column(String, primary_key=True)  # org_<random>, never one of the catalogue's keys
+    org_id = Column(String, nullable=False, index=True)
+    label = Column(String, nullable=False)
+    vendor = Column(String, nullable=True)
+    category = Column(String, nullable=False)  # the catalogue's categories
+    created_by = Column(String, nullable=True)
+    created_at = Column(String, nullable=False)
+
+
+class GovernanceOrgToolMatch(Base):
+    """How one organisation's sources name a tool: an app name, bundle ID or host that means this service."""
+
+    __tablename__ = "governance_org_tool_matches"
+
+    id = Column(String, primary_key=True, default=_new_id)
+    org_id = Column(String, nullable=False, index=True)
+    service_key = Column(String, nullable=False)  # a catalogue key or one of the organisation's own tools
+    match_kind = Column(String, nullable=False)  # name | bundle | host
+    value = Column(String, nullable=False)
+    created_by = Column(String, nullable=True)
+    created_at = Column(String, nullable=False)
+
+    __table_args__ = (Index("idx_governance_org_tool_matches_value", "org_id", "match_kind", "value", unique=True),)
 
 
 class GovernanceShadowReading(Base):

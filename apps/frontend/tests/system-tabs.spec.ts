@@ -94,6 +94,54 @@ test.describe('System page tabs', () => {
     await expect(grid).toBeVisible()
   })
 
+  test('the release blocker opens its originating evidence and exposes no unrelated finding', async ({ page }) => {
+    await page.goto('/systems/sys-a?stage=assess')
+    const overview = page.getByRole('region', { name: 'Release overview' })
+    const reviewTrail = page.getByRole('region', { name: 'Review trail' })
+    const source = `/evidence?system=${systemId}&evidence=${originalEvidence}`
+    const openEvidence = overview.getByRole('link', { name: /Open evidence/i })
+    await expect(openEvidence).toHaveAttribute('href', source, { timeout: 30_000 })
+    await expect(overview.getByText('Observed 0.63, minimum 0.8.')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Release checks' }).getByRole('link', { name: /Open the evidence/ })).toHaveAttribute('href', source)
+    await expect(reviewTrail.getByText('No linked finding')).toBeVisible()
+    await expect(reviewTrail.getByText('No linked retest')).toBeVisible()
+
+    await openEvidence.click()
+    await expect(page).toHaveURL(source)
+    const record = page.getByRole('dialog', { name: evidenceTitle })
+    await expect(record.getByText(originalEvidence, { exact: true })).toBeVisible()
+    await page.reload()
+    await expect(record.getByRole('link', { name: systemName })).toHaveAttribute('href', `/systems/${systemId}`)
+    await page.goBack()
+    await expect(openEvidence).toHaveAttribute('href', source)
+  })
+
+  test('the review trail opens the scoped finding and names its exact recorded retest', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/dashboard/risk?**', (route) => json(route, riskStatus([unrelatedFindings[1], finding])))
+    await page.route(`**/api/v1/packs/evaluations/${evaluationId}?**`, (route) => json(route, {
+      id: evaluationId, name: 'Disparate impact ratio', measures: 'Checks selection rates across groups.', engine: 'Engine exists', runnable: true,
+      installed: true, tests: [], pack: { id: 'fairness', name: 'Fairness' }, pattern: {}, results: null,
+    }))
+    const retestSummary = 'The retest ratio met the minimum.'
+    await page.route(`**/api/v1/packs/evaluation-runs/${retestId}?**`, (route) => json(route, {
+      id: retestId, evaluationId, systemId, systemName, status: 'passed', summary: retestSummary, createdAt: date, detail: [], files: {}, metrics: {},
+    }))
+    await page.goto('/systems/sys-a')
+    const reviewTrail = page.getByRole('region', { name: 'Review trail' })
+    const findingUrl = `/findings?system=${systemId}&finding=${finding.id}`
+    const retestUrl = `/compliance/evaluations/${evaluationId}?system=${systemId}&run=${retestId}&finding=${finding.id}`
+    const findingLink = reviewTrail.getByRole('link', { name: finding.title })
+    await expect(findingLink).toHaveAttribute('href', findingUrl, { timeout: 30_000 })
+    await expect(reviewTrail.getByRole('link', { name: 'View recorded retest' })).toHaveAttribute('href', retestUrl)
+    await findingLink.click()
+    await expect(page).toHaveURL(findingUrl)
+    const retestLink = page.getByRole('dialog', { name: `Finding: ${finding.title}` }).getByRole('link', { name: 'View recorded retest' })
+    await expect(retestLink).toHaveAttribute('href', retestUrl)
+    await retestLink.click()
+    await expect(page).toHaveURL(retestUrl)
+    await expect(page.getByRole('region', { name: 'Recorded result' }).getByText(retestSummary)).toBeVisible()
+  })
+
   test('a gate with no failed check shows passing and unrecorded checks separately', async ({ page }) => {
     await page.route('**/api/v1/ai-governance/dashboard/risk?**', (route) => json(route, riskStatus([finding])))
     await page.route('**/api/v1/ai-governance/systems/sys-a/gate**', (route) => json(route, {
@@ -104,14 +152,22 @@ test.describe('System page tabs', () => {
     await expect(overview.getByRole('heading', { name: 'Check status' })).toBeVisible({ timeout: 30_000 })
     await expect(overview.getByRole('listitem').filter({ hasText: 'Fairness' }).getByText('Passes')).toBeVisible()
     await expect(overview.getByRole('listitem').filter({ hasText: 'Monitoring' }).getByText('Nothing on file')).toBeVisible()
+    await expect(overview.getByRole('region', { name: 'Review trail' })).toHaveCount(0)
     await overview.getByRole('button', { name: 'View release checks' }).click()
     await expect(page.getByRole('heading', { name: 'Release checks' })).toBeFocused()
+
+    await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Record' }).click()
+    const history = page.getByRole('region', { name: 'Review history' })
+    await expect(history.getByRole('link', { name: 'Original evidence' })).toHaveAttribute('href', `/evidence?system=${systemId}&evidence=${originalEvidence}`)
+    await expect(history.getByRole('link', { name: 'View finding' })).toHaveAttribute('href', `/findings?system=${systemId}&finding=${finding.id}`)
+    await expect(history.getByRole('link', { name: 'Latest recorded retest' })).toHaveAttribute('href', `/compliance/evaluations/${evaluationId}?system=${systemId}&run=${retestId}&finding=${finding.id}`)
   })
 
   test('no horizontal scroll at 375px on the Requirements tab', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/systems/sys-a')
     await expect(page.getByRole('heading', { level: 1, name: systemName })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('region', { name: 'Review trail' })).toBeVisible()
     expect((await layoutFacts(page)).overflow).toBeLessThanOrEqual(0)
     await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Requirements' }).click()
     await expect(page.locator('[data-mx="sysreq"]')).toBeVisible()

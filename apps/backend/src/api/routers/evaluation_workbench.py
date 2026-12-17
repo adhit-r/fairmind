@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
-from api.composition.evaluation_workbench import build_evaluation_workbench_services
+from api.composition.evaluation_workbench import build_evaluation_workbench_services, read_run_jobs
 from api.composition.evaluation_worker_jobs import build_evaluation_cancellation_service
 from api.composition.governance_decision import build_governance_decision_service
 from api.composition.verified_evidence_admission import (
@@ -438,6 +438,41 @@ class EvaluationRunV2Response(StrictModel):
     failure_message: str | None = Field(alias="failureMessage")
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
+
+
+class SuiteAttemptResponse(StrictModel):
+    attempt_number: int = Field(alias="attemptNumber")
+    technical_status: TechnicalStatus = Field(alias="technicalStatus")
+    worker_type: str | None = Field(alias="workerType")
+    leased_at: str = Field(alias="leasedAt")
+    last_heartbeat_at: str = Field(alias="lastHeartbeatAt")
+    lease_expires_at: str = Field(alias="leaseExpiresAt")
+    started_at: str | None = Field(alias="startedAt")
+    completed_at: str | None = Field(alias="completedAt")
+    failure_code: str | None = Field(alias="failureCode")
+
+
+class SuiteJobResponse(StrictModel):
+    suite_execution_id: str = Field(alias="suiteExecutionId")
+    attempt_count: int = Field(alias="attemptCount")
+    max_attempts: int = Field(alias="maxAttempts")
+    attempts: list[SuiteAttemptResponse]
+
+
+class RunCancellationSummary(StrictModel):
+    """Who stopped what and when; the free-text reason stays on the record only."""
+
+    scope_kind: Literal["run", "suite"] = Field(alias="scopeKind")
+    suite_execution_id: str | None = Field(alias="suiteExecutionId")
+    requested_by: str = Field(alias="requestedBy")
+    requested_at: str = Field(alias="requestedAt")
+
+
+class EvaluationRunJobsResponse(StrictModel):
+    run_id: str = Field(alias="runId")
+    server_time: str = Field(alias="serverTime")
+    suites: list[SuiteJobResponse]
+    cancellations: list[RunCancellationSummary]
 
 
 class EvidenceSubmissionResponse(StrictModel):
@@ -1455,6 +1490,26 @@ def get_run(
     if result is None:
         _missing("run")
     return result
+
+
+@runs_router.get(
+    "/systems/{system_id}/evaluation-v2/runs/{run_id}/jobs",
+    response_model=EvaluationRunJobsResponse,
+)
+def get_run_jobs(
+    system_id: str,
+    run_id: str,
+    membership: OrgMembership = Depends(organization_membership),
+    db: Session = Depends(get_db),
+):
+    """Worker attempts, retry budget and cancellations for one run, read-only."""
+
+    result = read_run_jobs(
+        db, org_id=membership.org_id, system_id=system_id, run_id=run_id
+    )
+    if result is None:
+        _missing("run")
+    return EvaluationRunJobsResponse.model_validate(result)
 
 
 @runs_router.post(

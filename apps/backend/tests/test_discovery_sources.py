@@ -14,6 +14,7 @@ from api.routes.discovery_sources import (
     anthropic_admin,
     azure,
     claude_enterprise,
+    cloud_apps,
     devices,
     entra,
     gcp,
@@ -466,6 +467,93 @@ def test_defender_hunting_apps_traffic_extensions(fake_http):
 def test_defender_queries_carry_only_catalogue_values():
     for q in devices.DEFENDER_QUERIES.values():
         assert "take 50000" in q and "{" not in q
+
+
+# Response shapes copied from Microsoft Graph (beta) documentation, "List uploadedStreams", "aggregatedAppsDetails" and
+# "List users" (learn.microsoft.com/graph/api/security-*?view=graph-rest-beta), fetched 2026-12-13. Only values were
+# changed (app name, domain, user) so that they match the catalogue; field names and nesting are as documented.
+_MDCA_STREAM = {
+    "@odata.type": "#microsoft.graph.security.cloudAppDiscoveryReport", "id": "e05b6a3f-629f-c591-6ce5-2bdc3d962faf", "displayName": "Checkpoint report",
+    "createdDateTime": "2024-06-13T00:00:00Z", "lastDataReceivedDateTime": "2024-06-13T00:00:00Z", "lastModifiedDateTime": "2024-06-13T00:00:00Z",
+    "receiverProtocol": "ftp", "supportedEntityTypes": ["userName"], "supportedTrafficTypes": ["uploadedBytes"], "anonymizeMachineData": False,
+    "anonymizeUserData": False, "logDataProvider": "checkpoint", "description": "", "logFileCount": 2, "isSnapshotReport": False,
+}
+
+
+def _mdca_app(id, name, domain, **extra):
+    return {
+        "@odata.type": "#microsoft.graph.security.discoveredCloudAppDetail", "id": id, "displayName": name, "tags": ["Unsanctioned"], "riskScore": 8,
+        "uploadNetworkTrafficInBytes": 1024, "downloadNetworkTrafficInBytes": 2048, "transactionCount": 20, "ipAddressCount": 5, "userCount": 3,
+        "lastSeenDateTime": "2024-06-13T00:00:00Z", "domains": [domain], "category": "health", **extra,
+    }
+
+
+def test_defender_cloud_apps_users_per_ai_app(fake_http):
+    calls = []
+
+    def handler(r):
+        if t := ms_token(r):
+            return t
+        calls.append(r.url)
+        path = r.url.path
+        assert r.url.host == "graph.microsoft.com" and path.startswith("/beta/security/dataDiscovery/cloudAppDiscovery/uploadedStreams")
+        if path.endswith("/uploadedStreams"):
+            return (200, {"value": [_MDCA_STREAM, {**_MDCA_STREAM, "id": "s2", "displayName": "Anonymised", "anonymizeUserData": True}]})
+        if path.endswith("/users"):
+            assert "/12345/" in path
+            return (200, {"value": [
+                {"@odata.type": "#microsoft.graph.security.discoveredCloudAppUser", "userIdentifier": "Arjun@acme.com"},
+                {"@odata.type": "#microsoft.graph.security.discoveredCloudAppUser", "userIdentifier": "AnonymousUser"},
+                {"@odata.type": "#microsoft.graph.security.discoveredCloudAppUser", "userIdentifier": "10.0.0.4"},
+            ]})
+        assert "aggregatedAppsDetails(period=duration'P30D')" in str(r.url)
+        apps = [_mdca_app("12345", "ChatGPT", "chatgpt.com"), _mdca_app("777", "Example App", "example.com")]
+        if "/s2/" in path:
+            apps = [{**_mdca_app("999", "DeepSeek", "chat.deepseek.com"), "@odata.type": "#microsoft.graph.security.endpointDiscoveredCloudAppDetail", "deviceCount": 234}]
+        return (200, {"value": apps})
+
+    fake_http(handler)
+    tools, facts = run(cloud_apps.defender_cloud_apps({"tenant_id": "t", "client_id": "c"}, "s"))
+    assert facts == {"traffic": [{"device_id": None, "name": None, "user": "arjun@acme.com", "service": "chatgpt", "requests": 0}]}
+    by = {t["external_id"]: t["metadata"] for t in tools}
+    assert set(by) == {"service:chatgpt", "service:deepseek"}
+    assert by["service:chatgpt"]["people"] == 1 and by["service:chatgpt"]["requests"] == 20
+    assert by["service:deepseek"]["devices"] == 234 and by["service:deepseek"]["people"] == 0  # the stream hides who
+    assert not any(str(u).endswith("/777/users") for u in calls) and not any("/999/users" in str(u) for u in calls)
+
+
+def test_defender_cloud_apps_keeps_ai_looking_unknown_apps(fake_http):
+    seen_prefer = []
+
+    def handler(r):
+        if t := ms_token(r):
+            return t
+        seen_prefer.append(r.headers.get("Prefer"))
+        path = r.url.path
+        if path.endswith("/uploadedStreams"):
+            return (200, {"value": [_MDCA_STREAM]})
+        if path.endswith("/users"):
+            return (200, {"value": [{"@odata.type": "#microsoft.graph.security.discoveredCloudAppUser", "userIdentifier": "Priya@acme.com"}]})
+        return (200, {"value": [
+            _mdca_app("1", "Acme Writer", "acmewriter.com", category="generativeAi"),  # Microsoft files it as AI
+            _mdca_app("2", "Fal", "fal.ai", category="developmentTools"),  # .ai domain
+            _mdca_app("3", "Example App", "example.com", category="productivity"),  # neither: never stored
+        ]})
+
+    fake_http(handler)
+    tools, facts = run(cloud_apps.defender_cloud_apps({"tenant_id": "t", "client_id": "c"}, "s"))
+    assert tools == [] and facts["traffic"] == []
+    got = {u["name"]: u for u in facts["unknown_services"]}
+    assert set(got) == {"Acme Writer", "Fal"}
+    assert got["Acme Writer"]["reason"] == "category" and got["Acme Writer"]["users"] == ["priya@acme.com"] and got["Acme Writer"]["hosts"] == ["acmewriter.com"]
+    assert got["Fal"]["reason"] == "host" and got["Fal"]["requests"] == 20
+    assert set(seen_prefer) == {"include-unknown-enum-members"}
+
+
+def test_defender_cloud_apps_rejects_a_missing_secret():
+    with pytest.raises(HTTPException) as e:
+        run(cloud_apps.defender_cloud_apps({"tenant_id": "t", "client_id": "c"}, None))
+    assert e.value.status_code == 400
 
 
 def test_crowdstrike_apps_with_host_serials(fake_http):

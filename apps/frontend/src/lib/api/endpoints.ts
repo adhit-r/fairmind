@@ -9,6 +9,9 @@ export const API_ENDPOINTS = {
   healthReady: '/health/ready',
   healthLive: '/health/live',
 
+  // Palette search across one organisation's records (send org_id and q)
+  search: '/api/v1/search',
+
   // Authentication
   auth: {
     login: '/api/v1/auth/login',
@@ -115,7 +118,27 @@ export const API_ENDPOINTS = {
     systemApplicabilityAcceptOverride: (systemId: string) => `/api/v1/ai-governance/systems/${systemId}/applicability/accept-override`,
     generateReport: '/api/v1/ai-governance/reports/generate',
     listReports: '/api/v1/ai-governance/reports',
-    exportReport: (id: string, format: 'pdf' | 'docx' | 'csv') => `/api/v1/reports/snapshots/${encodeURIComponent(id)}/${format}`,
+    report: (id: string) => `/api/v1/ai-governance/reports/${encodeURIComponent(id)}`,
+    systemAssuranceDefinitions: '/api/v1/ai-governance/reports/system-assurance/definitions',
+    systemAssuranceDefinition: (id: string) => `/api/v1/ai-governance/reports/system-assurance/definitions/${encodeURIComponent(id)}`,
+    systemAssuranceVersions: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/definitions/${encodeURIComponent(definitionId)}/versions`,
+    systemAssuranceDeliveries: (reportId: string) => `/api/v1/ai-governance/reports/system-assurance/versions/${encodeURIComponent(reportId)}/deliveries`,
+    retrySystemAssuranceDelivery: (deliveryId: string) => `/api/v1/ai-governance/reports/system-assurance/deliveries/${encodeURIComponent(deliveryId)}/retry`,
+    systemAssuranceAuditorPack: (reportId: string) => `/api/v1/ai-governance/reports/system-assurance/versions/${encodeURIComponent(reportId)}/auditor-pack`,
+    systemAssuranceSchedules: '/api/v1/ai-governance/reports/system-assurance/schedules',
+    previewSystemAssuranceSchedule: '/api/v1/ai-governance/reports/system-assurance/schedules/preview',
+    systemAssuranceSchedule: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/schedules/${encodeURIComponent(definitionId)}`,
+    systemAssuranceScheduleRuns: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/schedules/${encodeURIComponent(definitionId)}/runs`,
+    retrySystemAssuranceRun: (runId: string) => `/api/v1/ai-governance/reports/system-assurance/scheduled-runs/${encodeURIComponent(runId)}/retry`,
+    reviewSystemAssuranceRun: (runId: string) => `/api/v1/ai-governance/reports/system-assurance/scheduled-runs/${encodeURIComponent(runId)}/review`,
+    systemAssuranceReviewers: '/api/v1/ai-governance/reports/system-assurance/reviewers',
+    systemAssuranceReviewAssignments: '/api/v1/ai-governance/reports/system-assurance/review-assignments',
+    systemAssuranceScheduleReviewer: (definitionId: string) => `/api/v1/ai-governance/reports/system-assurance/schedules/${encodeURIComponent(definitionId)}/reviewer`,
+    systemAssuranceRunReviewer: (runId: string) => `/api/v1/ai-governance/reports/system-assurance/scheduled-runs/${encodeURIComponent(runId)}/reviewer`,
+    returnSystemAssuranceRun: (runId: string) => `/api/v1/ai-governance/reports/system-assurance/scheduled-runs/${encodeURIComponent(runId)}/return`,
+    previewSystemAssurance: '/api/v1/ai-governance/reports/system-assurance/preview',
+    approveSystemAssurance: (id: string) => `/api/v1/ai-governance/reports/system-assurance/${encodeURIComponent(id)}/approve`,
+    exportReport: (id: string, format: 'pdf' | 'docx' | 'csv' | 'json') => `/api/v1/reports/snapshots/${encodeURIComponent(id)}/${format}`,
     reportOverview: '/api/v1/ai-governance/reports/overview',
     reportBriefing: '/api/v1/ai-governance/reports/briefing',
     roleReports: '/api/v1/ai-governance/reports/snapshots',
@@ -168,10 +191,22 @@ export const API_ENDPOINTS = {
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans`,
     evaluationV2Plan: (orgId: string, systemId: string, planId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}`,
+    evaluationV2PlanRuns: (orgId: string, systemId: string, planId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}/runs`,
+    evaluationV2SuiteVersions: (orgId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/suite-versions`,
     evaluationV2Runs: (orgId: string, systemId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs`,
     evaluationV2Run: (orgId: string, systemId: string, runId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs/${runId}`,
+    evaluationV2RunJobs: (orgId: string, systemId: string, runId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/runs/${runId}/jobs`,
+    evaluationV2Cancellations: (orgId: string, workspaceId: string, systemId: string, runId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/workspaces/${workspaceId}/systems/${systemId}/evaluation-v2/runs/${runId}/cancellations`,
+    evaluationV2TargetVersions: (orgId: string, systemId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/target-versions`,
+    evaluationV2Artifacts: (orgId: string) =>
+      `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/artifacts`,
     evaluatorCatalogRegistrations: (orgId: string, { limit, offset }: { limit: number; offset: number }) =>
       `/api/v1/ai-governance/organizations/${orgId}/evaluation-v2/evaluator-catalog/registrations?limit=${limit}&offset=${offset}`,
     evidenceMappings: (orgId: string, evidenceId: string) =>
@@ -218,7 +253,7 @@ export const API_ENDPOINTS = {
     evaluation: (evaluationId: string) => `/api/v1/packs/evaluations/${encodeURIComponent(evaluationId)}`,
     evaluationEngine: (evaluationId: string) => `/api/v1/packs/evaluations/${encodeURIComponent(evaluationId)}/engine`,
     evaluationRuns: (evaluationId: string) => `/api/v1/packs/evaluations/${encodeURIComponent(evaluationId)}/runs`,
-    evaluationRun: (runId: string) => `/api/v1/packs/evaluation-runs/${runId}`,
+    evaluationRun: (runId: string) => `/api/v1/packs/evaluation-runs/${encodeURIComponent(runId)}`,
     evaluationJob: (jobId: string) => `/api/v1/packs/evaluation-jobs/${jobId}`,
     systemTarget: (systemId: string) => `/api/v1/packs/ai-systems/${systemId}/target`,
     systemTargetTest: (systemId: string) => `/api/v1/packs/ai-systems/${systemId}/target/test`,

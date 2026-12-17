@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>My work · System review walkthrough · FairMind</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #fbfaf6;
+        --surface: #fff;
+        --ink: #172b27;
+        --muted: #50635d;
+        --rule: #afbcb5;
+        --teal: #005d50;
+        --pale: #e9f4ef;
+        --warm: #fff1df;
+        --orange: #87410d;
+        --red: #9c332a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          16px/1.5 system-ui,
+          -apple-system,
+          "Segoe UI",
+          Arial,
+          sans-serif;
+      }
+      a {
+        color: var(--teal);
+        text-underline-offset: 0.18em;
+        font-weight: 620;
+      }
+      a:hover {
+        text-decoration-thickness: 2px;
+      }
+      :focus-visible {
+        outline: 3px solid var(--orange);
+        outline-offset: 4px;
+      }
+      h1:focus,
+      h2:focus {
+        outline: none;
+      }
+      .container {
+        max-width: 1080px;
+        padding-inline: clamp(16px, 4.5vw, 56px);
+        margin-inline: auto;
+      }
+      header {
+        border-bottom: 2px solid var(--ink);
+        background: var(--surface);
+      }
+      .mast {
+        min-height: 56px;
+        display: flex;
+        align-items: center;
+        gap: 12px 24px;
+        flex-wrap: wrap;
+        padding-block: 10px;
+      }
+      .brand {
+        font-size: 1.05rem;
+        font-weight: 820;
+        letter-spacing: -0.04em;
+      }
+      .mast a {
+        margin-left: auto;
+      }
+      .mast small {
+        font-size: 0.83rem;
+        color: var(--muted);
+      }
+      .skip {
+        position: fixed;
+        left: 1rem;
+        top: -160px;
+        padding: 8px;
+        background: white;
+        z-index: 3;
+      }
+      .skip:focus {
+        top: 8px;
+      }
+      main {
+        padding-block: clamp(22px, 4vw, 48px) 72px;
+      }
+      .screen {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .screen[hidden] {
+        display: none;
+      }
+      .screen + .screen:not([hidden]) {
+        scroll-margin: 20px;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      dl,
+      dd {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(2rem, 4vw, 3.15rem);
+        line-height: 1.08;
+        letter-spacing: -0.055em;
+        margin: 0 0 0.5rem;
+      }
+      h2 {
+        font-size: clamp(1.18rem, 2vw, 1.55rem);
+        line-height: 1.25;
+        letter-spacing: -0.035em;
+        margin: 0 0 0.5rem;
+      }
+      p {
+        max-width: 70ch;
+      }
+      .crumbs {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 5px 9px;
+        color: var(--muted);
+        font-size: 0.85rem;
+        margin-bottom: 17px;
+      }
+      .crumbs span[aria-hidden] {
+        color: #6e7f76;
+      }
+      .subtitle,
+      .detail {
+        color: var(--muted);
+      }
+      .scope {
+        margin-top: 0.35rem;
+        font-weight: 650;
+        color: var(--muted);
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(225px, 1fr);
+        gap: clamp(24px, 4vw, 48px);
+        align-items: start;
+        border-top: 2px solid var(--ink);
+        padding-top: 20px;
+        margin-top: 26px;
+      }
+      .sidebar {
+        padding-left: 20px;
+        border-left: 1px solid var(--rule);
+      }
+      .sidebar > div + div {
+        margin-top: 20px;
+        padding-top: 15px;
+        border-top: 1px solid var(--rule);
+      }
+      .meta,
+      .subheading {
+        font-size: 0.83rem;
+        font-weight: 700;
+        letter-spacing: 0.012em;
+        color: var(--muted);
+      }
+      .status {
+        display: inline-block;
+        font-size: 0.81rem;
+        font-weight: 720;
+        padding: 1px 7px;
+        border: 1px solid currentColor;
+      }
+      .fail {
+        color: var(--red);
+        background: #fbece8;
+      }
+      .pending {
+        color: var(--orange);
+        background: var(--warm);
+      }
+      .unknown {
+        color: #46554f;
+        background: #f1f1ec;
+        border-style: dashed;
+      }
+      .primary {
+        display: inline-block;
+        min-height: 42px;
+        margin-top: 16px;
+        padding: 8px 14px;
+        border: 2px solid var(--teal);
+        background: var(--teal);
+        color: white;
+        text-decoration: none;
+      }
+      .primary:hover {
+        background: var(--ink);
+        border-color: var(--ink);
+      }
+      .flat {
+        font-weight: 650;
+        margin-top: 16px;
+        display: inline-block;
+      }
+      .queue-main {
+        border-block: 1px solid var(--rule);
+        margin-top: 12px;
+        padding: 16px 0 18px;
+      }
+      .rowtop {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px 15px;
+        flex-wrap: wrap;
+      }
+      .queue-main h3 {
+        font-size: 1.1rem;
+        margin: 0;
+        letter-spacing: -0.025em;
+      }
+      .queue-main p,
+      .sidebar p {
+        margin-top: 0.4rem;
+      }
+      .measure {
+        padding: 13px 0 15px;
+        border-bottom: 1px solid var(--rule);
+        display: flex;
+        gap: 10px 20px;
+        align-items: baseline;
+        flex-wrap: wrap;
+      }
+      .big {
+        font-size: clamp(1.6rem, 3.5vw, 2.45rem);
+        line-height: 1.05;
+        letter-spacing: -0.055em;
+      }
+      .bars {
+        margin: 17px 0;
+      }
+      .bars figcaption {
+        font-weight: 700;
+        margin-bottom: 10px;
+      }
+      .bar-row {
+        display: grid;
+        grid-template-columns: 6rem minmax(60px, 1fr) 3rem;
+        align-items: center;
+        gap: 12px;
+        margin: 7px 0;
+      }
+      .bar-track {
+        height: 13px;
+        border-left: 1px solid var(--ink);
+        background: #e3ebe6;
+      }
+      .bar-fill {
+        display: block;
+        height: 100%;
+        background: var(--teal);
+      }
+      .bar-fill.spanish {
+        width: 90%;
+      }
+      .bar-fill.english {
+        width: 30%;
+      }
+      .axis {
+        display: flex;
+        justify-content: space-between;
+        margin-left: calc(6rem + 12px);
+        margin-right: calc(3rem + 12px);
+        font-size: 0.76rem;
+        color: var(--muted);
+      }
+      .bars small {
+        display: block;
+        color: var(--muted);
+        margin-top: 7px;
+      }
+      .paper {
+        padding: 14px 0 16px;
+        border-top: 1px solid var(--rule);
+        margin-top: 15px;
+      }
+      .paper p + p {
+        margin-top: 0.6rem;
+      }
+      .side-facts {
+        display: grid;
+        gap: 12px;
+      }
+      .side-facts dt {
+        font-weight: 700;
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+      .side-facts dd {
+        overflow-wrap: anywhere;
+        margin-top: 0.1rem;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        margin-top: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      caption {
+        text-align: left;
+        font-weight: 650;
+      }
+      th,
+      td {
+        padding: 8px 5px;
+        border-bottom: 1px solid var(--rule);
+        vertical-align: top;
+      }
+      th {
+        font-size: 0.85rem;
+        font-weight: 650;
+      }
+      thead {
+        background: var(--pale);
+      }
+      caption {
+        padding-bottom: 6px;
+      }
+      small,
+      .detail {
+        font-size: 0.92rem;
+      }
+      footer {
+        border-top: 1px solid var(--rule);
+        padding-block: 15px;
+      }
+      footer p {
+        font-size: 0.86rem;
+        color: var(--muted);
+      }
+      noscript p {
+        margin: 12px 0;
+        color: var(--muted);
+      }
+      @media (max-width: 680px) {
+        .workspace {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 22px;
+          margin-top: 19px;
+          padding-top: 14px;
+        }
+        .sidebar {
+          border-left: 0;
+          border-top: 1px solid var(--rule);
+          padding: 16px 0 0;
+        }
+        .mast {
+          gap: 5px 12px;
+        }
+        .mast small {
+          order: 3;
+          width: 100%;
+        }
+        .bar-row {
+          grid-template-columns: 4.7rem minmax(60px, 1fr) 2.5rem;
+          gap: 8px;
+        }
+        .axis {
+          margin-left: calc(4.7rem + 8px);
+          margin-right: calc(2.5rem + 8px);
+        }
+        th,
+        td {
+          padding: 7px 3px;
+        }
+        .primary,
+        .flat {
+          margin-top: 13px;
+        }
+      }
+      @media print {
+        header,
+        footer,
+        .primary,
+        .flat,
+        .crumbs,
+        .skip {
+          display: none;
+        }
+        body {
+          font-size: 11pt;
+          background: white;
+        }
+        main {
+          padding: 0;
+        }
+        .workspace {
+          grid-template-columns: 2fr 1fr;
+        }
+        .screen {
+          break-after: page;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip" href="#main-content">Skip to review</a>
+    <header
+      ><div class="container mast"
+        ><span class="brand">FairMind</span
+        ><small>Design walkthrough · fictional data</small
+        ><a href="index.html">Back to UX audit</a></div
+      ></header
+    >
+    <main class="container" id="main-content" tabindex="-1">
+      <noscript
+        ><p
+          >The queue, system review and evidence record are shown in
+          sequence.</p
+        ></noscript
+      >
+
+      <section id="my-work" class="screen" aria-labelledby="work-heading">
+        <h1 tabindex="-1" id="work-heading">My work</h1>
+        <p class="subtitle">Release requests assigned to you for a decision.</p>
+        <div class="workspace">
+          <div
+            ><h2>Decisions for me</h2>
+            <article class="queue-main">
+              <div class="rowtop"
+                ><h3>Support routing</h3
+                ><span class="status pending">Pending review</span></div
+              >
+              <p class="meta">Version 2.3 · Release request SR-023</p>
+              <p
+                >A routing check found a difference in the rate of missed urgent
+                tickets. The monitoring baseline is also missing.</p
+              >
+              <a
+                class="primary"
+                id="open-system"
+                href="#systems/support-routing/versions/2.3/review"
+                >Review Support routing</a
+              >
+            </article></div
+          >
+          <aside class="sidebar" aria-label="Assignment"
+            ><div
+              ><h2>Your assignment</h2
+              ><p
+                >Review the failed check and its evidence for the proposed
+                release. The release decision is still open.</p
+              ></div
+            ></aside
+          >
+        </div></section
+      >
+
+      <section
+        id="systems/support-routing/versions/2.3/review"
+        class="screen"
+        aria-labelledby="review-heading"
+      >
+        <nav class="crumbs" aria-label="System review breadcrumb"
+          ><a href="#my-work">My work</a><span aria-hidden="true">/</span
+          ><span aria-current="page">System review</span></nav
+        >
+        <h1 tabindex="-1" id="review-heading">Support routing</h1>
+        <p class="scope">Version 2.3 · Release request SR-023</p>
+        <div class="workspace"
+          ><div>
+            <div class="rowtop"
+              ><h2>Missed urgent tickets by language</h2
+              ><span class="status fail">Check failed</span></div
+            >
+            <div class="measure"
+              ><b class="big">12 percentage points</b
+              ><span>Maximum allowed gap <b>5 points</b></span></div
+            >
+            <figure class="bars"
+              ><figcaption>Miss rate among urgent test tickets</figcaption>
+              <div class="bar-row"
+                ><span>Spanish</span
+                ><span class="bar-track" aria-hidden="true"
+                  ><span class="bar-fill spanish"></span></span
+                ><strong>18%</strong></div
+              >
+              <div class="bar-row"
+                ><span>English</span
+                ><span class="bar-track" aria-hidden="true"
+                  ><span class="bar-fill english"></span></span
+                ><strong>6%</strong></div
+              >
+              <div class="axis" aria-hidden="true"
+                ><span>0%</span><span>20%</span></div
+              >
+              <small
+                >Spanish had 9 misses out of 50 urgent tickets. English had 3
+                out of 50.</small
+              >
+            </figure>
+            <a
+              class="primary"
+              id="open-evidence"
+              href="#systems/support-routing/versions/2.3/evidence/EV-SR-023-017"
+              >Inspect measured evidence</a
+            > </div
+          ><aside class="sidebar" aria-label="Release context">
+            <div
+              ><h2>Human release decision</h2
+              ><span class="status pending">Pending review</span
+              ><p
+                >The assigned reviewer has yet to record a decision for version
+                2.3.</p
+              ></div
+            >
+            <div
+              ><h2>Monitoring baseline</h2
+              ><span class="status unknown">Unknown</span
+              ><p
+                >No production baseline is on file for this version. Changes in
+                live routing performance cannot be assessed.</p
+              ></div
+            >
+          </aside></div
+        ><a class="flat" href="#my-work">Return to My work</a></section
+      >
+
+      <section
+        id="systems/support-routing/versions/2.3/evidence/EV-SR-023-017"
+        class="screen"
+        aria-labelledby="evidence-heading"
+      >
+        <nav class="crumbs" aria-label="Evidence breadcrumb"
+          ><a href="#my-work">My work</a><span aria-hidden="true">/</span
+          ><a href="#systems/support-routing/versions/2.3/review"
+            >Support routing v2.3</a
+          ><span aria-hidden="true">/</span
+          ><span aria-current="page">Evidence</span></nav
+        >
+        <h1 tabindex="-1" id="evidence-heading"
+          >Urgent ticket routing sample</h1
+        >
+        <p class="scope">Measured evidence · Support routing · Version 2.3</p>
+        <div class="workspace"
+          ><div
+            ><h2>Recorded observations</h2>
+            <table
+              ><caption>Urgent tickets in the offline routing test set</caption>
+              <thead
+                ><tr
+                  ><th scope="col">Language</th
+                  ><th scope="col">Urgent tickets</th><th scope="col">Missed</th
+                  ><th scope="col">Miss rate</th></tr
+                ></thead
+              >
+              <tbody
+                ><tr
+                  ><th scope="row">Spanish</th><td>50</td><td>9</td
+                  ><td>18%</td></tr
+                ><tr
+                  ><th scope="row">English</th><td>50</td><td>3</td
+                  ><td>6%</td></tr
+                ></tbody
+              ></table
+            >
+            <div class="paper"
+              ><h2>Check result</h2
+              ><p><span class="status fail">Check failed</span></p
+              ><p
+                >The absolute difference between 18% and 6% is
+                <strong>12 percentage points</strong>, exceeding the 5-point
+                maximum by 7 points.</p
+              ><p class="detail"
+                >A miss means the system routed a ticket labelled urgent to a
+                non-urgent queue. The sample measures this test set only.</p
+              ></div
+            >
+            <a
+              class="primary"
+              href="#systems/support-routing/versions/2.3/review"
+              >Return to system review</a
+            > </div
+          ><aside class="sidebar" aria-label="Evidence provenance"
+            ><h2>Provenance</h2>
+            <dl class="side-facts"
+              ><div
+                ><dt>Evidence ID and permanent link</dt
+                ><dd
+                  ><a
+                    href="#systems/support-routing/versions/2.3/evidence/EV-SR-023-017"
+                    >EV-SR-023-017</a
+                  ></dd
+                ></div
+              >
+              <div
+                ><dt>Source</dt><dd>Support routing evaluation runner</dd></div
+              ><div><dt>Run</dt><dd>RUN-SR-023-017</dd></div>
+              <div
+                ><dt>Input</dt
+                ><dd>Urgent ticket routing test set, revision 4</dd></div
+              >
+              <div
+                ><dt>Recorded</dt
+                ><dd
+                  ><time datetime="2026-11-20T09:30:00Z"
+                    >20 Nov 2026 at 09:30 UTC</time
+                  ></dd
+                ></div
+              ></dl
+            >
+          </aside></div
+        ></section
+      >
+
+      <section
+        id="unknown-record"
+        class="screen"
+        hidden
+        aria-labelledby="unknown-heading"
+        ><h1 id="unknown-heading" tabindex="-1">Record unavailable</h1
+        ><p
+          >This address does not match a system, version and evidence record in
+          the walkthrough.</p
+        ><a class="flat" href="#my-work">Return to My work</a></section
+      >
+    </main>
+    <footer
+      ><div class="container"
+        ><p
+          >Fictional system, test records and release request. This walkthrough
+          is read-only.</p
+        ></div
+      ></footer
+    >
+    <script>
+      (() => {
+        const queue = "my-work";
+        const review = "systems/support-routing/versions/2.3/review";
+        const evidence =
+          "systems/support-routing/versions/2.3/evidence/EV-SR-023-017";
+        const sections = new Map(
+          [...document.querySelectorAll(".screen")].map((section) => [
+            section.id,
+            section,
+          ]),
+        );
+        let previous = null;
+        function show() {
+          const token = location.hash.slice(1);
+          const key = token && token !== "main-content" ? token : queue;
+          const current = sections.get(key) || sections.get("unknown-record");
+          for (const section of sections.values())
+            section.hidden = section !== current;
+          const heading = current.querySelector("h1");
+          document.title =
+            heading.textContent + " · System review walkthrough · FairMind";
+          let focus = heading;
+          if (key === review && previous === evidence)
+            focus = document.getElementById("open-evidence");
+          if (key === queue && previous !== null && previous !== queue)
+            focus = document.getElementById("open-system");
+          previous = key;
+          if (token || focus !== heading) focus.focus({ preventScroll: true });
+          window.scrollTo(0, 0);
+        }
+        document.querySelector(".skip").addEventListener("click", (event) => {
+          event.preventDefault();
+          document.getElementById("main-content").focus();
+        });
+        window.addEventListener("hashchange", show);
+        window.addEventListener(
+          "load",
+          () => {
+            if (location.hash)
+              requestAnimationFrame(() => {
+                const heading = document.querySelector(
+                  ".screen:not([hidden]) h1",
+                );
+                if (document.activeElement === document.body && heading)
+                  heading.focus({ preventScroll: true });
+              });
+          },
+          { once: true },
+        );
+        show();
+      })();
+    </script>
+  </body>
+</html>

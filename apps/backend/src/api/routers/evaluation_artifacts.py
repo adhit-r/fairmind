@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Callable, Literal
+from typing import Annotated, Callable, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from api.composition.evaluation_artifacts import build_evaluation_artifact_service
+from api.composition.evaluation_artifacts import (
+    build_evaluation_artifact_repository,
+    build_evaluation_artifact_service,
+)
 from api.routes.evaluation_workbench import (
     StrictModel,
     _missing,
@@ -52,6 +55,18 @@ class EvaluationArtifactResponse(StrictModel):
     size_bytes: int = Field(alias="sizeBytes")
     state: Literal["quarantined", "available"]
     scan_policy: str = Field(alias="scanPolicy")
+    created_at: str = Field(alias="createdAt")
+    available_at: str | None = Field(alias="availableAt")
+
+
+class EvaluationArtifactStateResponse(StrictModel):
+    """What the input scan decided for one digest; no bytes, no uploader."""
+
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    media_type: str = Field(alias="mediaType")
+    size_bytes: int = Field(alias="sizeBytes")
+    state: Literal["quarantined", "available", "rejected"]
+    rejection_reason: str | None = Field(alias="rejectionReason")
     created_at: str = Field(alias="createdAt")
     available_at: str | None = Field(alias="availableAt")
 
@@ -152,10 +167,48 @@ async def upload_evaluation_artifact(
     )
 
 
+@evaluation_artifacts_router.get(
+    "/evaluation-v2/artifacts",
+    response_model=list[EvaluationArtifactStateResponse],
+)
+def lookup_evaluation_artifacts(
+    org_id: str,
+    sha256: list[Annotated[str, Field(pattern="^[0-9a-f]{64}$")]] = Query(
+        min_length=1, max_length=32
+    ),
+    membership: OrgMembership = Depends(organization_membership),
+    db: Session = Depends(get_db),
+):
+    """Scan state of the stored inputs with these digests, for this organization only."""
+
+    if membership.org_id != org_id:
+        _missing("organization")
+    repository = build_evaluation_artifact_repository(db)
+    found = []
+    for digest in dict.fromkeys(sha256):
+        record = repository.find(organization_id=membership.org_id, sha256=digest)
+        if record is not None:
+            found.append(
+                EvaluationArtifactStateResponse.model_validate(
+                    {
+                        "sha256": record.sha256,
+                        "mediaType": record.media_type,
+                        "sizeBytes": record.size_bytes,
+                        "state": record.state,
+                        "rejectionReason": record.rejection_reason,
+                        "createdAt": record.created_at,
+                        "availableAt": record.available_at,
+                    }
+                )
+            )
+    return found
+
+
 router = evaluation_artifacts_router
 
 __all__ = [
     "EvaluationArtifactResponse",
+    "EvaluationArtifactStateResponse",
     "evaluation_artifacts_router",
     "get_evaluation_artifact_service_builder",
     "router",

@@ -114,3 +114,35 @@ def test_a_run_through_the_api_is_stored_with_its_verdict(tmp_database):
     failed = post({"baseline": 0.5}).json()
     assert failed["status"] == "failed" and failed["files"] == {"embeddings": "weat.csv"}
     assert [r["status"] for r in client.get(f"{PACKS}/evaluations/EV-FAI-05/runs").json()] == ["failed", "insufficient"]
+
+
+def test_a_stored_run_moves_the_release_gate_and_the_iso_clauses(tmp_database):
+    """Through the API: a passing EV-FAI-05 run at a strict baseline proves the gate's fairness check and the ISO 42001
+    clauses its control reaches; a later failing run makes that check fail. (A baseline of 2 or more accepts any WEAT
+    effect, so a pass on it would prove nothing.)"""
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    gate_url, map_url = f"/api/v1/ai-governance/systems/{system}/gate", f"/api/v1/ai-governance/systems/{system}/clause-map"
+
+    def post(vectors):
+        return client.post(f"{PACKS}/evaluations/EV-FAI-05/runs", data={"system_id": system, "params": json.dumps({"baseline": 0.5})},
+                           files={"embeddings": ("weat.csv", _csv(vectors))}).json()
+
+    def fairness():
+        gate = client.get(gate_url)
+        assert gate.status_code == 200, gate.text
+        return next(c for c in gate.json()["checks"] if c["key"] == "fairness")
+
+    def a54():
+        out = client.get(map_url, params={"frameworks": "ISO42001"})
+        assert out.status_code == 200, out.text
+        iso = next(f for f in out.json()["frameworks"] if f["key"] == "ISO42001")
+        return next(c for c in iso["clauses"] if c["control"] == "A.5.4")
+
+    assert fairness()["state"] == "open" and a54()["state"] == "open"
+    assert post(_weat_file(x=[10, 80, 30, 60], y=[80, 10, 60, 30]))["status"] == "passed"
+    check = fairness()
+    assert check["state"] == "proven" and check["detail"]["evaluationId"] == "EV-FAI-05" and not check.get("fails")
+    assert a54()["state"] != "open"
+    assert post(_weat_file())["status"] == "failed"
+    assert fairness().get("fails") is True

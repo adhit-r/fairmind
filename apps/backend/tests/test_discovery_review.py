@@ -487,6 +487,37 @@ def test_laptop_traffic_confirms_and_evidence_grid(env):
     assert c.get("/api/v1/shadow-ai/laptops", params={"q": "nothing"}).json()["total"] == 0
 
 
+def test_cloud_discovery_alone_stays_likely(env):
+    c, factory, sent = env
+    okta = _integration(c, "okta", domain="acme.okta.com")
+    cur = _integration(c, "cursor")
+    mdca = _integration(c, "defender_cloud_apps", tenant_id="t", client_id="c")
+    _facts(factory, okta, "okta", {"arjun@acme.com": {"team": "Engineering", "status": "active"}}, [])
+    _raw_facts(factory, cur, "cursor", {"seats": {"cursor": {"priya@acme.com": {"last_active": None}}}, "complete": {"cursor": True}})
+    _raw_facts(factory, mdca, "defender_cloud_apps", {"traffic": [
+        {"device_id": None, "name": None, "user": "arjun@acme.com", "service": "cursor", "requests": 0},
+        {"device_id": None, "name": None, "user": "arjun@acme.com", "service": "deepseek", "requests": 0},
+    ]})
+    _asset(factory, mdca, "defender_cloud_apps", "service:deepseek", "DeepSeek", "ai_service", {"service": "DeepSeek", "people": 1, "apps": ["DeepSeek"]})
+    assert c.put("/api/v1/shadow-ai/tools/cursor", json={"status": "approved"}).status_code == 200
+    assert c.put("/api/v1/shadow-ai/tools/deepseek", json={"status": "not_allowed"}).status_code == 200
+    body = c.get("/api/v1/shadow-ai").json()
+    found = {f["key"]: f for f in body["findings"]}
+    arjun = found["personal:cursor:arjun@acme.com"]
+    assert arjun["confidence"] == "likely" and arjun["evidence"][0]["title"] == "Cloud Discovery"
+    assert "Reached Cursor" in arjun["evidence"][0]["detail"] and "Cloud Discovery does not say which account" in arjun["confirm"]
+    assert found["not_allowed:deepseek"]["confidence"] == "likely"
+    assert "defender_cloud_apps" in body["coverage"]["sourceKinds"]
+    rows = {r["service"]: r for r in c.get("/api/v1/shadow-ai/evidence", params={"person": "arjun@acme.com"}).json()["rows"]}
+    assert rows["cursor"]["traffic"] == {"requests": 0, "sources": ["Defender for Cloud Apps"]}
+
+    # A laptop source seeing the same traffic confirms it.
+    mde = _integration(c, "defender", tenant_id="t", client_id="c")
+    _raw_facts(factory, mde, "defender", {"devices": [], "traffic": [{"device_id": "AAD-1", "name": "LT-ENG-0231", "user": "arjun@acme.com", "service": "cursor", "requests": 5}]})
+    found = {f["key"]: f for f in c.get("/api/v1/shadow-ai").json()["findings"]}
+    assert found["personal:cursor:arjun@acme.com"]["confidence"] == "confirmed"
+
+
 def test_reading_masks_names_and_keeps_only_cited_text():
     m = shadow_reading.Masks()
     m.add("arjun.k@acme.com", "Person")

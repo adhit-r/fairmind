@@ -137,6 +137,8 @@ class AuditLoggingMiddleware(BaseHTTPMiddleware):
         # The matched route's template ("/invitations/{token}"), never the raw path,
         # whose parameters may be credentials.
         context["route"] = route_template(request)
+        # Lets the audit log be filtered by system; a system id is an identifier, not a credential.
+        context["system_id"] = (request.path_params or {}).get("system_id")
 
     def _generate_request_id(self) -> str:
         """Generate a unique request ID for tracking."""
@@ -222,13 +224,14 @@ class AuditLoggingMiddleware(BaseHTTPMiddleware):
                 ip = None
             async with get_db_connection() as conn:
                 await conn.execute(
-                    "INSERT INTO audit_logs (user_id, org_id, action, resource_type, details, ip_address, user_agent, created_at) "
-                    "VALUES (:user_id, :org_id, :action, :resource_type, :details, :ip_address, :user_agent, :created_at)",
+                    "INSERT INTO audit_logs (user_id, org_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at) "
+                    "VALUES (:user_id, :org_id, :action, :resource_type, :resource_id, :details, :ip_address, :user_agent, :created_at)",
                     {
                         "user_id": context.get("user_id"),
                         "org_id": context.get("org_id"),
                         "action": f"{context['method']} {route}"[:255],
                         "resource_type": parts[3][:100] if len(parts) > 3 and not parts[3].startswith("{") else None,
+                        "resource_id": (str(context["system_id"])[:255] if context.get("system_id") else None),
                         "details": json.dumps({
                             "request_id": context.get("request_id"),
                             "status_code": context.get("status_code"),

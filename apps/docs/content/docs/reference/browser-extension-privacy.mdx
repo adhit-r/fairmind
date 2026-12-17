@@ -1,0 +1,63 @@
+---
+title: Browser extension privacy
+description: What the FairMind browser extension for Chrome and Edge reads, what it sends, what it never reads, and how long FairMind keeps it.
+---
+
+Last updated 13 December 2026.
+
+The FairMind browser extension is published by Adhithya Rajasekaran, who maintains FairMind. It has one purpose: to tell an organisation whether the people it manages are signed in to a short list of AI websites with a company account or another one. How an organisation sets it up is in [Watch AI on company laptops](/docs/journeys/shadow-ai-laptops), step 6.
+
+## It works only when an organisation installs it
+
+The extension does something only when an organisation installs it with its device management and gives it settings (FairMind's address, a token and the company's email domains). With no settings it reads nothing, keeps nothing and sends nothing; the toolbar button then says it is not set up.
+
+## Where it runs
+
+Only on these sites: ChatGPT (chatgpt.com, chat.openai.com), Claude (claude.ai), Gemini (gemini.google.com), Perplexity (perplexity.ai), Microsoft Copilot (copilot.microsoft.com, copilot.com) and DeepSeek (chat.deepseek.com). It runs on no other site.
+
+## What it reads, in the browser
+
+- On ChatGPT, Claude, Gemini and Perplexity: the email address of the signed-in account, as the site shows it. On ChatGPT and Claude also the workspace or organisation IDs the account belongs to. ChatGPT's comes from the page's startup data, Claude's and Perplexity's from the site's own account endpoint, Gemini's from the label of the account button.
+- On Microsoft Copilot and DeepSeek: nothing from the page. It notes only that the site was opened.
+- The browser profile's email address (Chrome only), and only when the organisation's settings do not already name the person.
+
+The address and workspace are compared with the company's domains and workspaces inside the browser. The address read on an AI site is never sent.
+
+## What it keeps in the browser
+
+- Today's answer per site: "company account", "other account" or "unknown", why, and whether it was sent.
+- A company email address seen on one of the AI sites, only when it is on one of the company's domains, to name the person when nothing else does.
+
+Removing the extension removes both.
+
+## What it sends
+
+At most once a day per site, when the site is opened (and again the same day only if the answer changes), it sends to the FairMind address in the organisation's settings:
+
+- the organisation's browser token, which tells FairMind which organisation the answer is for
+- the person: the company email address from the organisation's settings, the browser profile or a company account seen on an AI site
+- the browser (Chrome or Edge) and the extension's version
+- the site and its answer: work, personal or unknown, and why (for example "not signed in" or "opened")
+
+Nothing else is sent. If the organisation uses FairMind's hosted service, the answers are stored there; if it runs FairMind itself, they go only to its own server.
+
+## What it never reads or sends
+
+- Prompts, replies, files or anything else typed or shown in a chat
+- Cookies, passwords or sign-in tokens
+- Any website other than the ones listed above, or browsing history
+- The personal email address of another account: only "other account" is sent
+
+It never blocks anything. If the organisation turns on the banner, a note at the top of the page asks the person to sign in with their company account, at most once a day.
+
+## How long FairMind keeps it
+
+FairMind keeps one record per person and browser. Each new answer for a site replaces the last one for that site, so only the latest answer per site is kept. Answers older than 30 days are no longer used for findings. A finding FairMind builds from an answer (for example, that a person used another account on Claude) stays in the organisation's Shadow AI records like any other finding, under the organisation's control.
+
+## Use of the data
+
+The answers are used only to show the organisation which AI sites its people use with a company account or another one. They are not sold, not shared with anyone else, not used for advertising, and not used to decide creditworthiness or for any purpose other than this one.
+
+## Contact
+
+Questions about this extension or this policy: [adhi.r@axonome.xyz](mailto:adhi.r@axonome.xyz). For questions about how your organisation uses the answers, ask your organisation.

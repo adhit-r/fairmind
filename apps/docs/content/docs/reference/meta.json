@@ -1,7 +1,8 @@
 {
   "title": "Reference",
   "pages": [
-    "eu-ai-act-crosswalk"
+    "eu-ai-act-crosswalk",
+    "browser-extension-privacy"
   ],
   "defaultOpen": false
 }

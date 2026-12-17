@@ -15,8 +15,10 @@ from pydantic import Field, SecretStr
 from dotenv import dotenv_values
 from functools import lru_cache
 
+from config.sandbox_settings import SandboxSettings
 
-class Settings(BaseSettings):
+
+class Settings(SandboxSettings):
     """Application settings with validation and environment-specific configurations."""
     
     # Environment. Production unless told otherwise, so a deploy that forgets to
@@ -119,6 +121,18 @@ class Settings(BaseSettings):
     evaluation_artifact_aws_access_key_id: Optional[str] = None
     evaluation_artifact_aws_secret_access_key: Optional[SecretStr] = None
     evaluation_artifact_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=1073741824)
+    # Worker API: served only by api.worker_main on the internal :8100 listener,
+    # never by the :8000 app. Off until enabled with the master switch.
+    evaluation_worker_api_enabled: bool = False
+    # Expired-lease recovery loop inside the worker app; a database advisory
+    # lock keeps concurrent worker processes from double-running a sweep.
+    evaluation_worker_recovery_enabled: bool = False
+    evaluation_worker_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
+    evaluation_worker_recovery_limit: int = Field(default=100, ge=1, le=1000)
+    # Worker-route database sessions fail fast instead of outliving the 60 s lease.
+    evaluation_worker_db_connect_timeout_seconds: int = Field(default=5, ge=1, le=30)
+    evaluation_worker_db_statement_timeout_ms: int = Field(default=10000, ge=100, le=60000)
+    evaluation_worker_db_lock_timeout_ms: int = Field(default=3000, ge=100, le=60000)
     # Generic Evidence Hub URLs and direct entity links are untrusted until a
     # reviewed deployment explicitly enables this compatibility capability.
     untrusted_external_evidence_linking_enabled: bool = False
@@ -190,6 +204,7 @@ class Settings(BaseSettings):
     autopilot_interval_seconds: int = 3600
     # How often tasks are checked for due-tomorrow and overdue reminders; 0 turns reminders off.
     task_reminder_interval_seconds: int = 3600
+    system_assurance_schedule_interval_seconds: int = 60
     # How often discovery connectors are checked for a due schedule; 0 turns scheduled discovery off.
     discovery_check_interval_seconds: int = 300
     # Where access requests are sent (ADMIN_EMAIL); unset means no notice is sent and a warning is logged.
@@ -225,22 +240,7 @@ class Settings(BaseSettings):
     # Local development: LLM features may call the developer's signed-in grok CLI. Ignored unless environment is development.
     grok_cli_enabled: bool = False
 
-    # Evaluation sandbox launcher (src/infrastructure/sandbox). Worker host only, off by default;
-    # setup and the memory budget are in docs/operations/rootless-docker-sandbox.md.
-    sandbox_launcher_enabled: bool = False
-    sandbox_docker_cli: str = "/usr/bin/docker"
-    sandbox_docker_host: str = ""  # the rootless daemon, e.g. unix:///run/user/<uid>/docker.sock
-    sandbox_require_rootless: bool = True
-    sandbox_runner_repository: str = ""  # registry path of apps/eval-runner, without tag or digest
-    sandbox_runner_digests: str = ""  # comma-separated sha256:<hex> allowlist
-    sandbox_seccomp_profile: str = ""  # absolute path to apps/eval-runner/seccomp/sandbox.json
-    sandbox_cpus: float = 1.0
-    sandbox_max_memory_mib: int = 512
-    sandbox_max_processes: int = 64
-    sandbox_max_duration_seconds: int = 300
-    sandbox_max_disk_mib: int = 64
-    sandbox_max_input_bytes: int = 32 * 1024 * 1024
-    sandbox_max_output_bytes: int = 16 * 1024
+    # Evaluation sandbox launcher settings are inherited from SandboxSettings.
 
     # Encryption Configuration
     compliance_encryption_key: Optional[str] = None

@@ -4,7 +4,7 @@ import '@astryxdesign/core/reset.css'
 import './shell.css'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 import { Theme } from '@astryxdesign/core/theme'
 import { LinkProvider } from '@astryxdesign/core/Link'
@@ -15,7 +15,6 @@ import { Item } from '@astryxdesign/core/Item'
 import { Avatar } from '@astryxdesign/core/Avatar'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Layout, LayoutContent, LayoutPanel } from '@astryxdesign/core/Layout'
-import { createStaticSource } from '@astryxdesign/core/Typeahead'
 import { useMediaQuery } from '@astryxdesign/core/hooks'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
@@ -23,37 +22,33 @@ import { DEMO_FLAG } from '@/lib/api/api-client'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useAIProvider, useRuns } from '@/lib/api/hooks/usePacks'
 import { useNeedsYou } from './data/needsYou'
-import { useDiscovery } from './data/discovery'
+import { UNAVAILABLE_ID, createPaletteSource, renderPaletteItem } from './data/paletteSearch'
 import { useRisks } from '@/lib/api/hooks/useRisks'
-import { useShadowAI } from './data/review'
+import { CandidateQueueContext, useCandidateQueue, useShadowAI } from './data/review'
 import { fairmindTheme } from './theme'
 import { ALL, NAV, SETTINGS, groupOf, isOn, type Place } from './nav'
+import { PageHelp } from './PageHelp'
 import { WhatsNewButton } from '@/components/whatsnew/WhatsNew'
 
 /** Live counts for the menu, read from the API. A count the API cannot give is left out, never guessed. */
-function useNavCounts(): Partial<Record<NonNullable<Place['count']> | 'waiting', number>> {
+function useNavCounts(waitingCandidates: number | undefined): Partial<Record<NonNullable<Place['count']>, number>> {
   const { systems } = useSystemContext()
   const needsYou = useNeedsYou()
   const runs = useRuns().data ?? []
-  const { discovered, loading: discoveryLoading } = useDiscovery()
-  const waiting = discovered.filter((a) => a.status === 'new').length
   const { summary: risks } = useRisks()
   const shadow = useShadowAI()
   return {
     // The same list the Review queue shows, so the badge and the page agree.
-    ...(needsYou.loading ? {} : { needs: needsYou.items.length }),
+    ...(needsYou.total === undefined ? {} : { needs: needsYou.total }),
     systems: systems.length,
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
-    // Discovery shows what waits for a decision when anything does, else everything found; only waiting is hot.
-    ...(discoveryLoading ? {} : { found: waiting || discovered.length, waiting }),
+    waitingCandidates,
     ...(risks ? { findings: risks.open } : {}),
     ...(shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }
 
-const HOT: Array<NonNullable<Place['count']>> = ['needs', 'found', 'findings', 'shadow']
-// The count that decides whether a menu item is hot: Discovery is hot only while something waits.
-const hotKey = (k: NonNullable<Place['count']>) => (k === 'found' ? 'waiting' : k)
+const HOT: Array<NonNullable<Place['count']>> = ['needs', 'waitingCandidates', 'findings', 'shadow']
 
 function OrgName() {
   const { organizations, selectedOrg, selectOrg } = useOrg()
@@ -175,7 +170,14 @@ function DemoNotice() {
 export function AstryxShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? '/dashboard'
   const router = useRouter()
-  const counts = useNavCounts()
+  const queue = useCandidateQueue()
+  const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length)
+  const previousPath = useRef(pathname)
+  const refreshQueue = queue.refresh
+  useEffect(() => {
+    if (pathname === '/discovery' && previousPath.current !== pathname) refreshQueue()
+    previousPath.current = pathname
+  }, [pathname, refreshQueue])
   const { systems } = useSystemContext()
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const [isPaletteOpen, setPaletteOpen] = useState(false)
@@ -202,15 +204,8 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Search covers every page and every system in the estate.
-  const source = useMemo(
-    () =>
-      createStaticSource([
-        ...ALL.map((p) => ({ id: p.href, label: p.label })),
-        ...systems.map((s) => ({ id: `/systems/${encodeURIComponent(s.id)}`, label: s.name })),
-      ]),
-    [systems],
-  )
+  // Search covers every system and, after a pause in typing, the organisation's checks, findings, evidence and approved reports; pages come last.
+  const source = useMemo(() => createPaletteSource(selectedOrg?.id, ALL, systems), [selectedOrg?.id, systems])
 
   const SettingsIcon = SETTINGS.icon
   const strip = (
@@ -220,7 +215,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
       </Link>
       {NAV.map((g) => {
         const Icon = g.icon
-        const hot = g.places.some((p) => p.count && HOT.includes(p.count) && (counts[hotKey(p.count)] ?? 0) > 0)
+        const hot = g.places.some((p) => p.count && HOT.includes(p.count) && (counts[p.count] ?? 0) > 0)
         return (
           <Link key={g.key} href={g.places[0].href} className="fm-sb" aria-current={group === g ? 'true' : undefined}>
             <span className="ic">
@@ -248,7 +243,10 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
   const panel = (
     <nav className="fm-panel" aria-label={group?.title ?? 'FairMind'}>
       <OrgName />
-      <Button label="Search or ask" icon={<Search size={16} />} width="100%" onClick={() => setPaletteOpen(true)} />
+      <div className="fm-search-row">
+        <Button label="Search or ask" icon={<Search size={16} />} width="100%" onClick={() => setPaletteOpen(true)} />
+        <PageHelp />
+      </div>
       {group && <div className="fm-list">
         <div className="fm-group-title">
           <Heading level={2}>{group.title}</Heading>
@@ -256,7 +254,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
         {group.places.map((p) => {
           const Icon = p.icon
           const n = p.count ? counts[p.count] : undefined
-          const hot = !!p.count && HOT.includes(p.count) && (counts[hotKey(p.count)] ?? 0) > 0
+          const hot = !!p.count && HOT.includes(p.count) && (n ?? 0) > 0
           return (
             <Item
               key={p.href}
@@ -265,7 +263,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
               endContent={
                 n != null ? (
                   <Text size="sm" weight="semibold" hasTabularNumbers color="secondary" className={hot ? 'fm-hot-count' : undefined}>
-                    {n}
+                    {n}{p.count === 'waitingCandidates' && <span className="sr-only"> candidates awaiting review</span>}
                   </Text>
                 ) : undefined
               }
@@ -299,6 +297,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
                   <OrgName />
                   <span className="fm-grow" />
                   <Button label="Search" icon={<Search size={16} />} isIconOnly variant="ghost" onClick={() => setPaletteOpen(true)} />
+                  <PageHelp />
                   <Link className="fm-chip" href={SETTINGS.href} aria-current={isOn(pathname, SETTINGS) ? 'page' : undefined}>
                     Settings
                   </Link>
@@ -316,7 +315,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
                     {places.map((p) => (
                       <Link key={p.href} className="fm-chip" href={p.href} aria-current={isOn(pathname, p) ? 'page' : undefined}>
                         {p.label}
-                        {p.n != null && <b>{p.n}</b>}
+                        {p.n != null && <b>{p.n}{p.count === 'waitingCandidates' && <span className="sr-only"> candidates awaiting review</span>}</b>}
                       </Link>
                     ))}
                   </nav>
@@ -340,7 +339,7 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
             <LayoutContent padding={0}>
               <main id="fm-main" tabIndex={-1} className="fm-main">
                 <DemoNotice />
-                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : children}
+                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : <CandidateQueueContext.Provider value={queue}>{children}</CandidateQueueContext.Provider>}
               </main>
             </LayoutContent>
           }
@@ -350,10 +349,11 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
         isOpen={isPaletteOpen}
         onOpenChange={setPaletteOpen}
         searchSource={source}
+        renderItem={renderPaletteItem}
         label="Search FairMind"
         onValueChange={(v: unknown) => {
           const id = typeof v === 'string' ? v : (v as { id?: string } | null)?.id
-          if (id) router.push(id)
+          if (id && id !== UNAVAILABLE_ID) router.push(id)
           setPaletteOpen(false)
         }}
       />

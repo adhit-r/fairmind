@@ -21,6 +21,7 @@ from src.application.ports.evaluation_workbench import (
     TargetBindingRecord,
     TrustPolicyBindingRecord,
 )
+from config.settings import settings
 from src.application import evidence_freshness as freshness
 from src.domain.assurance.evaluation_v2 import (
     CONTRACT_VERSION,
@@ -671,6 +672,11 @@ def _run_view(run: RunRecord) -> dict[str, object]:
     return view
 
 
+def fairmind_worker_available() -> bool:
+    """The worker API is mounted only when both flags are on."""
+    return settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled
+
+
 def _preflight(
     graph: PlanGraphRecord,
     lifecycle_phase: str,
@@ -685,6 +691,7 @@ def _preflight(
         lifecycle_phase=lifecycle_phase,
         require_plan_active=active,
         validate_phase_independent=False,
+        worker_available=fairmind_worker_available(),
     )
 
 

@@ -990,7 +990,8 @@ def test_normal_decision_and_override_share_one_verdict_cas(
             )
             return GovernanceDecisionService(unit_of_work).decide(
                 scope=graph.decision_scope,
-                actor_id=f"independent-decider-{uuid.uuid4()}",
+                # A bare UUID: a prefixed one fails the public-safe entropy check ~3% of the time.
+                actor_id=str(uuid.uuid4()),
                 idempotency_key=f"normal-cas-{uuid.uuid4()}",
                 expected_verdict_version=0,
                 overall_verdict="conditional",
@@ -1002,7 +1003,7 @@ def test_normal_decision_and_override_share_one_verdict_cas(
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         normal = pool.submit(decide_normal)
-        assert org_locked.wait(timeout=10)
+        assert org_locked.wait(timeout=10), normal.exception(timeout=0)
         override = pool.submit(
             _owner_worker,
             factory,

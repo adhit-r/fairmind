@@ -60,6 +60,17 @@ The execution binding contains:
 The Passport repeats organization, workspace, and system IDs at its top level.
 Those values must exactly equal the same values in `executionBinding`.
 
+## One worker Passport, one attempt
+
+A suite execution can be attempted up to three times. A `fairmind_worker`
+Passport's `passportId` is the id of the suite attempt it was signed for, so the
+attempt is inside the signed content. Worker completion refuses a Passport whose
+`passportId` is not the live attempt's id
+(`worker_completion_attempt_mismatch`), before any other check. A result signed
+for an attempt that timed out cannot complete the retry, and the stored record
+names its attempt without a new field: the 013c receipt guard pins the
+top-level member count, so the document shape is unchanged.
+
 ## Closed document
 
 The required top-level fields are:

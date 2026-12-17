@@ -1,11 +1,11 @@
 # Rootless Docker sandbox on the Lightsail host
 
 Runbook for P1 slice S4, owner decision 2026-11-08: evaluation sandboxes run under a second,
-rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). Nothing here has
-been run. Do it by hand, in order, and check each step before going on.
+rootless Docker daemon on the same Lightsail box as the app (`deploy/lightsail`). Steps 1 to 11 were run on the
+production host on 2026-12-15; step 12 is in progress. Do it by hand, in order, and check each step before going on.
 
 The trade-off was accepted knowingly: a kernel exploit from inside a sandbox lands on the box that
-holds the Neon production credentials. What this setup does guarantee is that the sandbox runs as
+holds the production database credentials. What this setup does guarantee is that the sandbox runs as
 an unprivileged host user, cannot reach the network, cannot see the app's Docker daemon, and can
 never take memory from the backend.
 
@@ -58,7 +58,11 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
    ```bash
    sudo apt-get install -y uidmap dbus-user-session systemd-container acl
    sudo useradd --create-home --shell /bin/bash fmsandbox
-   sudo useradd --system --create-home --shell /usr/sbin/nologin fmworker   # the supervisor; no subuid range needed
+   # The supervisor; no subuid range needed. Pin the UID: a plain --system user gets 999, the UID
+   # the backend containers run as, so their processes would show up on the host as fmworker.
+   sudo groupadd --system --gid 950 fmworker
+   sudo useradd --system --uid 950 --gid 950 --create-home --shell /usr/sbin/nologin fmworker
+   ps -eo uid= | sort -un   # 950 must not be in this list
    grep fmsandbox /etc/subuid /etc/subgid   # both must list a range of 65536 or more
    ```
 
@@ -128,7 +132,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
 
    ```bash
    sudo machinectl shell fmsandbox@ /bin/bash -lc \
-     'DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format "{{.SecurityOptions}} {{.CgroupVersion}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}} {{.CpuCfsQuota}}"'
+     'DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format "{{.SecurityOptions}} {{.CgroupVersion}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}"'
    # expect: [... name=seccomp,profile=builtin name=rootless name=cgroupns] 2 true true true true
    cat /sys/fs/cgroup/user.slice/user-$UID_SBX.slice/user@$UID_SBX.service/cgroup.controllers
    # expect at least: cpu io memory pids
@@ -145,7 +149,12 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
    ```
 
 10. Pull the runner image by digest (the launcher runs with `--pull=never` and only accepts
-    allowlisted digests):
+    allowlisted digests). The `Eval runner image` workflow (`.github/workflows/eval-runner-image.yml`)
+    pushes it on every published release, or run it by hand from the Actions tab; its job summary
+    prints the digest. The same digest goes in `SANDBOX_RUNNER_DIGESTS` (step 11) and in the suite
+    version's `runnerImageDigest`. A new ghcr package starts private: make
+    `fairmind-eval-runner` public once in its package settings, or `docker login ghcr.io` as
+    `fmsandbox` with a read-only token.
 
    ```bash
    sudo machinectl shell fmsandbox@ /bin/bash -lc \
@@ -154,7 +163,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
 
 11. Launcher settings go in `/etc/fairmind/worker.env`, owned by root with mode 0600. systemd reads
     it for the supervisor's unit (`User=fmworker`, `EnvironmentFile=/etc/fairmind/worker.env`; the
-    unit ships with S5), so the service token and the KMS IAM key that S5 adds there stay out of
+    unit is `deploy/lightsail/fairmind-supervisor.service`, step 12), so the service token and the KMS IAM key that S5 adds there stay out of
     `fmsandbox`'s reach. Never put any of it in the app's `.env`.
 
     ```bash
@@ -179,14 +188,87 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     and it refuses to launch while one survives, so a failed cleanup cannot leak memory into the
     next run.
 
+12. The supervisor (P1 S5). It claims one attempt at a time from the worker API, fetches the
+    attempt's inputs through the input broker, runs the suite's runner image in the sandbox, and
+    signs an Evidence Passport with an AWS KMS Ed25519 key before completing the attempt. A timeout,
+    OOM, crash, invalid runner output, refused budget or unreachable dependency becomes one of the
+    queue's fixed failure codes instead. Only suites whose adapter it knows run
+    (`ADAPTERS` in `src/infrastructure/worker/supervisor.py`; today `ev-tst-01` 1.0.0 for EV-TST-01).
+
+    a. Signing key: in KMS create an asymmetric key, usage `SIGN_VERIFY`, key spec
+       `ECC_NIST_EDWARDS25519`. Give a dedicated IAM user only `kms:Sign` and `kms:GetPublicKey` on
+       that key ARN. Its access key goes in `worker.env`, nowhere else.
+
+    b. Code: a root-owned checkout that `fmworker` can read but not change. uv is not on the host
+       (the backend image does not ship it either); install a release binary after checking its
+       checksum:
+
+       ```bash
+       V=<uv version>; F=uv-x86_64-unknown-linux-gnu.tar.gz
+       curl -fsSLO https://github.com/astral-sh/uv/releases/download/$V/$F
+       curl -fsSLO https://github.com/astral-sh/uv/releases/download/$V/$F.sha256
+       sha256sum -c $F.sha256 && tar xzf $F
+       sudo install -o root -g root -m 0755 uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/
+       sudo git clone https://github.com/adhit-r/fairmind /opt/fairmind
+       cd /opt/fairmind/apps/backend && sudo uv sync --frozen --no-dev
+       ```
+
+    c. Add to `/etc/fairmind/worker.env` (still root, 0600):
+
+       ```bash
+       FAIRMIND_WORKER_API_URL=http://127.0.0.1:8100   # worker-api's loopback port on this host
+       FAIRMIND_WORKER_SERVICE_TOKEN=<from scripts/mint_worker_token.py>
+       FAIRMIND_WORKER_KMS_KEY_ID=<key ARN from a>
+       FAIRMIND_WORKER_ISSUER_ID=<issuer key from d>
+       FAIRMIND_WORKER_KEY_ID=<key id from d>
+       FAIRMIND_WORKER_EVALUATOR_ID=<evaluator id from d>
+       AWS_DEFAULT_REGION=us-east-1
+       AWS_ACCESS_KEY_ID=<the IAM user from a>
+       AWS_SECRET_ACCESS_KEY=<its secret>
+       ```
+
+    d. Trust: print the key's public JWK, then register it in the app as an admin. Create an
+       issuer of type `fairmind_worker` (`POST /api/v1/ai-governance/organizations/{org}/evaluation-v2/trust/issuers`),
+       add the key with that JWK (`.../trust/issuers/{issuer}/keys`), and register the evaluator for
+       the adapter tuple and key (`/api/v1/ai-governance/organizations/{org}/evaluation-v2/evaluator-catalog/registrations`);
+       an owner approves it.
+
+       ```bash
+       sudo sh -c 'set -a; . /etc/fairmind/worker.env; cd /opt/fairmind/apps/backend && \
+         .venv/bin/python scripts/run_worker_supervisor.py --print-public-jwk'
+       ```
+
+    e. Install and start the unit, then watch it claim:
+
+       ```bash
+       sudo install -o root -g root -m 0644 /opt/fairmind/deploy/lightsail/fairmind-supervisor.service /etc/systemd/system/
+       sudo systemctl daemon-reload && sudo systemctl enable --now fairmind-supervisor
+       journalctl -u fairmind-supervisor -f
+       ```
+
+    Upgrades: `cd /opt/fairmind && sudo git pull && cd apps/backend && sudo uv sync --frozen --no-dev
+    && sudo systemctl restart fairmind-supervisor`. Auto-deploy does not touch this checkout.
+
+    The supervisor checks the sandbox daemon before every claim and claims nothing while it fails,
+    because a claimed attempt that then fails or expires is terminal. It validates the Passport
+    against the admission rules before KMS signs it, and passes on only the adapter's allowlisted
+    metric names. If the lease is lost mid-run the sandbox still runs to its own wall clock.
+
+    Each Passport's signed `passportId` is the attempt id, and completion refuses a Passport signed
+    for any other attempt (`docs/architecture/evidence-passport-v2-signing.md`).
+
 ## Kill switches and removal
 
 - Stop all sandboxes now: `sudo systemctl stop user@$(id -u fmsandbox).service`.
-- Stop new ones: set `SANDBOX_LAUNCHER_ENABLED=false` and restart the supervisor.
+- Stop new ones: `sudo systemctl stop fairmind-supervisor`. The attempt in hand finishes first (up
+  to about 6 minutes); a hard kill leaves it to expire, and an expired running attempt is terminal, or set `SANDBOX_LAUNCHER_ENABLED=false` so the supervisor refuses to start
+  (systemd retries it every 30 s).
 - Remove: as `fmsandbox`, `systemctl --user disable --now docker && dockerd-rootless-setuptool.sh uninstall`,
   then `sudo loginctl disable-linger fmsandbox`, `sudo systemctl revert user-$(id -u fmsandbox).slice`,
   and delete `/etc/apparmor.d/usr.bin.rootlesskit` and `/etc/systemd/system/user@.service.d/delegate.conf`.
-  Once the supervisor unit is gone, `sudo userdel --remove fmworker` and delete `/etc/fairmind/worker.env`.
+  Then `sudo systemctl disable --now fairmind-supervisor`, delete
+  `/etc/systemd/system/fairmind-supervisor.service` and `/opt/fairmind`, schedule the KMS key's
+  deletion, `sudo userdel --remove fmworker` and delete `/etc/fairmind/worker.env`.
 
 ## What CI proves and what it does not
 
@@ -199,11 +281,22 @@ need step 2's AppArmor change and a lingering user session to start a rootless d
 launcher's refusals (not rootless, cgroup v1, no seccomp, a limit not enforced), the reaper, and
 the outcome and cleanup mapping of `run()` are covered without Docker in the main backend job, by
 `tests/test_sandbox_launcher.py` against a fake docker CLI. Run the
-same test on the host after step 10 to cover it:
+same test on the host after step 12b to cover it, as `fmworker`. The test harness needs a
+disposable PostgreSQL and the `psql` client, never the production database; a throwaway container
+on loopback is enough. Sync the test extra for the run, then sync without it again:
 
 ```bash
-FAIRMIND_SANDBOX_IT_IMAGE=ghcr.io/adhit-r/fairmind-eval-runner@sha256:<digest> \
-FAIRMIND_SANDBOX_IT_ROOTLESS=1 DOCKER_HOST=unix:///run/user/<uid>/docker.sock \
-FAIRMIND_TEST_POSTGRES_URL=<a disposable test server, never production> \
-uv run pytest -q tests/test_sandbox_docker.py
+sudo apt-get install -y postgresql-client
+docker run -d --rm --name fm-sandbox-test-pg -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust --memory 256m postgres:14
+cd /opt/fairmind/apps/backend && sudo uv sync --frozen --no-dev --extra test
+sudo -u fmworker env PYTHONDONTWRITEBYTECODE=1 HOME=/home/fmworker \
+  FAIRMIND_SANDBOX_IT_IMAGE=ghcr.io/adhit-r/fairmind-eval-runner@sha256:<digest> \
+  FAIRMIND_SANDBOX_IT_ROOTLESS=1 DOCKER_HOST=unix:///run/user/<uid>/docker.sock \
+  FAIRMIND_TEST_POSTGRES_URL=postgresql://postgres@127.0.0.1:55432/postgres \
+  .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_sandbox_docker.py
+docker stop fm-sandbox-test-pg && sudo uv sync --frozen --no-dev
 ```
+
+Run on the production host on 2026-12-15 against runner digest `sha256:1adb85ca…faa1`: 12 passed,
+no sandbox containers left.

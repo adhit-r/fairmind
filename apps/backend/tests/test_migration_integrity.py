@@ -14,6 +14,7 @@ import config.migration_integrity as migration_integrity
 from config.migration_integrity import (
     FROZEN_013M_OPERATOR_CHECKSUM,
     FROZEN_013N_OPERATOR_CHECKSUM,
+    FROZEN_013O_OPERATOR_CHECKSUM,
     FROZEN_013B_OPERATOR_V2_CHECKSUM,
     FROZEN_013C_OPERATOR_CHECKSUM,
     FROZEN_013D_OPERATOR_CHECKSUM,
@@ -95,6 +96,10 @@ POSTGRES_OPERATOR_CHAIN_THROUGH_013M = POSTGRES_OPERATOR_CHAIN_THROUGH_013L + (
 POSTGRES_013N_OPERATOR = "upgrade_paths/013m_to_013n_evaluation_artifact_input_store.sql"
 POSTGRES_OPERATOR_CHAIN_THROUGH_013N = POSTGRES_OPERATOR_CHAIN_THROUGH_013M + (
     POSTGRES_013N_OPERATOR,
+)
+POSTGRES_013O_OPERATOR = "upgrade_paths/013n_to_013o_worker_completion_binding.sql"
+POSTGRES_OPERATOR_CHAIN_THROUGH_013O = POSTGRES_OPERATOR_CHAIN_THROUGH_013N + (
+    POSTGRES_013O_OPERATOR,
 )
 POSTGRESQL_013B_PREREQUISITE_CONSTRAINTS = frozenset(
     {
@@ -588,8 +593,8 @@ def test_production_postgresql_manifest_covers_audit_immutability() -> None:
     assert isinstance(FROZEN_POSTGRESQL_ASSURANCE_CATALOGS, MappingProxyType)
     assert set(FROZEN_POSTGRESQL_ASSURANCE_CATALOGS) == {14, 18}
     expected_digests = {
-        14: "dbfbd6391e5deac1ae98b3bbbf9f3e1a3c72f0e59e7b2540aa767749674811a0",
-        18: "c3c8fa335aad65585174a741e602c673ffab47942cc18182a3ba15ffa1eb347d",
+        14: "aea434310d3ca690090e9cbfe6bc70ea09b5629c3ad7c8e18b26d0fbd3c2ee9e",
+        18: "fe35e6e9e9d936325e80d17d460498d9d2036f92d02c7f8f130865cc4a5cd687",
     }
     for major, digest in expected_digests.items():
         frozen = FROZEN_POSTGRESQL_ASSURANCE_CATALOGS[major]
@@ -877,6 +882,36 @@ def test_013n_operator_direct_and_ledger_sources_are_frozen() -> None:
     assert "governance_evaluation_artifacts_guard_013n" in (
         POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS
     )
+
+
+def test_013o_operator_direct_and_ledger_sources_are_frozen() -> None:
+    import hashlib
+
+    direct = MIGRATIONS / "013o_worker_completion_binding.sql"
+    operator = MIGRATIONS / POSTGRES_013O_OPERATOR
+    frozen = next(
+        item
+        for item in FROZEN_ASSURANCE_MIGRATIONS
+        if item.ledger_key == "013n-to-013o-worker-completion-binding-v1"
+    )
+    operator_source = operator.read_text(encoding="utf-8")
+
+    assert FROZEN_ASSURANCE_MIGRATIONS[-1] is frozen
+    assert hashlib.sha256(direct.read_bytes()).hexdigest() == frozen.checksum
+    assert hashlib.sha256(operator.read_bytes()).hexdigest() == (
+        FROZEN_013O_OPERATOR_CHECKSUM
+    )
+    assert operator_source.count("\\ir ../013o_worker_completion_binding.sql") == 1
+    assert frozen.ledger_key in operator_source
+    assert frozen.checksum in operator_source
+    assert {
+        "guard_governance_evaluation_suite_attempt_completion_013o",
+        "guard_governance_evaluation_worker_suite_evidence_013o",
+    } <= POSTGRESQL_ASSURANCE_FUNCTIONS
+    assert {
+        "governance_evaluation_suite_attempts_guard_completion_013o",
+        "governance_evaluation_suite_executions_worker_evidence_013o",
+    } <= POSTGRESQL_ASSURANCE_REQUIRED_TRIGGERS
 
 
 def test_013j_catalog_manifest_covers_owner_authority_and_guards() -> None:
@@ -1416,7 +1451,7 @@ def test_native_production_catalog_freeze_matches_two_operator_installs_and_tamp
     try:
         for ordinal, schema_name in enumerate(schemas):
             _install_postgresql_base_through_012(POSTGRES_URL, schema_name)
-            for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013N:
+            for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013O:
                 result = _run_postgresql_operator_migration(
                     POSTGRES_URL,
                     schema_name,
@@ -1427,7 +1462,7 @@ def test_native_production_catalog_freeze_matches_two_operator_installs_and_tamp
                 replay = _run_postgresql_operator_migration(
                     POSTGRES_URL,
                     schema_name,
-                    POSTGRES_013N_OPERATOR,
+                    POSTGRES_013O_OPERATOR,
                 )
                 assert replay.returncode == 0, replay.stderr
 
@@ -1823,7 +1858,7 @@ def test_native_013j_startup_rejects_every_missing_or_disabled_guard() -> None:
     )
     try:
         _install_postgresql_base_through_012(POSTGRES_URL, schema_name)
-        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013N:
+        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013O:
             result = _run_postgresql_operator_migration(
                 POSTGRES_URL,
                 schema_name,
@@ -1906,7 +1941,7 @@ def test_native_013j_catalog_rejects_function_acl_relation_and_trigger_drift() -
     engine = None
     try:
         _install_postgresql_base_through_012(POSTGRES_URL, schema_name)
-        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013N:
+        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013O:
             result = _run_postgresql_operator_migration(
                 POSTGRES_URL,
                 schema_name,
@@ -2229,7 +2264,7 @@ def test_native_013i_startup_rejects_disabled_and_missing_trigger() -> None:
     engine = None
     try:
         _install_postgresql_base_through_012(POSTGRES_URL, schema_name)
-        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013N:
+        for migration_name in POSTGRES_OPERATOR_CHAIN_THROUGH_013O:
             result = _run_postgresql_operator_migration(
                 POSTGRES_URL,
                 schema_name,
