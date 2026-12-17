@@ -780,7 +780,6 @@ def _stance(db: Session, org: str) -> Dict[str, Dict[str, Any]]:
 
 
 def _current(db: Session, org: str) -> Dict[str, Any]:
-    hub._ensure_tables()
     assets = [hub._asset_out(r) for r in db.execute(text(f"SELECT {hub._ASSET_COLS} FROM governance_discovered_assets WHERE org_id = :org"), {"org": org}).fetchall()]
     from api.routes.agent import agent_as_facts
     from api.routes.browser_reports import reports_as_facts as browser_facts
@@ -876,7 +875,6 @@ def evidence_for(http: Request, person: Optional[str] = None, laptop: Optional[s
 
 @router.get("/tools")
 def list_tools(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     org = _caller_org(http)
     stance = _stance(db, org)
     own, _ = org_catalogue(db, org)
@@ -901,7 +899,6 @@ TENANT_HEADERS = {
 
 @router.put("/tools/{service_key}")
 def set_tool(service_key: str, body: StanceBody, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     if service_key not in _CATALOGUE and service_key not in org_catalogue(db, org)[0]:
         raise HTTPException(status_code=404, detail="Unknown AI service")
@@ -945,7 +942,6 @@ def tenant_rules(stance: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
 
 @router.get("/tenant-rules")
 def get_tenant_rules(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     return tenant_rules(_stance(db, _caller_org(http)))
 
 
@@ -1164,7 +1160,6 @@ def unknown_with_states(db: Session, org: str, cur: Dict[str, Any]) -> List[Dict
 
 @router.get("/unknown-apps")
 def list_unknown_apps(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     org = _caller_org(http)
     queue = unknown_with_states(db, org, _current(db, org))
     return {"open": [u for u in queue if u["status"] == "open"], "notAi": [u for u in queue if u["status"] == "not_ai"], "categories": list(CATEGORIES)}
@@ -1182,7 +1177,6 @@ class UnknownDecision(BaseModel):
 
 @router.post("/unknown-apps/decide")
 def decide_unknown(body: UnknownDecision, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     by = getattr(who, "user_id", None)
     now = _now()

@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, inspect
 
 from api.main import app
-from database.connection import db_manager
+from database.connection import Base, db_manager
+from database.record_store import RecordStore
 from scripts import setup_db
 from tests.auth_helpers import auth_headers
 
@@ -57,6 +58,7 @@ def test_governance_requests_use_migrated_schema_without_ddl(monkeypatch):
     client = TestClient(app, headers=auth_headers())
     create_tables = Mock()
     monkeypatch.setattr(db_manager, "create_tables", create_tables)
+    monkeypatch.setattr(Base.metadata, "create_all", create_tables)
     statements = []
 
     def capture_sql(conn, cursor, statement, parameters, context, executemany):
@@ -72,6 +74,14 @@ def test_governance_requests_use_migrated_schema_without_ddl(monkeypatch):
         assert client.get(f"{prefix}/workspaces").json() == [workspace]
         systems = client.get(f"{prefix}/systems", params={"workspace_id": workspace["id"]})
         assert systems.status_code == 200 and systems.json() == []
+
+        integrations = client.get("/api/v1/integrations")
+        assert integrations.status_code == 200, integrations.text
+        records = RecordStore("schema_test")
+        records.put(workspace["id"], {"name": "before"})
+        records.put(workspace["id"], {"name": "after"})
+        assert records.get(workspace["id"]) == {"name": "after"}
+        assert records.delete(workspace["id"])
     finally:
         event.remove(db_manager.engine, "before_cursor_execute", capture_sql)
 

@@ -94,6 +94,7 @@ ALWAYS = (
     "040_system_assurance_review_assignments.sql",
     "041_report_deliveries.sql",
     "042_governance_org_scope.sql",
+    "043_integration_discovery.sql",
 )
 
 
