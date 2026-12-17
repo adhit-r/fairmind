@@ -5,7 +5,6 @@ Handles dataset upload, schema inference, and management.
 """
 
 import os
-import re
 import uuid
 import pandas as pd
 import numpy as np
@@ -17,6 +16,15 @@ from core.base_service import AsyncBaseService
 from core.container import service, ServiceLifetime
 from core.exceptions import ValidationError, InvalidDataError, NotFoundError
 from core.interfaces import ILogger
+from config.settings import settings
+
+
+def _quote_ident(name: str) -> str:
+    """Quote an SQL identifier (DuckDB): wrap in double quotes and double any
+    embedded quote. Required for identifiers derived from untrusted file content
+    (column names, table names) — DuckDB cannot bind identifiers as parameters,
+    so f-stringing a raw name is SQL injection."""
+    return '"' + str(name).replace('"', '""') + '"'
 
 
 class UploadedFile(Protocol):
@@ -509,44 +517,53 @@ class DatasetService(AsyncBaseService):
             raise InvalidDataError(f"Failed to save file: {str(e)}")
 
     async def _analyze_file(self, file_path: Path, file_extension: str) -> DatasetSchema:
-        """Analyze file and extract schema."""
+        """Query the uploaded file directly without persisting a view in DuckDB."""
         if file_extension == '.csv':
-            return await self._analyze_csv(file_path)
+            source = "read_csv_auto(?)"
         elif file_extension == '.parquet':
-            return await self._analyze_parquet(file_path)
+            source = "read_parquet(?)"
         else:
             raise ValidationError(f"Unsupported file type: {file_extension}")
 
-    async def _analyze_csv(self, file_path: Path) -> DatasetSchema:
-        """Analyze CSV file using DuckDB."""
         try:
             from database.duckdb_manager import DuckDBManager
             from core.container import inject
 
-            # Keep the existing view naming convention, then operate on the relation.
-            safe_stem = re.sub(r"\W", "_", file_path.stem)
-            relation = inject(DuckDBManager).register_file(f"dataset_{safe_stem}", str(file_path))
-
-            # Each COLUMNS(*) expands in schema order, including literal punctuation
-            # in uploaded headers. Compute all the statistics in a single scan.
-            row_count, *counts = relation.aggregate(
-                "COUNT(*), COUNT(COLUMNS(*)), APPROX_COUNT_DISTINCT(COLUMNS(*))"
-            ).fetchone()
-            names = relation.columns
-            width = len(names)
-            columns = [
-                {
-                    "name": name,
-                    "type": str(dtype),
-                    "null_count": row_count - non_null,
-                    "unique_count": distinct,
+            duckdb_manager = inject(DuckDBManager)
+            params = [str(file_path)]
+            schema_df = duckdb_manager.query_df(f"DESCRIBE SELECT * FROM {source}", params)
+            row_count = duckdb_manager.execute_query(f"SELECT COUNT(*) FROM {source}", params)[0][0]
+            sample_df = duckdb_manager.query_df(f"SELECT * FROM {source} LIMIT 5", params)
+            
+            columns = []
+            for _, row in schema_df.iterrows():
+                col_name = row['column_name']
+                col_type = row['column_type']
+                
+                # Basic stats for each column
+                # Note: Doing this for every column might be slow for huge datasets
+                # Optimization: Only do it for numeric columns or use APPROX_COUNT_DISTINCT
+                
+                # col_name comes from the file's own header row — quote it as an
+                # identifier so a crafted column name can't break out into SQL.
+                qcol = _quote_ident(col_name)
+                stats_query = f"""
+                    SELECT
+                        COUNT({qcol}) as non_null_count,
+                        APPROX_COUNT_DISTINCT({qcol}) as unique_count
+                    FROM {source}
+                """
+                stats = duckdb_manager.execute_query(stats_query, params)[0]
+                
+                col_info = {
+                    "name": col_name,
+                    "type": col_type,
+                    "null_count": row_count - stats[0],
+                    "unique_count": stats[1]
                 }
-                for name, dtype, non_null, distinct in zip(
-                    names, relation.types, counts[:width], counts[width:], strict=True
-                )
-            ]
-            sample_df = relation.limit(5).df()
-
+                
+                columns.append(col_info)
+            
             return DatasetSchema(
                 columns=columns,
                 row_count=row_count,
@@ -555,12 +572,9 @@ class DatasetService(AsyncBaseService):
             )
             
         except Exception as e:
-            raise InvalidDataError(f"Failed to analyze CSV with DuckDB: {str(e)}")
+            raise InvalidDataError(f"Failed to analyze file with DuckDB: {e}") from e
 
-    async def _analyze_parquet(self, file_path: Path) -> DatasetSchema:
-        """Analyze Parquet file using DuckDB."""
-        # Reuse the CSV logic since DuckDB handles both via views seamlessly
-        return await self._analyze_csv(file_path)
+
 class UploadedFile(Protocol):
     """Framework-agnostic upload contract for domain service."""
     filename: Optional[str]

@@ -364,9 +364,6 @@ def clean_bias_history():
     from sqlalchemy import text
 
     from database.connection import db_manager
-    from database.record_store import RecordStore
-
-    RecordStore("bias_detection_runs").list()  # creates the table if needed
 
     def clear():
         with db_manager.get_session() as session:
@@ -801,9 +798,6 @@ def monitoring(db):
     from sqlalchemy import text
 
     from database.connection import db_manager
-    from database.record_store import RecordStore
-
-    RecordStore("monitoring_metrics").list()  # creates the table if needed
 
     def clear():
         with db_manager.get_session() as session:

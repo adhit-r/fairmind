@@ -23,7 +23,6 @@ from sqlalchemy.orm import Session
 from api.routes.ai_governance import (
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _membership,
     _resolve_caller_org,
     org_member,
@@ -120,7 +119,6 @@ def refuse_foreign_system(db: Session, ident: str, org_id: str) -> None:
     Ids that are not registered systems pass, like ``_enforce_org_scope``: callers
     may name models or runs the governance tables never saw.
     """
-    _ensure_tables(db)
     row = db.execute(
         text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": str(ident)}
     ).fetchone()

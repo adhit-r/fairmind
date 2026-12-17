@@ -19,15 +19,6 @@ def manager(monkeypatch, tmp_path):
         yield manager
 
 
-def test_register_file_replaces_a_view_with_a_literal_name(manager, tmp_path):
-    name = 'sales "net"; revised'
-    for amount in (5, 8):
-        path = tmp_path / f"total {amount}.csv"
-        path.write_text(f"amount\n{amount}\n")
-        manager.register_file(name, str(path))
-        assert manager.get_connection().view(name).fetchall() == [(amount,)]
-
-
 @pytest.mark.parametrize("suffix", [".csv", ".parquet"])
 def test_profile_uses_literal_path_and_headers(manager, tmp_path, suffix):
     path = tmp_path / ("customer's totals" + suffix)
