@@ -289,6 +289,7 @@ class PersistRunSuiteCommand:
     suite_version_id: str
     suite_owner_scope: str
     ordinal: int
+    queue_for_worker: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,6 +14,8 @@ gh run list -R adhit-r/fairmind --workflow tests.yml --created 2026-10-31..2026-
 python ../analysis/classify_ci_failures.py --runs failed_runs.csv --logs logs --all-runs all_runs.json
 # Pull requests: size, time to merge, reviews, check state at merge, commits pushed after opening
 python ../analysis/pr_analysis.py --ci-failures ci_failures.csv
+# CodeQL became a ninth required check at 20:29 UTC on 7 November: its state at the 30 later merges
+python ../analysis/codeql_at_merge.py prs.csv
 # Dependabot and code-scanning alerts (needs access to the repository's alerts)
 python ../analysis/security_alerts.py > alerts_summary.json
 ```
