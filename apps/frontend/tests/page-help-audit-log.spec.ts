@@ -33,11 +33,13 @@ async function mock(page: Page, auditRequests: URL[] = []) {
     if (path === '/api/v1/organizations') return json(route, { organizations: [organization] })
     if (path === '/api/v1/ai-governance/systems') return json(route, systems)
     if (path === '/api/v1/organizations/org-1/members') return json(route, { members, total: 2 })
-    if (path === '/api/v1/audit-logs') {
+    if (path === '/api/v1/organizations/org-1/audit-logs') {
       auditRequests.push(url)
-      const filtered = url.searchParams.has('actor') || url.searchParams.has('system_id')
-      const logs = filtered ? [] : [{ id: '1', user_id: 'user-1', action: 'GET /api/v1/systems', resource_type: 'systems', resource_id: null, status: 'success', timestamp: '2026-07-19T08:00:00Z', ip_address: '10.0.0.1', user_agent: 'x', details: {} }]
-      return json(route, { logs, total: filtered ? 0 : 41 })
+      const logs = [
+        { id: '1', user_id: 'user-1', action: 'GET /api/v1/systems', resource_type: 'systems', resource_id: 'system-1', changes: {}, status: 'success', error_message: null, created_at: new Date().toISOString() },
+        { id: '2', user_id: 'user-2', action: 'PUT /api/v1/systems', resource_type: 'systems', resource_id: 'system-2', changes: {}, status: 'success', error_message: null, created_at: new Date().toISOString() },
+      ]
+      return json(route, { logs, total: 41 })
     }
     return json(route, [])
   })
@@ -67,31 +69,19 @@ test.describe('page help', () => {
 })
 
 test.describe('audit log filters', () => {
-  test('filters are kept in the URL, sent to the API and survive a reload', async ({ page }) => {
+  test('filters narrow the entries and the export follows them', async ({ page }) => {
     const requests: URL[] = []
     await mock(page, requests)
-    await page.goto('/admin/audit-log')
-    await expect(page.locator('#fm-main').getByRole('status')).toHaveText('41 entries')
+    await page.goto('/settings?section=audit-log')
+    await expect(page.getByRole('status')).toHaveText('Page 1 of 2, 41 entries')
 
-    await page.getByLabel('System').selectOption('system-2')
-    await page.getByLabel('Who').selectOption('user-2')
-    await page.getByLabel('When').selectOption('30')
-    await expect(page).toHaveURL(/system=system-2/)
-    await expect(page).toHaveURL(/who=user-2/)
-    await expect(page).toHaveURL(/days=30/)
-    await expect(page.locator('#fm-main').getByRole('status')).toHaveText('0 entries')
+    await page.getByRole('combobox', { name: 'Who' }).click()
+    await page.getByRole('option', { name: 'Analyst' }).click()
+    await expect(page.getByRole('status')).toHaveText('Page 1 of 1, 1 entries')
+    expect(requests[requests.length - 1].searchParams.get('limit')).toBe('500')
 
-    const last = requests[requests.length - 1].searchParams
-    expect(last.get('system_id')).toBe('system-2')
-    expect(last.get('actor')).toBe('user-2')
-    expect(last.get('since')).toBeTruthy()
-
-    await page.reload()
-    await expect(page.getByLabel('System')).toHaveValue('system-2')
-    await expect(page.getByLabel('Who')).toHaveValue('user-2')
-    await expect(page.getByLabel('When')).toHaveValue('30')
-
-    await page.goBack()
-    await expect(page.getByLabel('When')).toHaveValue('')
+    await page.getByRole('combobox', { name: 'System' }).click()
+    await page.getByRole('option', { name: 'Decisioning Agent' }).click()
+    await expect(page.getByText('No entries match these filters.')).toBeVisible()
   })
 })

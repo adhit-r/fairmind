@@ -33,6 +33,7 @@ export interface AuditEntry {
   resource_id: string | null
   status: 'success' | 'failure'
   error_message: string | null
+  changes?: Record<string, unknown>
   created_at: string | null
 }
 
@@ -87,13 +88,29 @@ export const useJoinRequests = (orgId: string | undefined, enabled: boolean) =>
 export const useApiKeys = () => useGet<ApiKeyRow[]>('/api/v1/auth/api-keys', (r) => r.api_keys ?? [], EMPTY_KEYS)
 
 /** Pending access requests; platform admins only (the endpoint answers 403 to anyone else). */
+export interface PlatformUser {
+  id: string
+  email: string
+  username: string
+  name: string
+  roles: string[]
+  is_active: boolean
+  last_login: string | null
+}
+const EMPTY_USERS = [] as PlatformUser[]
+/** Users of the caller's organisation, from the platform-admin users endpoint (the backend caps it at 100). */
+export const usePlatformUsers = (enabled: boolean) =>
+  useGet<PlatformUser[]>(enabled ? '/api/v1/auth/users' : null, (r) => r.users ?? [], EMPTY_USERS)
+
 export const usePendingAccessRequests = (enabled: boolean) =>
   useGet<{ id: string }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
 
 export const PAGE_SIZE = 25
-export function useOrgAuditLog(orgId: string | undefined, page: number) {
+/** The org audit endpoint only filters by action, so a filtered view loads the latest FILTERED_WINDOW rows and narrows them in the browser. */
+export const FILTERED_WINDOW = 500
+export function useOrgAuditLog(orgId: string | undefined, page: number, filtered = false) {
   return useGet<{ logs: AuditEntry[]; total: number }>(
-    orgPath(orgId, `audit-logs?skip=${page * PAGE_SIZE}&limit=${PAGE_SIZE}`),
+    orgPath(orgId, filtered ? `audit-logs?skip=0&limit=${FILTERED_WINDOW}` : `audit-logs?skip=${page * PAGE_SIZE}&limit=${PAGE_SIZE}`),
     (r) => ({ logs: r.logs ?? [], total: r.total ?? 0 }),
     { logs: [], total: 0 },
   )
