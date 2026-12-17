@@ -154,7 +154,8 @@ class ReportGeneratorService:
         Returns:
             Path to the generated PDF file.
         """
-        filename = f"compliance_cert_{model_data.get('name', 'model')}_{datetime.now().strftime('%Y%m%d')}.pdf"
+        # A model name can recur across organisations, frameworks and reruns.
+        filename = f"compliance_cert_{uuid.uuid4()}.pdf"
         filepath = self.output_dir / filename
         
         doc = SimpleDocTemplate(str(filepath), pagesize=letter)

@@ -1,7 +1,8 @@
 import logging
 import asyncio
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import uuid
 import json
 from sqlalchemy.orm import Session
@@ -9,9 +10,9 @@ from sqlalchemy import String, cast, select, text
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from database.models import ComplianceSchedule, ComplianceViolation, AIBOMDocument, OrganizationMember
+from database.models import AIBOMDocument, ComplianceReport, ComplianceSchedule, ComplianceViolation, OrganizationMember
 from database.connection import db_manager
-from core.container import inject, provide
+from core.container import inject
 
 from domain.reports.services.report_generator_service import ReportGeneratorService
 from src.infrastructure.email.compliance_notifier import compliance_notifier, NotificationChannel
@@ -175,7 +176,6 @@ class ComplianceAutomationService:
                     else []
                 )
 
-                generated_reports = []
                 passed = total = 0
 
                 for model in models:
@@ -184,17 +184,34 @@ class ComplianceAutomationService:
 
                     model_data = {"name": model.name, "version": model.version}
                     compliance_data = self._compliance_from_evidence(db, schedule, model.name)
-                    passed += sum(1 for r in compliance_data["requirements"] if r["status"] == "Pass")
-                    total += len(compliance_data["requirements"])
+                    requirements = compliance_data["requirements"]
+                    model_passed = sum(r["status"] == "Pass" for r in requirements)
+                    passed += model_passed
+                    total += len(requirements)
 
                     try:
                         report_path = await self.report_generator.generate_compliance_certificate(
                             model_data=model_data,
                             compliance_data=compliance_data
                         )
-                        generated_reports.append(report_path)
+                        file_size = Path(report_path).stat().st_size
                     except Exception as e:
                         logger.error(f"Failed to generate report for model {model.id}: {e}")
+                        continue
+
+                    db.add(
+                        ComplianceReport(
+                            id=str(uuid.uuid4()),
+                            org_id=schedule.org_id,
+                            framework=schedule.framework,
+                            schedule_id=schedule.id,
+                            overall_score=model_passed / len(requirements) * 100 if requirements else 0,
+                            status=compliance_data["status"],
+                            report_type="pdf",
+                            file_path=str(report_path),
+                            file_size=file_size,
+                        )
+                    )
 
                 # 3. Send notifications to recipients
                 if schedule.recipients:
@@ -318,9 +335,9 @@ class ComplianceAutomationService:
             "pending_jobs": len(self.scheduler.get_jobs()) if self._scheduler_started else 0,
             "total_violations": len(pending_violations),
             "critical_violations": critical_violations,
-            "reports_generated_today": db.query(ComplianceSchedule).filter(
-                ComplianceSchedule.org_id == org_id,
-                ComplianceSchedule.last_run >= datetime.utcnow().replace(
+            "reports_generated_today": db.query(ComplianceReport).filter(
+                ComplianceReport.org_id == org_id,
+                ComplianceReport.created_at >= datetime.now(timezone.utc).replace(
                     hour=0, minute=0, second=0, microsecond=0
                 )
             ).count(),

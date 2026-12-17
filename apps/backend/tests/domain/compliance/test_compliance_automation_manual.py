@@ -1,13 +1,15 @@
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 from datetime import datetime
+from pathlib import Path
 try:
     from domain.compliance.services.compliance_automation_service import ComplianceAutomationService
 except ModuleNotFoundError as exc:
     pytest.skip(f"compliance automation dependencies unavailable: {exc}", allow_module_level=True)
 from types import SimpleNamespace
 
-from database.models import ComplianceSchedule
+from database.models import ComplianceReport, ComplianceSchedule
+from domain.reports.services.report_generator_service import ReportGeneratorService
 
 # There is no Model ORM class in database.models, and importing one broke
 # collection for the whole suite. The object below is only ever handed back by a
@@ -37,7 +39,7 @@ def service():
         return service
 
 @pytest.mark.asyncio
-async def test_generate_automated_report(service, mock_db_session):
+async def test_generate_automated_report(service, mock_db_session, tmp_path):
     # Setup
     schedule_id = "test-schedule-id"
     schedule = ComplianceSchedule(
@@ -67,8 +69,9 @@ async def test_generate_automated_report(service, mock_db_session):
     # No governance system of this name: every requirement must come out Not assessed.
     mock_db_session.execute.return_value.fetchone.return_value = None
     
-    # Mock report generator
-    service.report_generator.generate_compliance_certificate.return_value = "/tmp/report.pdf"
+    generator = ReportGeneratorService()
+    generator.output_dir = tmp_path
+    service.report_generator.generate_compliance_certificate.side_effect = generator.generate_compliance_certificate
     
     # Mock db_manager context manager
     with patch('domain.compliance.services.compliance_automation_service.db_manager.get_session') as mock_get_session, \
@@ -84,6 +87,14 @@ async def test_generate_automated_report(service, mock_db_session):
         compliance_data = service.report_generator.generate_compliance_certificate.call_args.kwargs["compliance_data"]
         assert compliance_data["status"] == "Not assessed"
         assert all(r["status"] == "Not assessed" and r["evidence"] is False for r in compliance_data["requirements"])
+        mock_db_session.add.assert_called_once()
+        report = mock_db_session.add.call_args.args[0]
+        assert isinstance(report, ComplianceReport)
+        assert report.org_id == schedule.org_id and report.schedule_id == schedule.id
+        assert report.framework == schedule.framework and report.status == compliance_data["status"]
+        assert report.overall_score == 0
+        pdf = Path(report.file_path).read_bytes()
+        assert report.file_size == len(pdf) and pdf.startswith(b"%PDF")
 
 
 def _evidence_db(records):

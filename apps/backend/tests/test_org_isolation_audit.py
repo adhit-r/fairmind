@@ -18,6 +18,7 @@ import types
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -991,7 +992,90 @@ def test_compliance_violations_are_per_organisation(automation):
     assert automation.get("/api/v1/compliance/violations/violation-orphan", headers=A).status_code == 404
     assert automation.patch(
         f"/api/v1/compliance/violations/violation-{ORG_B}/acknowledge", headers=A, json={"notes": "n"}
-    ).status_code == 501  # not stored yet, refused for every violation alike
+    ).status_code == 404
+
+
+def test_violation_acknowledgement_preserves_the_first_actor_time_and_note(automation, db):
+    from database.models import AuditLog, ComplianceViolation
+
+    violation_id = f"violation-{ORG_A}"
+    path = f"/api/v1/compliance/violations/{violation_id}"
+    with db[1]() as session:
+        before = session.scalar(text("SELECT now()"))
+    note = "Reviewed the evidence with the model owner."
+    response = automation.patch(f"{path}/acknowledge", headers=A, json={"notes": note})
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert first["status"] == "acknowledged" and not first["resolved"]
+    assert first["acknowledged_by"] == OWNER_A
+    assert first["acknowledgement_note"] == note
+    acknowledged_at = datetime.fromisoformat(first["acknowledged_at"])
+
+    retry = automation.patch(f"{path}/acknowledge", headers=A_MEMBER, json={"notes": "Reviewed again."})
+    assert retry.json() == first
+    assert automation.get(path, headers=A).json() == first
+    assert automation.get("/api/v1/compliance/violations?status=acknowledged", headers=A).json()["violations"] == [first]
+    assert automation.get("/api/v1/compliance/violations?status=open", headers=A).json()["total"] == 0
+    with db[1]() as session:
+        assert before <= acknowledged_at <= session.scalar(text("SELECT now()"))
+        stored = session.get(ComplianceViolation, violation_id)
+        assert (stored.acknowledged_by, stored.acknowledged_at, stored.acknowledgement_note) == (
+            OWNER_A, acknowledged_at, note,
+        )
+        event = session.query(AuditLog).filter_by(resource_id=violation_id).one()
+        assert event.action == "compliance.violation_acknowledged"
+        assert event.org_id == ORG_A and str(event.user_id) == OWNER_A
+
+
+@pytest.mark.asyncio
+async def test_scheduled_certificates_are_listed_by_org_framework_and_page(automation, db, monkeypatch, tmp_path):
+    from api.routes.compliance_automation import compliance_automation_service as service
+    from database.connection import db_manager
+    from database.models import AIBOMDocument, ComplianceSchedule, ComplianceStatus, RiskLevel
+
+    path = "/api/v1/compliance/reports"
+    assert automation.get(path, headers=A).json() == {"reports": [], "total": 0, "offset": 0, "limit": 20}
+    monkeypatch.setattr(db_manager, "SessionLocal", db[1])
+    monkeypatch.setattr(service.report_generator, "output_dir", tmp_path)
+    schedules = []
+    with db[1].begin() as session:
+        # The two organisations use the same model name. Each run must keep its own PDF.
+        for org, owner in ((ORG_A, OWNER_A), (ORG_B, OWNER_B)):
+            session.add(AIBOMDocument(
+                id=str(uuid.uuid4()), created_by=owner, name="Credit assessment", version="1",
+                description="Assess loan applications", project_name="Credit", organization=org,
+                overall_risk_level=RiskLevel.HIGH, overall_compliance_status=ComplianceStatus.PENDING,
+            ))
+        for org, framework in ((ORG_A, "GDPR"), (ORG_B, "GDPR"), (ORG_A, "EU_AI_ACT")):
+            schedule_id = str(uuid.uuid4())
+            session.add(ComplianceSchedule(
+                id=schedule_id, org_id=org, framework=framework, frequency="daily", recipients=[],
+            ))
+            schedules.append(schedule_id)
+
+    for schedule_id in schedules:
+        await service.generate_automated_report(schedule_id)
+
+    page = automation.get(path, headers=A).json()
+    assert page["total"] == 2
+    newest, oldest = page["reports"]
+    assert [newest["schedule_id"], oldest["schedule_id"]] == [schedules[2], schedules[0]]
+    assert newest["generated_at"] >= oldest["generated_at"]
+    foreign = automation.get(path, headers=B).json()
+    assert [r["schedule_id"] for r in foreign["reports"]] == [schedules[1]]
+    reports = [newest, oldest, *foreign["reports"]]
+    assert len({r["file_path"] for r in reports}) == 3
+    for report in reports:
+        pdf = Path(report["file_path"]).read_bytes()
+        assert pdf.startswith(b"%PDF") and report["file_size"] == len(pdf)
+        assert report["report_type"] == "pdf"
+        assert report["status"] == "Not assessed" and report["overall_score"] == 0
+
+    filtered = automation.get(path, headers=A, params={"framework": "GDPR"}).json()
+    assert filtered["reports"] == [oldest] and filtered["total"] == 1
+    for key in ("skip", "offset"):
+        page = automation.get(path, headers=A, params={key: 1, "limit": 1}).json()
+        assert page == {"reports": [oldest], "total": 2, "offset": 1, "limit": 1}
 
 
 def test_compliance_schedules_of_another_organisation_are_not_found(automation):
