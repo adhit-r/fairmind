@@ -32,6 +32,7 @@ import { CheckEvidenceLinks } from '@/components/workflow/CheckEvidenceLinks'
 import { HomeFailureEvidence, useHomeFailureRecord } from '@/components/workflow/HomeFailureEvidence'
 import { Button as Pill } from '@/components/ui/button'
 import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
+import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
 import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
@@ -79,7 +80,7 @@ const REQUEST_TONE = { not_requested: 'neutral', pending: 'orange', approved: 'g
 
 type Panel =
   | { kind: 'monitoring'; findingId?: string | null }
-  | { kind: 'fairness' | 'watch' | 'target' | 'analyses' | 'explain' | 'tier' | 'decide' | 'owner' }
+  | { kind: 'fairness' | 'watch' | 'target' | 'analyses' | 'explain' | 'tier' | 'decide' | 'owner' | 'art5' }
   | { kind: 'attest'; check: AttestableCheck }
 
 const PANEL_TITLE: Record<Panel['kind'], string> = {
@@ -92,6 +93,7 @@ const PANEL_TITLE: Record<Panel['kind'], string> = {
   tier: 'Tier and rules',
   decide: 'Release decision',
   owner: 'Change owner',
+  art5: 'EU AI Act Art 5 screen',
   attest: 'Attest a check',
 }
 
@@ -461,6 +463,7 @@ function SystemFileBody({ id }: { id: string }) {
       }
       case 'watch': return <WatchPanel systemId={id} policy={monitoringPolicy} runs={monitoringRuns} live={file.liveRuns} save={file.saveMonitoringPolicy} />
       case 'target': return <TargetPanel systemId={id} />
+      case 'art5': return <ProhibitedScreenPanel systemId={id} onChanged={refresh} />
       case 'analyses': return <StoredAnalyses systemId={id} sources={['judge', 'advanced']} />
       case 'explain': return gate ? <VerdictExplainer gate={gate} onAttest={(c) => isAttestable(c) && setPanel({ kind: 'attest', check: c })} onOpen={openFromExplainer} /> : null
       case 'attest': return (
@@ -762,6 +765,7 @@ function SystemFileBody({ id }: { id: string }) {
             <Text type="supporting" color="secondary">{applicability ? tierBasis(applicability) : 'Tier unconfirmed'}</Text>
             <Button label={applicability ? 'Change tier or rules' : 'Confirm tier and rules'} variant="secondary" size="sm" onClick={() => setPanel({ kind: 'tier' })} />
             <Button label="Model connection" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'target' })} />
+            <Button label="EU AI Act Art 5 screen" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'art5' })} />
             {awaitingSecond && applicability && (
               <Button label="Accept the lower tier" variant="secondary" size="sm" isDisabled={busy !== null} isLoading={busy === 'accept'} onClick={() => void act('accept', async () => { await acceptOverride(id, applicability.evidenceId); await refresh() })} />
             )}
