@@ -32,11 +32,13 @@ const nextConfig = {
         destination: '/reports/system?view=assurance',
         permanent: false,
       },
-      {
-        source: '/compliance/dashboard',
-        destination: '/compliance-dashboard',
-        permanent: false,
-      },
+      { source: '/compliance/dashboard', destination: '/frameworks', permanent: false },
+      // Pages retired on 17 Dec 2026; their features moved into these pages.
+      { source: '/compliance-dashboard', destination: '/frameworks', permanent: false },
+      { source: '/ai-governance', destination: '/frameworks', permanent: false },
+      { source: '/tests', destination: '/runs?tab=evaluations', permanent: false },
+      { source: '/admin/users', destination: '/settings?section=platform-users', permanent: false },
+      { source: '/admin/audit-log', destination: '/settings?section=audit-log', permanent: false },
       // Older addresses for pages that now live in the new menu.
       { source: '/integrations', destination: '/discovery', permanent: false },
       { source: '/model-inventory', destination: '/systems', permanent: false },
