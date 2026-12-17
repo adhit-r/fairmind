@@ -53,7 +53,7 @@ On the instance: `chmod 644 tunnel.json` (cloudflared runs as a non-root user in
 - `backend.env`: the keys in `apps/backend/.env.example` with real values. Required:
   `ENVIRONMENT=production`, `DATABASE_URL` (`fairmind-db`), `SECRET_KEY`, `JWT_SECRET`,
   `ALLOWED_ORIGINS=https://app.fairmind.xyz`. Leave `REDIS_URL` unset.
-- `frontend.env`: server-side frontend keys (`DATABASE_URL`, `NEON_REALTIME_SECRET`, `NEON_REALTIME_URL`).
+- `frontend.env`: server-side frontend keys, if any (none are required).
 - The public demo ("Try the demo" on the sign-in page, read-only): `DEMO_USER_EMAIL=<demo account>` in
   `backend.env` (restart the backend) and `NEXT_PUBLIC_DEMO=true` as an Actions variable (built in, so
   it takes effect with the next deploy). The account must exist; leave both unset to keep it off.
@@ -123,8 +123,7 @@ failure this step exists to prevent. The previous backend keeps serving meanwhil
 
 Postgres 18 runs in Docker on `fairmind-db`, a second Lightsail instance (micro: 1 GB, 40 GB,
 $7/mo, us-east-1a, private IP `172.26.4.206`). It replaces Neon. Neon Auth, the Data API and
-Authentik are off in production, and live notes are not served, so nothing else depends on Neon.
-The frontend's `DATABASE_URL`/`NEON_REALTIME_*` are unused.
+Authentik are off in production, so nothing else depends on Neon.
 
 - Reachable only from `fairmind-app`: the Lightsail firewall allows 5432 from `172.26.1.149/32`
   and nothing else, and Postgres binds the private IP. SSH is limited to the admin address ranges.

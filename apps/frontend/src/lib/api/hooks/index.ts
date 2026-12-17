@@ -4,7 +4,6 @@
 
 export { useAuth } from './useAuth'
 export { useModels } from './useModels'
-export { useProvenance } from './useProvenance'
 export { useEvidence } from './useEvidence'
 export { useAdvancedBias } from './useAdvancedBias'
 export { useRisks } from './useRisks'

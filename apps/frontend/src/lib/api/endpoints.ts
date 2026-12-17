@@ -82,12 +82,6 @@ export const API_ENDPOINTS = {
     health: '/api/v1/advanced-bias-detection/health',
   },
 
-  // Provenance
-  provenance: {
-    root: '/api/v1/provenance/',
-    getProvenance: (modelId: string) => `/api/v1/provenance/${modelId}`,
-  },
-
   // AI Governance
   aiGovernance: {
     policies: (orgId: string) => `/api/v1/ai-governance/organizations/${orgId}/policies`,
