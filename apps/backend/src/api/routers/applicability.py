@@ -26,7 +26,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _fetch_latest_system_approval,
     _load_json_value,
     _require_system_access,
@@ -129,7 +128,6 @@ def confirm_applicability(
     db: Session = Depends(get_db),
 ):
     """Confirm the tier and frameworks. The suggestion is recomputed here from the answers, never taken from the client."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     actor = _authenticated_actor(current_user)
     try:
@@ -158,7 +156,6 @@ def accept_applicability_override(
     db: Session = Depends(get_db),
 ):
     """A second person accepts a tier set below the suggestion; until then the gate keeps the suggested tier."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     actor = _authenticated_actor(current_user)
     stored_tier, metadata = _locked_system(db, system_id)

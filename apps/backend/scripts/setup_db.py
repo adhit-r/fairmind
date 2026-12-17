@@ -93,6 +93,8 @@ ALWAYS = (
     "039_system_assurance_schedules.sql",
     "040_system_assurance_review_assignments.sql",
     "041_report_deliveries.sql",
+    "042_governance_org_scope.sql",
+    "043_integration_discovery.sql",
 )
 
 
@@ -109,6 +111,7 @@ def database_url() -> str:
 def orm_tables() -> dict:
     import database.governance_models as governance_models
     import database.models as user_models
+    import database.risk_taxonomy_models  # noqa: F401  (registers the taxonomy tables on Base)
     from database.connection import Base
 
     tables = {}

@@ -56,7 +56,7 @@ class Hub:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client():
     engine = pg.fresh_engine()
     factory = sessionmaker(bind=engine)
 
@@ -80,7 +80,6 @@ def client(monkeypatch):
         request.state.org_id = ORG
         return await call_next(request)
 
-    monkeypatch.setattr(integrations, "_tables_ready", True)
     return TestClient(app)
 
 

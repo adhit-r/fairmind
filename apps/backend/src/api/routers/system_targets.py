@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from api.routes import llm
-from api.routes.ai_governance import _ensure_tables, _load_json_value, _utc_now_iso
+from api.routes.ai_governance import _load_json_value, _utc_now_iso
 from api.routes.packs import _manager, _member
 from database.connection import get_db
 from src.application.services.governance_assurance_service import OrgMembership
@@ -258,14 +258,12 @@ def _fields(body: TargetBody) -> Dict[str, str]:
 
 @router.get("/ai-systems/{system_id}/target")
 def get_target(system_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     return {"target": _json(_row(db, system_id))}
 
 
 @router.put("/ai-systems/{system_id}/target")
 def save_target(system_id: str, body: TargetBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     if body.via == "runner":
         # Never fetched by this server, so a private address is fine; only the runner calls it.
@@ -309,7 +307,6 @@ def save_target(system_id: str, body: TargetBody, m: OrgMembership = Depends(_ma
 
 @router.delete("/ai-systems/{system_id}/target")
 def delete_target(system_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     db.execute(text("DELETE FROM governance_ai_system_targets WHERE system_id = :id"), {"id": system_id})
     db.commit()
@@ -318,7 +315,6 @@ def delete_target(system_id: str, m: OrgMembership = Depends(_manager), db: Sess
 
 @router.post("/ai-systems/{system_id}/target/test")
 async def test_target(system_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _system_or_404(db, m.org_id, system_id)
     target = stored_target(db, m.org_id, system_id)
     if target.via_runner:

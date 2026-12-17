@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from api.routes import llm
-from api.routes.ai_governance import _ensure_tables, _utc_now_iso
+from api.routes.ai_governance import _utc_now_iso
 from api.routes.packs import _manager, _member
 from database.connection import get_db
 from src.application.services.governance_assurance_service import OrgMembership
@@ -180,7 +180,6 @@ def _json(platform: str, row) -> Dict[str, Any]:
 def stored_key(db: Session, org_id: str, platform: str) -> str:
     """The organisation's key for the platform, or a 409 saying what to do."""
     _platform(platform)
-    _ensure_tables(db)
     row = _row(db, org_id, platform)
     if not row:
         raise HTTPException(status_code=409, detail=f"Connect {PLATFORMS[platform]['name']} in organization settings first")
@@ -192,14 +191,12 @@ def stored_key(db: Session, org_id: str, platform: str) -> str:
 
 @router.get("/platform-connections")
 def list_connections(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     return [_json(p, _row(db, m.org_id, p)) for p in PLATFORMS]
 
 
 @router.put("/platform-connections/{platform}")
 def save_connection(platform: str, body: ConnectionBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     _platform(platform)
-    _ensure_tables(db)
     key = body.apiKey.strip()
     db.execute(
         text(
@@ -217,7 +214,6 @@ def save_connection(platform: str, body: ConnectionBody, m: OrgMembership = Depe
 @router.delete("/platform-connections/{platform}")
 def delete_connection(platform: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     _platform(platform)
-    _ensure_tables(db)
     db.execute(text("DELETE FROM org_platform_connections WHERE org_id = :org AND platform = :p"), {"org": m.org_id, "p": platform})
     db.commit()
     return _json(platform, None)

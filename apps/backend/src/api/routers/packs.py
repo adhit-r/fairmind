@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.application.services import ledger_service
-from api.routes.ai_governance import _ensure_tables, _load_json_value, _utc_now_iso
+from api.routes.ai_governance import _load_json_value, _utc_now_iso
 from src.application.services import evaluation_results
 from api.routes import llm
 from src.application.services import eval_engines
@@ -436,7 +436,6 @@ def get_controls(_m: OrgMembership = Depends(_member)):
 
 @router.get("")
 def list_packs(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     installed = set(_installed_ids(db, m.org_id))
     return [_pack_json(pid, pid in installed) for pid in PACKS]
 
@@ -504,7 +503,6 @@ def list_evaluations(
     m: OrgMembership = Depends(_member),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     installed = set(_installed_ids(db, m.org_id))
     add = _for_system(db, m.org_id, system)
     res = evaluation_results.results(db, m.org_id, system)
@@ -525,7 +523,6 @@ def get_evaluation(
     ev = EVALUATIONS.get(evaluation_id)
     if not ev:
         raise HTTPException(status_code=404, detail="Evaluation not found")
-    _ensure_tables(db)
     add = _for_system(db, m.org_id, system)
     out = _evaluation_json(ev, set(_installed_ids(db, m.org_id)), evaluation_results.results(db, m.org_id, system))
     return add(ev.id, out)
@@ -540,7 +537,6 @@ def get_library(
 ):
     if pack_id not in PACKS:
         raise HTTPException(status_code=404, detail="Pack not found")
-    _ensure_tables(db)
     org_id = m.org_id
     if system is not None:
         _require_org_system(db, m.org_id, system)
@@ -598,7 +594,6 @@ def _bundle_json(bundle_id: str, installed: List[str], org: Coverage) -> dict:
 
 @router.get("/bundles")
 def list_bundles(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     installed = _installed_ids(db, m.org_id)
     org = _org_coverage(db, m.org_id, installed)
     return [_bundle_json(b, installed, org) for b in BUNDLES]
@@ -608,7 +603,6 @@ def list_bundles(m: OrgMembership = Depends(_member), db: Session = Depends(get_
 def install_bundle(bundle_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     if bundle_id not in BUNDLES:
         raise HTTPException(status_code=404, detail="Bundle not found")
-    _ensure_tables(db)
     for pack_id in BUNDLES[bundle_id].packs:
         _install(db, m, pack_id)
     installed = _installed_ids(db, m.org_id)
@@ -621,7 +615,6 @@ def list_journeys(
     db: Session = Depends(get_db),
     system: Optional[str] = None,
 ):
-    _ensure_tables(db)
     if system is not None:
         _require_org_system(db, m.org_id, system)
     installed_ids = _installed_ids(db, m.org_id)
@@ -662,7 +655,6 @@ def install_framework(framework_key: str, m: OrgMembership = Depends(_manager), 
     """Add a framework: install every pack that covers or tests one of its requirements."""
     if framework_key not in FRAMEWORKS:
         raise HTTPException(status_code=404, detail="Journey not found")
-    _ensure_tables(db)
     for pack_id in PACKS:
         if FRAMEWORK_KEYS[framework_key] & cat.PACK_DONE[pack_id]:
             _install(db, m, pack_id)
@@ -679,7 +671,6 @@ def get_journey(
     fw = FRAMEWORKS.get(framework_key)
     if not fw:
         raise HTTPException(status_code=404, detail="Journey not found")
-    _ensure_tables(db)
     if system is not None:
         _require_org_system(db, m.org_id, system)
     ids = _installed_ids(db, m.org_id)
@@ -791,7 +782,6 @@ def _install(db: Session, m: OrgMembership, pack_id: str) -> None:
 def install_pack(pack_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     if pack_id not in PACKS:
         raise HTTPException(status_code=404, detail="Pack not found")
-    _ensure_tables(db)
     _install(db, m, pack_id)
     return _pack_json(pack_id, True)
 
@@ -800,7 +790,6 @@ def install_pack(pack_id: str, m: OrgMembership = Depends(_manager), db: Session
 def uninstall_pack(pack_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     if pack_id not in PACKS:
         raise HTTPException(status_code=404, detail="Pack not found")
-    _ensure_tables(db)
     db.execute(
         text("DELETE FROM pack_installs WHERE org_id = :org_id AND pack_id = :pack_id"),
         {"org_id": m.org_id, "pack_id": pack_id},
@@ -824,7 +813,6 @@ def get_workflow(
     system: Optional[str] = None,
 ):
     wf = _workflow_or_404(workflow_id)
-    _ensure_tables(db)
     org_id = m.org_id
     if system is not None:
         _require_org_system(db, m.org_id, system)
@@ -882,7 +870,6 @@ def start_run(
     db: Session = Depends(get_db),
 ):
     wf = _workflow_or_404(workflow_id)
-    _ensure_tables(db)
     org_id = m.org_id
     if not _is_installed(db, org_id, cat.WORKFLOW_PACK[wf.id]):
         raise HTTPException(status_code=409, detail="Install the pack before starting a run")
@@ -930,7 +917,6 @@ def list_runs(
 ):
     if status is not None and status not in RUN_STATUSES:
         raise HTTPException(status_code=422, detail="Unknown status")
-    _ensure_tables(db)
     rows = (
         db.execute(
             text(
@@ -947,7 +933,6 @@ def list_runs(
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     _run_or_404(db, m.org_id, run_id)
     return _run_json(db, run_id)
 
@@ -1178,7 +1163,6 @@ def submit_step_output(
     m: OrgMembership = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     run = _run_or_404(db, m.org_id, run_id)
     step = next((s for s in _run_steps(db, run) if s.id == step_id), None)
     if not step:
@@ -1328,7 +1312,6 @@ def _stored_connection(row) -> llm.Connection:
 
 @router.post("/runs/{run_id}/steps/{step_id}/agent")
 async def agent_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     run = dict(_run_or_404(db, m.org_id, run_id))
     step = next((s for s in _run_steps(db, run) if s.id == step_id), None)
     if not step:
@@ -1459,7 +1442,6 @@ def _ask_board_library() -> str:
 @router.post("/ask")
 async def ask(body: AskBody, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     """One question about the estate, answered by the organisation's model from the gates and waiting runs alone."""
-    _ensure_tables(db)
     row = _ai_row(db, m.org_id)
     if not row or not row["enabled"]:
         raise HTTPException(status_code=409, detail="Set up an AI provider in organisation settings to ask FairMind")
@@ -1504,7 +1486,6 @@ class BoardBody(BaseModel):
 
 @router.get("/boards")
 def list_boards(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     rows = db.execute(
         text("SELECT id, question, board, created_at FROM saved_boards WHERE org_id = :org AND user_id = :user ORDER BY created_at DESC LIMIT :n"),
         {"org": m.org_id, "user": m.user_id, "n": BOARDS_MAX},
@@ -1514,7 +1495,6 @@ def list_boards(m: OrgMembership = Depends(_member), db: Session = Depends(get_d
 
 @router.post("/boards")
 def pin_board(body: BoardBody, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     owner = {"org": m.org_id, "user": m.user_id}
     if db.execute(text("SELECT COUNT(*) FROM saved_boards WHERE org_id = :org AND user_id = :user"), owner).scalar() >= BOARDS_MAX:
         raise HTTPException(status_code=409, detail=f"You can pin {BOARDS_MAX} boards; unpin one first")
@@ -1530,7 +1510,6 @@ def pin_board(body: BoardBody, m: OrgMembership = Depends(_member), db: Session 
 
 @router.delete("/boards/{board_id}")
 def unpin_board(board_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     deleted = db.execute(
         text("DELETE FROM saved_boards WHERE id = :id AND org_id = :org AND user_id = :user"),
         {"id": board_id, "org": m.org_id, "user": m.user_id},
@@ -1546,7 +1525,6 @@ def unpin_board(board_id: str, m: OrgMembership = Depends(_member), db: Session 
 @router.get("/ledger")
 def read_ledger(subject_type: Optional[str] = None, subject_id: Optional[str] = None, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     """The organisation's ledger (newest 200 entries, oldest first) and whether the whole chain still checks out."""
-    _ensure_tables(db)
     return {"entries": ledger_service.entries(db, m.org_id, subject_type, subject_id), "chain": ledger_service.verify(db, m.org_id)}
 
 
@@ -1633,7 +1611,6 @@ def list_ai_providers(_m: OrgMembership = Depends(_member)):
 
 @router.get("/ai-provider")
 def get_ai_provider(m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     return {"config": _ai_json(_ai_row(db, m.org_id))}
 
 
@@ -1641,7 +1618,6 @@ def get_ai_provider(m: OrgMembership = Depends(_member), db: Session = Depends(g
 def save_ai_provider(body: AIProviderBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     if grok_cli.enabled():
         raise HTTPException(status_code=409, detail=_CLI_SAVES_NOTHING)
-    _ensure_tables(db)
     stored = _ai_row(db, m.org_id)
     conn, fields = _body_connection(body, stored)
     same = stored and stored["provider"] == body.provider and stored["model"] == conn.model and json.loads(stored["fields_json"] or "{}") == fields
@@ -1681,7 +1657,6 @@ def save_ai_provider(body: AIProviderBody, m: OrgMembership = Depends(_manager),
 def delete_ai_provider(m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     if grok_cli.enabled():
         raise HTTPException(status_code=409, detail=_CLI_SAVES_NOTHING)
-    _ensure_tables(db)
     db.execute(text("DELETE FROM org_ai_providers WHERE org_id = :org"), {"org": m.org_id})
     db.commit()
     return {"config": None}
@@ -1689,7 +1664,6 @@ def delete_ai_provider(m: OrgMembership = Depends(_manager), db: Session = Depen
 
 @router.post("/ai-provider/test")
 async def test_ai_provider(body: AIProviderBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
-    _ensure_tables(db)
     stored = _ai_row(db, m.org_id)
     conn, fields = _body_connection(body, stored)
     db.rollback()  # hold no transaction open while the provider answers
@@ -1718,7 +1692,6 @@ def decide_run(
     m: OrgMembership = Depends(_manager),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     run = _run_or_404(db, m.org_id, run_id)
     if _waiting_for(db, run) != "approval" or not run["approval_request_id"]:
         raise HTTPException(status_code=409, detail="Run is not waiting for a decision")
@@ -1843,7 +1816,6 @@ def _draft_json(db: Session, row, wf: Workflow) -> dict:
 
 def _editable(db: Session, m: OrgMembership, workflow_id: str) -> Workflow:
     wf = _workflow_or_404(workflow_id)
-    _ensure_tables(db)
     if not _is_installed(db, m.org_id, cat.WORKFLOW_PACK[wf.id]):
         raise HTTPException(status_code=409, detail="Install the pack before editing its workflows")
     return wf
@@ -1859,7 +1831,6 @@ def _draft_or_404(db: Session, org_id: str, workflow_id: str):
 @router.get("/workflows/{workflow_id}/versions")
 def list_versions(workflow_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     _workflow_or_404(workflow_id)
-    _ensure_tables(db)
     rows = (
         db.execute(
             text(
@@ -1889,7 +1860,6 @@ def list_versions(workflow_id: str, m: OrgMembership = Depends(_member), db: Ses
 @router.get("/workflows/{workflow_id}/draft")
 def get_draft(workflow_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     wf = _workflow_or_404(workflow_id)
-    _ensure_tables(db)
     return _draft_json(db, _draft_or_404(db, m.org_id, wf.id), wf)
 
 

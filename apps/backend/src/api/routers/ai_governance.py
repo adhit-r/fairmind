@@ -122,7 +122,6 @@ def _check_org_scope(request, db: Session, body) -> None:
             value = source.get(key)
             if not value:
                 continue
-            _ensure_tables(db)
             row = db.execute(
                 text(f"SELECT org_id FROM {table} WHERE id = :id"), {"id": str(value)}
             ).fetchone()
@@ -351,23 +350,6 @@ def _generate_automated_risks(system_id: str, risk_type: Optional[str] = None) -
     return sorted(selected, key=lambda item: (_severity_rank(item["severity"]), item["risk_score"]), reverse=True)
 
 
-_tables_ready = False
-
-
-def _ensure_tables(db: Session) -> None:
-    """Ensure governance tables exist via ORM metadata (runs once)."""
-    global _tables_ready
-    if _tables_ready:
-        return
-    # Import models so Base.metadata is populated, then create all.
-    import database.governance_models  # noqa: F401
-    from database.connection import Base, db_manager
-
-    db_manager.create_tables()  # every registry, table by table; see connection.create_tables
-    _ensure_model_link_column(db)
-    _tables_ready = True
-
-
 def _authenticated_actor(current_user: TokenData) -> str:
     return current_user.email.strip() if current_user.email else current_user.user_id
 
@@ -501,25 +483,6 @@ def _require_report_access(
     ):
         raise HTTPException(status_code=404, detail="Report not found")
     return row
-# Columns added after the tables first shipped. create_all() does not alter
-# existing tables, so this runtime patch keeps already-provisioned dev and test
-# databases usable without running the org-scoping migration by hand.
-_LATE_COLUMNS = (
-    ("governance_ai_systems", "org_id"),
-    ("governance_workspaces", "org_id"),
-    ("governance_policies", "org_id"),  # also migrations/015_org_scope_legacy_tables.sql
-)
-
-
-def _ensure_model_link_column(db: Session) -> None:
-    """Add late columns to databases created before them; the rest is for migrations."""
-    try:
-        for table, column in _LATE_COLUMNS:
-            db.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} VARCHAR(255)"))
-            db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_{table}_{column} ON {table} ({column})"))
-        db.commit()
-    except Exception:  # pragma: no cover - never block startup on a patch attempt
-        db.rollback()
 
 
 class ApprovalWorkflowCreateRequest(BaseModel):
@@ -1193,8 +1156,7 @@ def _summarize_evidence(records: List[Dict[str, Any]], system_id: str, db: Optio
 
 
 @router.get("/status")
-def governance_status(db: Session = Depends(get_db)):
-    _ensure_tables(db)
+def governance_status():
     return {
         "status": "operational",
         "timestamp": _utc_now_iso(),
@@ -1217,7 +1179,6 @@ def _already_created(db: Session, table: str, row_id: str, org_id: str) -> bool:
 
 @router.post("/workspaces", dependencies=[Depends(org_mutator)])
 def create_workspace(request: WorkspaceCreateRequest, http: Request, db: Session = Depends(get_db)):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     workspace_id = str(request.id or uuid.uuid4())
     if request.id and _already_created(db, "governance_workspaces", workspace_id, org_id):
@@ -1253,7 +1214,6 @@ def create_workspace(request: WorkspaceCreateRequest, http: Request, db: Session
 
 @router.get("/workspaces")
 def list_workspaces(http: Request, db: Session = Depends(get_db)):
-    _ensure_tables(db)
     rows = db.execute(
         text(
             "SELECT id, name, owner, created_at, updated_at "
@@ -1266,7 +1226,6 @@ def list_workspaces(http: Request, db: Session = Depends(get_db)):
 
 @router.post("/systems", dependencies=[Depends(org_mutator)])
 def create_ai_system(request: AISystemCreateRequest, http: Request, db: Session = Depends(get_db)):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     system_id = str(request.id or uuid.uuid4())
     if not (request.id and _already_created(db, "governance_ai_systems", system_id, org_id)):
@@ -1319,7 +1278,6 @@ def list_ai_systems(
     workspace_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     org_id = _caller_org(http)
     if workspace_id:
         rows = db.execute(
@@ -1342,7 +1300,6 @@ def list_ai_systems(
 
 @router.get("/systems/{system_id}")
 def get_ai_system(system_id: str, db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = db.execute(
         text(
             "SELECT id, workspace_id, name, owner, risk_tier, lifecycle_stage, metadata_json, created_at, updated_at "
@@ -1357,7 +1314,6 @@ def get_ai_system(system_id: str, db: Session = Depends(get_db)):
 
 @router.get("/lifecycle/{system_id}/summary")
 def get_ai_system_lifecycle_summary(system_id: str, db: Session = Depends(get_db)):
-    _ensure_tables(db)
     row = db.execute(
         text(
             "SELECT id, workspace_id, name, owner, risk_tier, lifecycle_stage, metadata_json, created_at, updated_at "
@@ -1381,7 +1337,6 @@ def get_risk_dashboard(
     membership: OrgMembership = Depends(org_member),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     if system_id:
         _require_system_access(db, system_id, current_user)
         return _fetch_risk_dashboard_payload(db, system_id)
@@ -1403,7 +1358,6 @@ def assess_risks(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, request.systemId, current_user, mutate=True)
     risk_id = str(uuid.uuid4())
     now = _utc_now_iso()
@@ -1497,7 +1451,6 @@ def list_system_evidence(
     db: Session = Depends(get_db),
 ):
     """List all evidence items linked to an AI system."""
-    _ensure_tables(db)
     _require_evidence_system_access(db, system_id, current_user)
     rows = db.execute(
         text(
@@ -1547,7 +1500,6 @@ def create_system_evidence(
     db: Session = Depends(get_db),
 ):
     """Create an evidence item directly linked to an AI system."""
-    _ensure_tables(db)
     membership = _require_evidence_system_access(
         db, system_id, current_user, mutate=True
     )
@@ -1608,7 +1560,6 @@ def list_system_approvals(
     db: Session = Depends(get_db),
 ):
     """List all approval requests linked to an AI system."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     rows = db.execute(
         text(
@@ -1652,7 +1603,6 @@ def create_system_approval(
     db: Session = Depends(get_db),
 ):
     """Create an approval request for an AI system, using the default system workflow."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     actor = _authenticated_actor(current_user)
 
@@ -1701,7 +1651,6 @@ def create_approval_workflow(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_platform_workflow_admin(current_user)
     workflow_id = str(uuid.uuid4())
     now = _utc_now_iso()
@@ -1739,7 +1688,6 @@ def list_approval_workflows(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     if entity_type:
         rows = db.execute(
             text(
@@ -1776,7 +1724,6 @@ def create_approval_request(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     if request.entity_type != "ai_system":
         raise HTTPException(status_code=404, detail="Approval target not found")
     _require_system_access(db, request.entity_id, current_user, mutate=True)
@@ -1870,7 +1817,6 @@ def make_approval_decision(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     approval_system_id = _require_approval_request_access(
         db,
         request_id,
@@ -1997,7 +1943,6 @@ def get_approval_request(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_approval_request_access(db, request_id, current_user)
     row = db.execute(
         text(
@@ -2019,7 +1964,6 @@ def list_approval_requests(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     if entity_type != "ai_system":
         raise HTTPException(status_code=404, detail="Approval requests not found")
     if entity_id:
@@ -2060,7 +2004,6 @@ def list_approval_decisions(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_approval_request_access(db, request_id, current_user)
     return _fetch_approval_decisions(db, request_id)
 
@@ -2071,7 +2014,6 @@ def get_system_approval_status(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     row = db.execute(
         text(
@@ -2127,7 +2069,6 @@ def create_system_approval_request(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     actor = _authenticated_actor(current_user)
     existing_request = db.execute(
@@ -2393,7 +2334,6 @@ def list_evidence_v2(
     db: Session = Depends(get_db),
 ):
     """List evidence for a system with V2 schema (tags, folder, stale, full links)."""
-    _ensure_tables(db)
     _require_evidence_system_access(db, system_id, current_user)
     return _fetch_evidence_records_v2(db, system_id)
 
@@ -2406,7 +2346,6 @@ def get_evidence_item(
     system_id: Optional[str] = None,
 ):
     """Fetch a single evidence item by ID."""
-    _ensure_tables(db)
     record_system_id, _ = _require_evidence_item_access(db, evidence_id, current_user)
     if system_id is not None and record_system_id != system_id:
         raise HTTPException(status_code=404, detail="Evidence not found")
@@ -2424,7 +2363,6 @@ def update_evidence_item(
     db: Session = Depends(get_db),
 ):
     """Update evidence title, status, tags, folder, or artifact metadata."""
-    _ensure_tables(db)
     _require_evidence_item_access(db, evidence_id, current_user, mutate=True)
     row = db.execute(
         text(
@@ -2489,7 +2427,6 @@ def add_evidence_item_link(
     db: Session = Depends(get_db),
 ):
     """Add a cross-entity link to an evidence item."""
-    _ensure_tables(db)
     system_id, membership = _require_evidence_item_access(
         db, evidence_id, current_user, mutate=True
     )
@@ -2524,7 +2461,6 @@ def remove_evidence_item_link(
     db: Session = Depends(get_db),
 ):
     """Remove a cross-entity link from an evidence item."""
-    _ensure_tables(db)
     _require_evidence_item_access(db, evidence_id, current_user, mutate=True)
     result = db.execute(
         text("DELETE FROM governance_evidence_links WHERE id = :link_id AND evidence_id = :evidence_id"),
@@ -2543,7 +2479,6 @@ def collect_evidence_v2(
     db: Session = Depends(get_db),
 ):
     """Collect evidence with V2 schema support (tags, folder, artifact_kind, file_url)."""
-    _ensure_tables(db)
     membership = _require_evidence_system_access(
         db, request.system_id, current_user, mutate=True
     )
@@ -2596,7 +2531,6 @@ def collect_evidence(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     membership = _require_evidence_system_access(
         db, request.system_id, current_user, mutate=True
     )
@@ -2665,7 +2599,6 @@ def link_evidence_to_entity(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     system_id, membership = _require_evidence_item_access(
         db, request.evidence_id, current_user, mutate=True
     )
@@ -2706,7 +2639,6 @@ def get_evidence_summary(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_evidence_system_access(db, system_id, current_user)
     records = _fetch_evidence_records(db, system_id)
     return _summarize_evidence(records, system_id, db)
@@ -2718,7 +2650,6 @@ def list_evidence(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_evidence_system_access(db, system_id, current_user)
     return _fetch_evidence_records(db, system_id)
 
@@ -2729,7 +2660,6 @@ def list_remediation_tasks(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     rows = db.execute(
         text(
@@ -2785,7 +2715,6 @@ def create_remediation_task(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, request.system_id, current_user, mutate=True)
     task_id, now = insert_remediation_task(db, request)
     db.commit()
@@ -2840,7 +2769,6 @@ def update_remediation_task(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     row = db.execute(
         text(
             "SELECT id, system_id, title, description, source_type, source_id, linked_risk_ids_json, "
@@ -2916,7 +2844,6 @@ def treat_risk(
     """A person accepts or mitigates an open finding, with the reason and the residual risk (ISO/IEC 42001 6.1.3, 8.3).
     Mitigation is recorded at once. Acceptance needs two people: this records it as pending, and a different person
     approves it (POST /risks/{id}/acceptance/approve) before the risk is accepted. A closed risk no longer blocks release."""
-    _ensure_tables(db)
     row = db.execute(text(_RISK_FOR_TREATMENT_SQL), {"id": risk_id}).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Risk not found")
@@ -3002,7 +2929,6 @@ def approve_risk_acceptance(
     db: Session = Depends(get_db),
 ):
     """The second person approves a pending acceptance. Only now is the risk accepted and the decision recorded, with both names."""
-    _ensure_tables(db)
     row, membership, pending = _pending_acceptance(db, risk_id, current_user)
     if str(pending.get("proposedById")) == str(current_user.user_id):
         raise HTTPException(status_code=403, detail="A different person must approve an acceptance you proposed")
@@ -3026,7 +2952,6 @@ def withdraw_risk_acceptance(
     db: Session = Depends(get_db),
 ):
     """The proposer or anyone else who may change the system withdraws a pending acceptance; the risk goes back to how it was."""
-    _ensure_tables(db)
     row, _, pending = _pending_acceptance(db, risk_id, current_user)
     previous = pending.get("previousStatus")
     status = previous if previous and previous not in CLOSED_RISK_STATUSES and previous != RISK_ACCEPTANCE_PENDING else "open"
@@ -3088,7 +3013,6 @@ def generate_audit_report(
     db: Session = Depends(get_db),
 ):
     """Generate and persist a governance audit report snapshot."""
-    _ensure_tables(db)
     if request.report_type == SYSTEM_ASSURANCE_REPORT:
         raise HTTPException(status_code=422, detail="Use a System Assurance Report preview to prepare this report type")
 
@@ -3633,7 +3557,6 @@ def preview_system_assurance_report(
     db: Session = Depends(get_db),
 ):
     """Persist the precise content a reviewer can approve."""
-    _ensure_tables(db)
     _require_system_access(db, body.system_id, current_user, mutate=True)
     if body.date_from > body.date_to:
         raise HTTPException(status_code=422, detail="The end date must be on or after the start date")
@@ -3675,7 +3598,6 @@ def approve_system_assurance_report(
     db: Session = Depends(get_db),
 ):
     """Approve the reviewed revision once and keep its stored content intact."""
-    _ensure_tables(db)
     row = _require_report_access(db, report_id, current_user)
     if row.report_type != SYSTEM_ASSURANCE_REPORT or row.org_id != _caller_org(http):
         raise HTTPException(status_code=404, detail="Report not found")
@@ -3755,7 +3677,6 @@ def get_report_overview(
     db: Session = Depends(get_db),
 ):
     """The report model for one reader: every section computed from the record now. Readable by any member."""
-    _ensure_tables(db)
     return _role_report_model(db, http, current_user, role, system_id, framework)
 
 
@@ -3771,7 +3692,6 @@ async def reword_report_briefing(
     from api.routes.packs import _ai_row, _stored_connection
     from src.application.services.report_briefing_service import briefing_with_model
 
-    _ensure_tables(db)
     model = await run_in_threadpool(_role_report_model, db, http, current_user, body.role, body.system_id, body.framework)
     row = await run_in_threadpool(_ai_row, db, _caller_org(http))
     if not row or not row["enabled"]:
@@ -3792,7 +3712,6 @@ def seal_role_report(
     the SHA-256 of their canonical form, so every download of this report comes from the same bytes."""
     from src.application.services.evidence_pack_service import manifest_digest
 
-    _ensure_tables(db)
     model = _role_report_model(db, http, current_user, body.role, body.system_id, body.framework)
     narrative = (body.narrative or "").strip() or None
     actor, now = _authenticated_actor(current_user), _utc_now_iso()
@@ -3817,7 +3736,6 @@ def seal_role_report(
 @router.get("/reports/snapshots", dependencies=[Depends(org_member)])
 def list_role_reports(http: Request, db: Session = Depends(get_db)):
     """Sealed role reports of the caller's organisation, newest first."""
-    _ensure_tables(db)
     rows = db.execute(
         text("SELECT id, title, report_type, system_id, sha256, approved_by, approved_at, created_at FROM governance_audit_reports "
              "WHERE org_id = :org AND report_type LIKE 'role:%' ORDER BY created_at DESC LIMIT 50"),
@@ -3838,7 +3756,6 @@ def list_audit_reports(
     db: Session = Depends(get_db),
 ):
     """List previously generated audit reports."""
-    _ensure_tables(db)
     membership = _require_system_access(db, system_id, current_user)
 
     conditions = ["system_id = :system_id", "(report_type <> :assurance_type OR (approved_at IS NOT NULL AND org_id = :org))"]
@@ -3873,7 +3790,6 @@ def get_audit_report(
     db: Session = Depends(get_db),
 ):
     """Get a specific audit report with full data snapshot."""
-    _ensure_tables(db)
 
     row = _require_report_access(db, report_id, current_user)
     if row.report_type == SYSTEM_ASSURANCE_REPORT and (row.org_id != _caller_org(http) or not row.approved_at):

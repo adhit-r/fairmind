@@ -230,7 +230,6 @@ def _node(db: Session, node_key: str) -> Optional[Any]:
 
 @public_router.post("/enroll")
 def enroll(body: Enroll, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     secret = body.enroll_secret.strip()
     row = None
     if len(secret) >= 20:
@@ -262,7 +261,6 @@ def enroll(body: Enroll, db: Session = Depends(get_db)):
 
 @public_router.post("/config")
 def config(body: NodeRequest, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     node = _node(db, body.node_key)
     if not node:
         return {"node_invalid": True}
@@ -301,7 +299,6 @@ def _service(r: Dict[str, Any]) -> Optional[str]:
 
 @public_router.post("/log")
 def log(body: LogRequest, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     node = _node(db, body.node_key)
     if not node:
         return {"node_invalid": True}
@@ -486,7 +483,6 @@ def agent_as_facts(db: Session, org: str) -> List[tuple]:
 
 @router.get("")
 def agent_status(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -519,7 +515,6 @@ class RulesBody(BaseModel):
 
 @router.put("/rules")
 def set_rules(body: RulesBody, http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -536,7 +531,6 @@ def set_rules(body: RulesBody, http: Request, db: Session = Depends(get_db), who
 
 @router.put("")
 def create_agent(http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     if not _row(db, org):
         db.execute(
@@ -549,7 +543,6 @@ def create_agent(http: Request, db: Session = Depends(get_db), who: Any = Depend
 
 @router.post("/secret")
 def new_secret(http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -589,7 +582,6 @@ def flags_file(base_url: str, os: str) -> str:
 def settings_file(os: Literal["macos", "windows"], http: Request, db: Session = Depends(get_db)):
     from config.settings import settings
 
-    hub._ensure_tables()
     if not _row(db, _caller_org(http)):
         raise HTTPException(status_code=409, detail="Set up the agent first")
     return {"filename": "osquery.flags", "flags": flags_file(settings.frontend_url, os)}
@@ -615,7 +607,6 @@ NEVER = ["Read your prompts, replies, files or screen", "Record keystrokes", "Se
 def new_notifier_secret(http: Request, db: Session = Depends(get_db), who: Any = Depends(org_mutator)):
     from config.settings import settings
 
-    hub._ensure_tables()
     org = _caller_org(http)
     row = _row(db, org)
     if not row:
@@ -650,7 +641,6 @@ def _client(db: Session, http: Request) -> Any:
 
 @notifier_router.post("/enroll")
 def notifier_enroll(body: NotifierEnroll, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     secret = body.secret.strip()
     row = None
     if len(secret) >= 20:
@@ -692,7 +682,6 @@ def _for_this_laptop(db: Session, client: Any, delivered: bool, limit: int) -> L
 
 @notifier_router.get("/messages")
 def notifier_messages(http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     client = _client(db, http)
     org = db.execute(text("SELECT name FROM organizations WHERE id::text = :org"), {"org": str(client[1])}).fetchone()
     out = {
@@ -708,7 +697,6 @@ def notifier_messages(http: Request, db: Session = Depends(get_db)):
 
 @notifier_router.post("/ack")
 def notifier_ack(body: NotifierAck, http: Request, db: Session = Depends(get_db)):
-    hub._ensure_tables()
     client = _client(db, http)
     if body.ids:
         db.execute(

@@ -34,7 +34,6 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _ensure_tables,
     _fetch_evidence_records,
     _fetch_latest_system_approval,
     _load_json_value,
@@ -369,7 +368,6 @@ def inspect_fairness_csv(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     try:
         return inspect_csv(_read_upload(file), _last_run_metadata(db, system_id))
@@ -410,7 +408,6 @@ def create_fairness_run(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_row(db, system_id)
     attribute_list = [a.strip() for a in attributes.split(",") if a.strip()]
@@ -498,7 +495,6 @@ def list_fairness_runs(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     rows = db.execute(
         text(
@@ -547,7 +543,6 @@ def get_clause_map(
 
     Scoped to the frameworks confirmed for the system; every framework while none are confirmed.
     """
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     system = _system_row(db, system_id)
     applicability, _ = _system_applicability(db, system_id)
@@ -571,7 +566,6 @@ def get_statement_of_applicability(
     """One framework's clauses for this system as Statement of Applicability CSV, from the same clause map."""
     if framework_key not in _catalogue()["frameworks"]:
         raise HTTPException(status_code=404, detail="Framework not found")
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     system = _system_row(db, system_id)
     frameworks = clause_map(_gate_payload(db, system_id, system.risk_tier), frameworks=[framework_key])["frameworks"]
@@ -590,7 +584,6 @@ def get_decision_seals(
     db: Session = Depends(get_db),
 ):
     """Every seal taken at a release decision, each verified against the evidence as it is now."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     return list_seals(db, system_id)
 
@@ -601,7 +594,6 @@ def get_release_gate(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     system = _system_row(db, system_id)
     return _gate_payload(db, system_id, system.risk_tier)
@@ -664,7 +656,6 @@ def get_estate_gates(
     db: Session = Depends(get_db),
 ):
     """The release gate of every system in the caller's org: verdict, confidence and checks, without explain and path."""
-    _ensure_tables(db)
     out = []
     # ponytail: N gate computations (~10 queries each); precompute on evidence write if estates pass ~100 systems.
     for row in _org_systems(db, http):
@@ -689,7 +680,6 @@ def get_estate_failed_runs(
 
     This counts runs that failed, not gate checks that were failing: the gate is worked out fresh on each read and is not stored.
     """
-    _ensure_tables(db)
     today = datetime.now(timezone.utc).date()
     first = today - timedelta(days=today.weekday(), weeks=FAILED_RUN_WEEKS - 1)
     weeks = {(first + timedelta(weeks=i)).isoformat(): 0 for i in range(FAILED_RUN_WEEKS)}
@@ -740,7 +730,6 @@ def get_estate_frameworks(
     frameworks inherits the plan's; a system that confirmed a list without a plan framework has opted out of it.
     One gate computation per system, shared by every framework it answers to.
     """
-    _ensure_tables(db)
     catalogue = _catalogue()["frameworks"]
     plan = [k for k in _plan_frameworks(db, _caller_org(http)) if k in catalogue]
     worst: Dict[str, Dict[str, str]] = {k: {} for k in plan}
@@ -797,7 +786,6 @@ def get_framework_systems(
     framework = _catalogue()["frameworks"].get(framework_key)
     if not framework:
         raise HTTPException(status_code=404, detail="Framework not found")
-    _ensure_tables(db)
     followed_by_plan = framework_key in _plan_frameworks(db, _caller_org(http))
     systems, unconfirmed, not_in_scope, inherited = [], 0, 0, 0
     for row in _org_systems(db, http):
@@ -877,7 +865,6 @@ def create_monitoring_run(
     db: Session = Depends(get_db),
 ):
     """Current production decisions against the latest fairness run: rate drift, impact ratio, score PSI."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_row(db, system_id)
     baseline = _latest_fairness_run(db, system_id)
@@ -969,7 +956,6 @@ def get_monitoring_policy(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     return _monitoring_policy(db, system_id)
 
@@ -982,7 +968,6 @@ def put_monitoring_policy(
     db: Session = Depends(get_db),
 ):
     """Cadence 1 to 2160 hours, drift window 2 to 10 snapshots; an omitted field keeps its current value."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     _system_row(db, system_id)
     current = _monitoring_policy(db, system_id)
@@ -1013,7 +998,6 @@ def list_monitoring_runs(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user)
     rows = db.execute(
         text("SELECT id, title, content_json, confidence, created_at FROM governance_evidence WHERE system_id = :id AND evidence_type = 'monitoring' AND source = 'fairmind.monitoring' ORDER BY created_at DESC LIMIT 20"),
@@ -1046,7 +1030,6 @@ def create_attestation(
     db: Session = Depends(get_db),
 ):
     """A named person states that a gate check is satisfied. Manual provenance: it attests, it never proves."""
-    _ensure_tables(db)
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_row(db, system_id)
     evidence_type, title = ATTESTABLE_CHECKS[body.check]
