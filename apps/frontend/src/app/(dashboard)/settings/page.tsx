@@ -70,7 +70,7 @@ const SECTIONS = [
   { id: 'audit-log', label: 'Audit log' },
   // Shown to platform admins only: approving a request creates a new organisation.
   { id: 'access-requests', label: 'Access requests' },
-  { id: 'platform-users', label: 'Platform users' },
+  { id: 'platform-users', label: 'User accounts' },
   { id: 'release-emails', label: 'Release emails' },
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
@@ -174,7 +174,7 @@ function PlatformUsersSection() {
   if (users.data.length === 0) return <Text color="secondary">No users found.</Text>
   return (
     <VStack gap={3}>
-      <Text color="secondary">Users are synced at sign-in. Roles are changed in the identity provider.</Text>
+      <Text color="secondary">Accounts in this organisation, newest 100, with sign-in status. Users are synced at sign-in; roles are changed in the identity provider.</Text>
       <Table<PlatformUser & Record<string, unknown>> data={users.data as (PlatformUser & Record<string, unknown>)[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />
     </VStack>
   )
