@@ -71,7 +71,7 @@ export default function WorkflowPage() {
   if (wf.error || wf.data?.id !== workflowId) {
     return (
       <div className="flex flex-col gap-4">
-        <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: 'Workflow' }]} />
+        <Crumbs items={[{ label: 'Runs', href: withPackSystem('/runs?tab=workflows', system) }, { label: 'Workflow' }]} />
         <ErrorNote message={`This workflow could not be loaded. ${wf.error ?? 'The requested workflow was not returned.'}`} onRetry={wf.reload} />
       </div>
     )
@@ -101,7 +101,7 @@ export default function WorkflowPage() {
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <Crumbs items={[{ label: 'Frameworks', href: withPackSystem('/compliance', system) }, { label: w.pack.name, href: withPackSystem(`/compliance/packs/${encodeURIComponent(w.pack.id)}`, system) }, { label: w.name }]} />
+      <Crumbs items={[{ label: 'Runs', href: withPackSystem('/runs', system) }, { label: 'Workflows', href: withPackSystem('/runs?tab=workflows', system) }, { label: w.pack.name, href: withPackSystem(`/compliance/packs/${encodeURIComponent(w.pack.id)}`, system) }, { label: w.name }]} />
       <Heading title={w.name} lead={w.description}>
         {target && <SystemLink id={target.id} name={target.name} />}
         {last && <Link href={`/compliance/runs/${last.id}`} className={BTN}>Open latest run</Link>}

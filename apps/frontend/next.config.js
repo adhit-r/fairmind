@@ -39,6 +39,11 @@ const nextConfig = {
       { source: '/tests', destination: '/runs?tab=evaluations', permanent: false },
       { source: '/admin/users', destination: '/settings?section=platform-users', permanent: false },
       { source: '/admin/audit-log', destination: '/settings?section=audit-log', permanent: false },
+      // Retired on 18 Dec 2026: packs moved to a Frameworks tab, workflows to a Runs tab. The system scope query carries over.
+      { source: '/compliance', has: [{ type: 'query', key: 'view', value: 'packs' }], destination: '/frameworks?tab=packs', permanent: false },
+      { source: '/compliance', has: [{ type: 'query', key: 'view', value: 'workflows' }], destination: '/runs?tab=workflows', permanent: false },
+      { source: '/compliance', has: [{ type: 'query', key: 'view', value: 'add' }], destination: '/frameworks#fx-all', permanent: false },
+      { source: '/compliance', destination: '/frameworks', permanent: false },
       // Older addresses for pages that now live in the new menu.
       { source: '/integrations', destination: '/discovery', permanent: false },
       { source: '/model-inventory', destination: '/systems', permanent: false },

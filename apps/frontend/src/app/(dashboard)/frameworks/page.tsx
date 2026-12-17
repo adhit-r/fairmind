@@ -2,19 +2,23 @@
 
 import '@/astryx/pages/frameworks.css'
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { Suspense, useMemo, useState, type ReactNode } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
+import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { useEstateFrameworks, type EstateFrameworks } from '@/lib/api/hooks/useEstate'
 import { useInstaller, useJourneys, type JourneySummary } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
+import { packSystem } from '@/lib/assurance/packScope'
 import { Bundles } from './Bundles'
+import { Packs } from './Packs'
 import { GROUP_LABEL, NEEDS_WORK, ReadinessBar, ReadinessLegend, groupOf, readinessCounts, type FrameworkGroup } from './parts'
 
 const href = (key: string, tab?: string) => `/frameworks/${encodeURIComponent(key)}${tab ? `?tab=${tab}` : ''}`
@@ -42,7 +46,7 @@ function scopeLine(f: Followed): string {
   return `Confirmed on ${f.confirmed ?? f.systems} system${(f.confirmed ?? f.systems) === 1 ? '' : 's'} · not in your plan`
 }
 
-export default function FrameworksPage() {
+function FrameworksView({ tabs }: { tabs: ReactNode }) {
   const journeys = useJourneys()
   const estate = useEstateFrameworks()
   const plan = usePlan()
@@ -94,6 +98,8 @@ export default function FrameworksPage() {
           </VStack>
           <Button variant="primary" label="Add a framework" href="#fx-all" />
         </HStack>
+
+        {tabs}
 
         {(failure || installer.failure) && <Banner status="error" title={failure || 'Install failed'} description={failure ? undefined : installer.failure ?? undefined} isDismissable onDismiss={() => setFailure(null)} />}
 
@@ -224,5 +230,44 @@ export default function FrameworksPage() {
         )}
       </VStack>
     </div>
+  )
+}
+
+function FrameworksTabs() {
+  const router = useRouter()
+  const params = useSearchParams()
+  const tab = params.get('tab') === 'packs' ? 'packs' : 'frameworks'
+  const setTab = (value: string) => {
+    const next = new URLSearchParams(params)
+    if (value === 'frameworks') next.delete('tab')
+    else next.set('tab', value)
+    router.push(`/frameworks${next.size ? `?${next}` : ''}`, { scroll: false })
+  }
+  const tabs = (
+    <TabList value={tab} onChange={setTab} hasDivider>
+      <Tab value="frameworks" label="Frameworks" />
+      <Tab value="packs" label="Packs" />
+    </TabList>
+  )
+  if (tab === 'frameworks') return <FrameworksView tabs={tabs} />
+  return (
+    <div className="fm-page">
+      <VStack gap={5}>
+        <VStack gap={1}>
+          <Heading level={1}>Frameworks</Heading>
+          <Text color="secondary">What your organisation follows, and how close each one is to audit-ready.</Text>
+        </VStack>
+        {tabs}
+        <Packs system={packSystem(params) || undefined} />
+      </VStack>
+    </div>
+  )
+}
+
+export default function FrameworksPage() {
+  return (
+    <Suspense fallback={<div className="fm-page"><Skeleton height={320} /></div>}>
+      <FrameworksTabs />
+    </Suspense>
   )
 }
