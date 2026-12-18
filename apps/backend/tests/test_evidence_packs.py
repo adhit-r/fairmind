@@ -177,6 +177,130 @@ def test_pack_carries_the_statement_of_applicability_risks_remediation_links_pol
     assert verify_manifest(detail["manifest"], detail["manifestHash"])["intact"]
 
 
+def _publish_policy(service, org_id, policy_id):
+    service.transition(org_id, policy_id, "author", "submit")
+    service.transition(org_id, policy_id, "reviewer", "approve")
+    return service.transition(org_id, policy_id, "publisher", "publish")
+
+
+def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_results():
+    import csv
+    import io
+
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-pack", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+    _system_with_attestation(client)  # The same policy applies, but this system is outside the pack.
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        fields = {
+            "name": "AI release policy",
+            "summary": "Every release requires an owner and approval.",
+            "rules": [
+                {"id": "owner", "title": "Named owner", "check": {"fact": "system.owner", "op": "exists"}},
+                {"id": "approval", "title": "Approved", "enforcement": "block",
+                 "check": {"fact": "approval.status", "op": "eq", "value": "approved"}},
+            ],
+        }
+        pid = service.create(org, "author", fields)["id"]
+        published = _publish_policy(service, org, pid)
+        service.acknowledge(org, pid, "private-reader")
+        run = service.enforce(org, policy_id=pid, system_id=sid)
+        assert run["passed"] == run["failed"] == 1
+        service.create(org, "author", {"name": "Never published"})
+        other = str(uuid.uuid4())
+        other_id = service.create(other, "author", fields)["id"]
+        _publish_policy(service, other, other_id)
+
+    pack = _pack(client, sid)
+    download = f"{GOV}/packs/{pack['id']}/download"
+    body = client.get(download).json()
+    manifest = body["manifest"]
+    assert verify_manifest(manifest, body["manifestHash"])["intact"]
+    [policy] = manifest["organisation"]["policies"]
+    assert policy["id"] == pid and policy["source"] == "policy_centre"
+    assert policy["name"] == fields["name"] and policy["version"] == 1
+    assert policy["approver"] == "reviewer" and policy["approved_at"] == published["approvedAt"]
+    assert policy["acknowledged_count"] == 1 and "private-reader" not in json.dumps(policy)
+    [version] = policy["versions"]
+    assert version["id"] and version["changed_by"] == "publisher" and version["published_at"] == policy["published_at"]
+    results = policy["rule_results"]
+    assert [(r["system_id"], r["run_id"], r["rule_id"], r["outcome"]) for r in results] == [
+        (sid, run["runId"], "approval", "fail"), (sid, run["runId"], "owner", "pass"),
+    ]
+    assert results[0]["enforcement"] == "block"
+
+    csv_body = client.get(download, params={"format": "csv"}).content.decode("utf-8-sig")
+    [row] = [r for r in csv.DictReader(io.StringIO(csv_body)) if r["section"] == "policies"]
+    assert row["id"] == pid and row["acknowledged_count"] == "1"
+    assert json.loads(row["versions"]) == [version] and json.loads(row["rule_results"]) == results
+    results[0]["outcome"] = "pass"
+    assert not verify_manifest(manifest, body["manifestHash"])["intact"]
+
+
+def test_policy_revisions_use_published_history_and_leave_existing_packs_frozen():
+    from database.governance_models import GovernancePolicy
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-history", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+
+    def get_policy(pack):
+        body = client.get(f"{GOV}/packs/{pack['id']}/download").json()
+        assert verify_manifest(body["manifest"], body["manifestHash"])["intact"]
+        [policy] = body["manifest"]["organisation"]["policies"]
+        return policy
+
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        pid = service.create(org, "author", {"name": "First", "body": "First release."})["id"]
+        _publish_policy(service, org, pid)
+        service.acknowledge(org, pid, "reader")
+        # A transitional legacy record must not double the current policy.
+        session.execute(GovernancePolicy.__table__.insert().values(id=pid, org_id=org, name="Legacy", framework="ISO42001"))
+        session.commit()
+        first = _pack(client, sid)
+        original = get_policy(first)
+        assert original["name"] == "First" and original["rule_results"] == []
+        service.transition(org, pid, "author", "revise")
+        service.update(org, pid, "author", {"name": "Second", "owner": "revision owner", "summary": "Draft wording"})
+        service.transition(org, pid, "author", "submit")
+        service.transition(org, pid, "second reviewer", "approve")
+
+        # Approval for v2 cannot be attributed to v1. Approval time is not
+        # stored in the immutable version, so it is unknown during revision.
+        interim = get_policy(_pack(client, sid))
+        assert interim == {**original, "approved_at": None}
+        service.transition(org, pid, "publisher", "publish")
+        later = get_policy(_pack(client, sid))
+        assert later["version"] == 2 and later["name"] == "Second"
+        assert later["approver"] == "second reviewer" and later["acknowledged_count"] == 0
+        assert [(v["version"], v["acknowledged_count"]) for v in later["versions"]] == [(1, 1), (2, 0)]
+        service.transition(org, pid, "author", "retire")
+        assert get_policy(_pack(client, sid))["status"] == "retired"
+        assert get_policy(first) == original
+
+
+def test_pack_refuses_an_inconsistent_published_policy_instead_of_omitting_it():
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-mismatch", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        pid = service.create(org, "author", {"name": "Published", "body": "Release rules."})["id"]
+        _publish_policy(service, org, pid)
+        session.execute(sql("UPDATE org_policies SET published_version = 2 WHERE id = :id"), {"id": pid})
+        session.commit()
+    res = client.post(f"{GOV}/packs", json={"title": "Inspection", "frameworks": ["ISO42001"], "system_ids": [sid]})
+    assert res.status_code == 409, res.text
+    assert client.get(f"{GOV}/packs").json() == []
+
+
 def test_share_token_public_fetch_wrong_token_expiry_and_revoke():
     client = _client("share")
     sid = _system_with_attestation(client)

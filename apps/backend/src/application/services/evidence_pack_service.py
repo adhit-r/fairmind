@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from src.application.services import ledger_service
 from src.application.services.clause_map_service import CATALOGUE_PATH, _csv_cell as _csv_text, clause_map
 from src.application.services.decision_seal_service import chain_head, entry_hash, evidence_records, list_seals
+from src.application.services.policy_export_service import published_policies
 
 MANIFEST_VERSION = 3
 SHARE_TTL = timedelta(days=30)
@@ -110,21 +111,29 @@ def _workflows() -> Dict[str, Dict[str, Any]]:
     return {w["id"]: w for w in json.loads(CATALOGUE_PATH.read_text(encoding="utf-8"))["workflows"]}
 
 
-def _organisation(db: Session, org_id: str) -> Dict[str, Any]:
+def _organisation(db: Session, org_id: str, system_ids: List[str]) -> Dict[str, Any]:
     params = {"org": org_id}
     workflows = _rows(db, _WORKFLOWS_SQL, params)
     for run in workflows:
         workflow = _workflows().get(run["workflow_id"]) or {}
         run.update(name=workflow.get("name"), common_control=workflow.get("commonControl"))
+    # Keep older governance records, preferring the Policy Centre snapshot
+    # if both stores have a publication with the same identifier.
+    policies = published_policies(db, org_id, system_ids)
+    published_ids = {p["id"] for p in policies}
     versions: Dict[str, List[Dict[str, Any]]] = {}
     for row in _rows(db, _POLICY_VERSIONS_SQL, params):
         versions.setdefault(row.pop("policy_id"), []).append(row)
+    policies.extend(
+        {**p, "versions": versions.get(p["id"], [])}
+        for p in _rows(db, _POLICIES_SQL, params) if p["id"] not in published_ids
+    )
     return {
         "attestations": _rows(
             db, "SELECT task_key, statement, reference, attested_by, created_at FROM plan_attestations WHERE org_id = :org ORDER BY created_at", params
         ),
         "workflows": workflows,
-        "policies": [{**p, "versions": versions.get(p["id"], [])} for p in _rows(db, _POLICIES_SQL, params)],
+        "policies": policies,
     }
 
 
@@ -172,7 +181,7 @@ def build_manifest(
     return {
         "version": MANIFEST_VERSION,
         "title": title,
-        "organisation": _organisation(db, org_id),
+        "organisation": _organisation(db, org_id, [s["id"] for s in systems]),
         "frameworks": frameworks,
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "createdBy": created_by,
@@ -209,6 +218,15 @@ def manifest_csv(manifest: Dict[str, Any]) -> str:
     """The pack as one CSV, a row per record with a section column, read from the same manifest the JSON pack holds,
     so every count and value matches it. Nested objects become dotted columns; lists are written as JSON."""
     rows: List[Dict[str, Any]] = []
+    if report := manifest.get("approvedReport"):
+        data = report["data"]
+        base = {"system_id": report["systemId"], "system_name": data["system"]["name"]}
+        sections = ("controls", "evidence", "findings")
+        metadata = {k: v for k, v in report.items() if k != "data"}
+        metadata["data"] = {k: v for k, v in data.items() if k not in sections}
+        rows.append({"section": "approvedReport", **base, **_flat(metadata)})
+        for section in sections:
+            rows.extend({"section": section, **base, **_flat(item)} for item in data.get(section, []))
     org = manifest.get("organisation") or {}
     for section in ("attestations", "workflows", "policies"):
         rows += [{"section": section, **_flat(r)} for r in org.get(section) or []]

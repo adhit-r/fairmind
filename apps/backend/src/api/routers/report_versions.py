@@ -33,10 +33,13 @@ from api.routes.ai_governance import (
     _require_system_access,
     _serialize_audit_report_row,
 )
-from api.routes.evidence_packs import PackCreateRequest, _require_org_mutator, create_pack, share_pack
+from api.routes.evidence_packs import _require_org_mutator, ensure_report_link_available, insert_pack
 from api.routes.reports import _export
 from config.auth import TokenData, get_current_active_user
 from database.connection import get_db
+from src.application.services.evidence_pack_service import clause_frameworks, is_expired, new_share_token
+from src.application.services.framework_catalog_service import CATALOGUE_STORE_KEYS
+from src.application.services.system_assurance_report import report_revision
 
 router = APIRouter(tags=["report-versions"], dependencies=[Depends(_enforce_org_scope)])
 
@@ -119,11 +122,21 @@ def list_deliveries(
     db: Session = Depends(get_db),
 ):
     row = _approved_version(db, http, report_id, current_user)
-    rows = db.execute(
-        text(f"SELECT {_COLUMNS} FROM report_deliveries WHERE org_id = :org AND report_id = :id ORDER BY created_at, id"),
-        {"org": row.org_id, "id": report_id},
-    ).fetchall()
-    return [_delivery(r) for r in rows]
+    rows = db.execute(text(
+        "SELECT d.*, p.share_token_hash IS NOT NULL AS has_link, p.share_expires_at "
+        "FROM report_deliveries d LEFT JOIN governance_evidence_packs p ON p.id = d.pack_id AND p.org_id = d.org_id "
+        "WHERE d.org_id = :org AND d.report_id = :id ORDER BY d.created_at, d.id"
+    ), {"org": row.org_id, "id": report_id})
+    deliveries = []
+    for record in rows:
+        delivery = _delivery(record)
+        if record.channel == "auditor_pack":
+            if not record.has_link:
+                delivery["status"] = "revoked"
+            elif is_expired(record.share_expires_at):
+                delivery["status"] = "expired"
+        deliveries.append(delivery)
+    return deliveries
 
 
 def _send_pdf(db: Session, row: Any, recipient: str, current_user: TokenData) -> Optional[str]:
@@ -217,20 +230,33 @@ def send_as_auditor_pack(
 ):
     row = _approved_version(db, http, report_id, current_user)
     _require_org_mutator(db, row.org_id, current_user)
-    framework = json.loads(row.data_json or "{}").get("framework", {}).get("key")
-    if not framework:
-        raise HTTPException(status_code=409, detail="This version names no framework to build a pack from")
-    pack = create_pack(PackCreateRequest(title=f"{row.title}: approved report", frameworks=[framework], system_ids=[row.system_id]), http, current_user, db)
-    share = share_pack(pack["id"], http, current_user, db)
-    # Opens of a pack are not recorded, so the delivery stays "shared" rather than waiting for one.
-    delivery_id, now = str(uuid.uuid4()), _now()
+    report = _serialize_audit_report_row(row)
+    if not row.sha256 or report_revision(row.title, report["config"], report["data"], row.narrative) != row.sha256:
+        raise HTTPException(status_code=409, detail="The approved report no longer matches its hash. Review a new version before sharing.")
+    key = report["data"].get("framework", {}).get("key")
+    framework = next((code for code, stored in CATALOGUE_STORE_KEYS.items() if stored == key), key)
+    if framework not in {f["key"] for f in clause_frameworks()}:
+        raise HTTPException(status_code=422, detail="This framework has no auditor pack mapping. Download the approved report instead.")
+
+    ensure_report_link_available(db, row.org_id, row.id)
+
+    # Standalone inspection packs use live records and a full organisation ledger.
+    # An approved report is a bounded snapshot. Use v2 canonical hashing without a ledger.
+    actor, now = _authenticated_actor(current_user), _now()
+    manifest = {
+        "version": 2, "title": f"{row.title}: approved report", "createdBy": actor, "createdAt": now,
+        "frameworks": [framework], "systems": [], "approvedReport": report,
+    }
+    share = new_share_token()
+    pack_id = insert_pack(db, row.org_id, [row.system_id], manifest, share=share)
+    delivery_id = str(uuid.uuid4())
     db.execute(
         text(
             "INSERT INTO report_deliveries (id, org_id, report_id, recipient, channel, status, pack_id, attempted_at, created_by, created_at) "
             "VALUES (:id, :org, :report, 'Auditor pack link', 'auditor_pack', 'shared', :pack, :now, :actor, :now)"
         ),
-        {"id": delivery_id, "org": row.org_id, "report": report_id, "pack": pack["id"], "now": now, "actor": _authenticated_actor(current_user)},
+        {"id": delivery_id, "org": row.org_id, "report": report_id, "pack": pack_id, "now": now, "actor": actor},
     )
     db.commit()
     created = db.execute(text(f"SELECT {_COLUMNS} FROM report_deliveries WHERE id = :id"), {"id": delivery_id}).one()
-    return {"delivery": _delivery(created), "packId": pack["id"], "token": share["token"], "expiresAt": share["expiresAt"]}
+    return {"delivery": _delivery(created), "packId": pack_id, "token": share["token"], "expiresAt": share["expiresAt"]}
