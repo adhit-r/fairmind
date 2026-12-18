@@ -7,3 +7,6 @@
 .fm-seal { display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--radius-element); background: var(--color-background-muted); }
 .fm-seal code { font-family: var(--font-family-code, ui-monospace, monospace); font-size: 12px; }
 @media (max-width: 800px) { .fm-dec-row { grid-template-columns: minmax(0, 1fr) auto; } .fm-dec-head, .fm-dec-row span:nth-child(2) { display: none; } }
+.fm-dec-none { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 90px 90px auto; cursor: default; }
+.fm-dec-none:hover { background: transparent; }
+@media (max-width: 800px) { .fm-dec-none { grid-template-columns: minmax(0, 1fr) auto; } .fm-dec-none > :nth-child(3), .fm-dec-none > span:nth-child(4) { display: none; } }

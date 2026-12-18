@@ -8,12 +8,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useOrg } from '@/context/OrgContext'
 import { useAIGovernance } from '@/lib/api/hooks/useAIGovernance'
 
-/** Persisted approval request and reviewer decision for one AI system. */
-export function ApprovalDecision({ systemId, systemOwner }: { systemId: string; systemOwner: string }) {
+/** Whether the signed-in person may request and record release decisions in this organization. */
+export function useCanDecide() {
   const { selectedOrg } = useOrg()
-  const canDecide = selectedOrg?.role === 'admin'
+  return selectedOrg?.role === 'admin'
     || selectedOrg?.role === 'owner'
     || selectedOrg?.permissions?.includes('model:write') === true
+}
+
+/** Persisted approval request and reviewer decision for one AI system. */
+export function ApprovalDecision({ systemId, systemOwner, onRequested }: { systemId: string; systemOwner: string; onRequested?: (requestId: string) => void }) {
+  const canDecide = useCanDecide()
   const {
     approvalLoading,
     getSystemApproval,
@@ -94,6 +99,7 @@ export function ApprovalDecision({ systemId, systemOwner }: { systemId: string; 
       const state = await requestSystemApproval(systemId, systemOwner)
       if (actionId === approvalRequestIdRef.current && approvalSystemIdRef.current === systemId) {
         setApprovalSnapshot({ systemId, state, loading: false, error: null })
+        if (state.request?.id) onRequested?.(state.request.id)
       }
     } catch (reason) {
       if (actionId === approvalRequestIdRef.current && approvalSystemIdRef.current === systemId) {
@@ -153,16 +159,16 @@ export function ApprovalDecision({ systemId, systemOwner }: { systemId: string; 
               Reject request
             </Button>
           </div>
-        ) : !approvalScopeLoading && canDecide && approvalState?.request?.status !== 'pending' ? (
+        ) : !approvalScopeLoading && canDecide && approvalState?.request?.status === 'rejected' ? (
           <Button
             type="button"
             disabled={approvalLoading || approvalSnapshot.loading}
             onClick={() => void submitApproval()}
             className="border border-[var(--fm-line)] bg-[var(--fm-ink)] font-semibold text-white"
           >
-            Submit for approval
+            Request a new decision
           </Button>
-        ) : !approvalScopeLoading ? (
+        ) : !approvalScopeLoading && !canDecide ? (
           <p className="text-sm font-bold text-[var(--fm-ink2)]">Read-only access. Approval actions require organization mutation permission.</p>
         ) : null}
       </div>
