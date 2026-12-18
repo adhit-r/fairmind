@@ -29,6 +29,7 @@ import {
 } from '@/lib/api/hooks/useGovernanceAssurance'
 import { useSystemSeals } from '@/astryx/data/evidence'
 
+import Link from 'next/link'
 import { EvidenceUploader } from './components/EvidenceUploader'
 import { EvidenceDetailDrawer } from './components/EvidenceDetailDrawer'
 import { EVIDENCE_GRID_HREF, EvidenceGrid } from './EvidenceGrid'
@@ -142,7 +143,7 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
 
   const [search, setSearch] = useState('')
   const [adding, setAdding] = useState(false)
-  const [saved, setSaved] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ id: string; systemId: string; title: string } | null>(null)
   const selected = evidenceId ? data.find((item) => item.systemId === selectedSystem.id && item.id === evidenceId) : null
   const openedFromList = useRef(false)
 
@@ -219,8 +220,8 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
   ]
 
   const handleCollect = async (params: Parameters<typeof collectEvidence>[0]) => {
-    await collectEvidence(params)
-    setSaved(`${params.title || params.type} added to ${selectedSystem.name}.`)
+    const item = await collectEvidence(params)
+    setSaved({ id: item.id, systemId: item.systemId, title: `${params.title || params.type} added to ${selectedSystem.name}.` })
     void seal.reload()
   }
 
@@ -287,7 +288,8 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
           </dl>
         </section>
 
-        {saved && <Banner status="success" title={saved} isDismissable onDismiss={() => setSaved(null)} />}
+        {saved?.systemId === selectedSystem.id && <Banner status="success" title={saved.title} isDismissable onDismiss={() => setSaved(null)}
+          description={<Link className="underline" href={evidenceRecordHref(saved.systemId, saved.id)} onClick={() => { openedFromList.current = true }}>Open saved evidence</Link>} />}
         {!loading && !error && !summaryAvailable && <Banner status="warning" title="Evidence gap summary unavailable" />}
         {summaryAvailable && summary.missingSignals.length > 0 && (
           <Banner status="warning" title="Evidence gaps reported" description={summary.missingSignals.join(', ')} />

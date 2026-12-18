@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { releaseCheckForEvidence } from '@/lib/assurance/evidenceLinks'
 import { IconTrash, IconX } from '@tabler/icons-react'
 
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -150,6 +151,8 @@ export function EvidenceDetailDrawer({
   if (!evidence) return null
 
   const displayTitle = evidence.title || evidence.type
+  const check = releaseCheckForEvidence(evidence.type)
+  const systemPath = `/systems/${encodeURIComponent(evidence.systemId)}`
   const matchingControls = controlOptions.filter((control) => {
     const query = controlQuery.trim().toLowerCase()
     return !query || `${control.externalId} ${control.title}`.toLowerCase().includes(query)
@@ -165,8 +168,12 @@ export function EvidenceDetailDrawer({
                 {displayTitle}
               </SheetTitle>
               <SheetDescription>
-                AI system · <Link className="underline" href={`/systems/${encodeURIComponent(evidence.systemId)}`}>{systemName}</Link>
+                AI system · <Link className="underline" href={systemPath}>{systemName}</Link>
               </SheetDescription>
+              <nav className="flex flex-wrap gap-3 text-[13px]" aria-label="Evidence context">
+                {check && <Link className="underline" href={`${systemPath}?stage=assess#check-${check}`}>View current {check.replaceAll('_', ' ')} check</Link>}
+                <Link className="underline" href={`${systemPath}?tab=requirements`}>View system requirements</Link>
+              </nav>
               <p className="m-0 text-[12px]">Evidence ID · <code className="break-all">{evidence.id}</code></p>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Pill>{evidence.type}</Pill>

@@ -355,6 +355,7 @@ export interface MonitoringRunResult {
 
 export interface DecisionSeal {
   id: string
+  decisionId?: string | null
   requestId: string
   decision: 'approved' | 'rejected'
   chainHead: string

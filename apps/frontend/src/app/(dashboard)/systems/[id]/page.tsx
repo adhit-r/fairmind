@@ -162,6 +162,12 @@ function SystemFileBody({ id }: { id: string }) {
   const [railOpen, setRailOpen] = useState(false)
   const isNarrow = useMediaQuery('(max-width: 1024px)')
 
+  useEffect(() => {
+    if (!gateSystemId || urlStage !== 'assess' || tab !== 'file') return
+    const anchor = window.location.hash.slice(1)
+    if (anchor.startsWith('check-')) document.getElementById(anchor)?.focus()
+  }, [gateSystemId, tab, urlStage])
+
   // An evaluation page links here with #target when the model is not connected yet.
   useEffect(() => {
     if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
@@ -622,7 +628,7 @@ function SystemFileBody({ id }: { id: string }) {
                 {visibleChecks.map((c) => {
                   const cell = checkCell(c)
                   return (
-                    <li key={c.key} className="fm-sf-check" data-state={cell}>
+                    <li key={c.key} id={`check-${c.key}`} tabIndex={-1} className="fm-sf-check" data-state={cell}>
                       <div>
                         <h3>{c.label}</h3>
                         {c.evidenceClass && <p>{classLabel(c.evidenceClass)}{c.stale ? ' · Out of date' : ''}</p>}

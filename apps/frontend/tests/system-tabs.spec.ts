@@ -85,7 +85,7 @@ test.describe('System page tabs', () => {
     await tabs.getByRole('button', { name: 'Record' }).click()
     await expect(page).toHaveURL('/systems/sys-a?tab=record')
     await expect(grid).toBeHidden()
-    await expect(page.getByRole('region', { name: 'Sealed decisions' }).getByText('abcdef012345')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Sealed decisions' }).getByText('abcdef012345', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Approval decisions' }).getByText('Approved')).toBeVisible()
     await page.reload()
     await expect(page.getByRole('region', { name: 'Approval decisions' }).getByText('· approver')).toBeVisible()
@@ -111,6 +111,8 @@ test.describe('System page tabs', () => {
     const record = page.getByRole('dialog', { name: evidenceTitle })
     await expect(record.getByText(originalEvidence, { exact: true })).toBeVisible()
     await page.reload()
+    await expect(record.getByRole('link', { name: 'View current fairness check' })).toHaveAttribute('href', '/systems/sys-a?stage=assess#check-fairness')
+    await expect(record.getByRole('link', { name: 'View system requirements' })).toHaveAttribute('href', '/systems/sys-a?tab=requirements')
     await expect(record.getByRole('link', { name: systemName })).toHaveAttribute('href', `/systems/${systemId}`)
     await page.goBack()
     await expect(openEvidence).toHaveAttribute('href', source)
@@ -140,6 +142,24 @@ test.describe('System page tabs', () => {
     await retestLink.click()
     await expect(page).toHaveURL(retestUrl)
     await expect(page.getByRole('region', { name: 'Recorded result' }).getByText(retestSummary)).toBeVisible()
+  })
+
+  test('the record distinguishes later additions from changes to sealed evidence', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/systems/sys-a/seals**', route => json(route, [
+      { ...seal, decisionId: 'decision-1', verification: { ...seal.verification, addedSince: 2 } },
+      { ...seal, id: 'broken', verification: { status: 'broken', addedSince: 1, changed: ['ev-changed'], missing: ['ev-removed'] } },
+    ]))
+    await page.goto('/systems/sys-a?tab=record')
+    const records = page.getByRole('region', { name: 'Sealed decisions' })
+    const intact = records.getByRole('listitem').filter({ hasText: 'Intact' })
+    await expect(intact).toContainText('3 sealed · 2 added later')
+    await intact.getByText('Decision identifiers and evidence hash').click()
+    await expect(intact.getByText('Request req-1 · Decision decision-1')).toBeVisible()
+    const broken = records.getByRole('listitem').filter({ hasText: 'Broken' })
+    await expect(broken).toContainText('3 sealed · 1 added later · 1 changed, 1 missing')
+    await broken.getByText('Decision identifiers and evidence hash').click()
+    await expect(broken.getByText('Changed records · ev-changed')).toBeVisible()
+    await expect(broken.getByText('Missing records · ev-removed')).toBeVisible()
   })
 
   test('a green gate still shows a pending decision and separates attestations from proof', async ({ page }) => {

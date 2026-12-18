@@ -1,5 +1,6 @@
 'use client'
 
+import { releaseCheckForEvidence } from '@/lib/assurance/evidenceLinks'
 import { useId, useRef, useState } from 'react'
 import { IconX } from '@tabler/icons-react'
 
@@ -33,14 +34,6 @@ const GATE_TYPES = [
   { check: 'human_oversight', label: 'Human oversight' },
 ]
 
-// A copy of GATE_CHECKS in fairness_run_service.py (no endpoint serves it): the gate lower-cases a record's type and counts it for the check that lists it.
-const GATE_CHECK_TYPES: Record<string, string[]> = {
-  fairness: ['fairness_test'],
-  data_governance: ['data', 'dataset', 'data_governance', 'data_lineage', 'provenance', 'training_data'],
-  human_oversight: ['human_oversight', 'policy', 'oversight', 'approval_policy'],
-  monitoring: ['monitoring', 'monitoring_snapshot', 'drift'],
-  environmental: ['environmental', 'environmental_assessment'],
-}
 // The newest record wins a check, so a manual one would shadow these measured records.
 const MEASURED_ROUTE: Record<string, string> = {
   fairness: 'Fairness evidence comes from a fairness test. Run one on the system file.',
@@ -53,7 +46,7 @@ export function otherTypeHint(type: string): { text: string; blocked: boolean } 
   const t = type.trim().toLowerCase()
   // the server refuses an uploaded run (ai_governance._reject_record_only_type): only running the evaluation records one
   if (t === 'evaluation_run') return { text: 'Evaluation runs are recorded by running the evaluation from the catalogue.', blocked: true }
-  const check = Object.keys(GATE_CHECK_TYPES).find((key) => GATE_CHECK_TYPES[key].includes(t))
+  const check = releaseCheckForEvidence(t)
   if (check && MEASURED_ROUTE[check]) return { text: MEASURED_ROUTE[check], blocked: true }
   const label = GATE_TYPES.find((g) => g.check === check)?.label
   if (label) return { text: `Counts toward the release gate's ${label} check as manual evidence.`, blocked: false }
