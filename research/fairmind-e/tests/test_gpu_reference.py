@@ -38,9 +38,23 @@ class GpuReferenceTest(unittest.TestCase):
              "started_at": f"{start}", "ended_at": f"{start + 10}", "workload_id": "w",
              "run_id": "r1", "duration_seconds": "10"},
         ]
-        rows = gpu_reference.compare(samples, runs)
+        rows = gpu_reference.compare({"0": samples}, runs)
         self.assertEqual(len(rows), 1)
         self.assertAlmostEqual(float(rows[0]["pct_error"]), 10.0, places=1)
+
+    def test_multi_gpu_log_sums_each_gpu(self) -> None:
+        lines = [f"2026/12/06 10:00:{s:02d}.000, {i}, {w:.2f}"
+                 for s in range(0, 11) for i, w in (("0", 70.0), ("1", 10.0))]
+        by_gpu = gpu_reference.parse_log_by_gpu(lines)
+        self.assertEqual(sorted(by_gpu), ["0", "1"])
+        start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+        runs = [{"measurement_method": "codecarbon", "codecarbon_gpu_kwh": f"{80 * 10 / 3_600_000}",
+                 "started_at": f"{start}", "ended_at": f"{start + 10}", "workload_id": "w",
+                 "run_id": "r1", "duration_seconds": "10"}]
+        row = gpu_reference.compare(by_gpu, runs)[0]
+        self.assertEqual(row["n_gpus"], "2")
+        self.assertAlmostEqual(float(row["pct_error"]), 0.0, places=2)
+        self.assertAlmostEqual(float(row["reference_gpu0_kwh"]), 70 * 10 / 3_600_000, places=9)
 
 
 if __name__ == "__main__":
