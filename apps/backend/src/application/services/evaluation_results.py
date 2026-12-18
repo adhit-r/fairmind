@@ -91,7 +91,7 @@ def _fairness_drift(c: dict) -> Verdict:
         return "insufficient", "The run predates impact-ratio drift; run monitoring again"
     compared = [a for a in attrs if a.get("impact_ratio_change") is not None]
     if not compared:
-        return "insufficient", f"Impact ratio not measurable: fewer than two groups of {MIN_GROUP_SIZE} rows in the reference or this run"
+        return "insufficient", f"Impact ratio needs matching groups with at least two groups of {MIN_GROUP_SIZE} or more rows in both runs"
     worst = max(compared, key=lambda a: a["impact_ratio_change"])
     status = worst_status(["failed" if a["impact_ratio_change"] >= RATE_DRIFT_THRESHOLD else "passed" for a in compared]
                           + ["insufficient"] * (len(attrs) - len(compared)))

@@ -207,12 +207,19 @@ def cmd_test(args: argparse.Namespace, factory: ClientFactory, out: Callable[[st
 def render_monitoring(run: Dict[str, Any]) -> str:
     result = run["result"]
     base = result["baseline"]
+    drift = result.get("drift_status")
+    if drift == "drifting":
+        verdict = "Drift detected"
+    elif drift == "stable" and base.get("present"):
+        verdict = "Stable against the baseline" if result["all_checks_pass"] else "Disparity outside thresholds"
+    else:
+        verdict = "Drift unknown" if result["all_checks_pass"] else "Outside thresholds, drift unknown"
     lines = [
-        f"{'Stable against the baseline' if result['all_checks_pass'] else 'Drift or disparity outside thresholds'}  "
+        f"{verdict}  "
         f"{result['rows']} rows  overall score PSI {('%.3f' % result['overall_psi']) if result.get('overall_psi') is not None else 'n/a'}  "
         f"baseline {'present' if base.get('present') else 'none (run a fairness test first)'}  evidence {run['evidenceId']}",
         "",
-        f"  {'attribute':<14}{'max rate drift':>15}{'impact ratio':>13}{'worst PSI':>11}",
+        f"  {'attribute':<14}{'max rate drift':>15}{'impact ratio':>13}{'ratio change':>14}{'worst PSI':>11}",
     ]
     for attr in result["attributes"]:
         checks = attr["checks"]
@@ -220,8 +227,8 @@ def render_monitoring(run: Dict[str, Any]) -> str:
             if value is None:
                 return f"{'n/a':>{width}}"
             return f"{value:.3f}{'' if ok in (None, True) else '!'}".rjust(width)
-        lines.append(f"  {attr['attribute']:<14}" + cell(attr.get("max_rate_drift"), checks.get("selection_rate_stable"), 15) + cell(attr["disparate_impact_ratio"], checks.get("disparate_impact"), 13) + cell(attr.get("worst_psi"), checks.get("score_stable"), 11))
-    lines += ["", "  ! marks a check outside its threshold (rate drift above 0.05, impact ratio below 0.80, PSI at or above 0.10)", "", render_gate(run["gate"])]
+        lines.append(f"  {attr['attribute']:<14}" + cell(attr.get("max_rate_drift"), checks.get("selection_rate_stable"), 15) + cell(attr["disparate_impact_ratio"], checks.get("disparate_impact"), 13) + cell(attr.get("impact_ratio_change"), checks.get("impact_ratio_stable"), 14) + cell(attr.get("worst_psi"), checks.get("score_stable"), 11))
+    lines += ["", "  ! marks a check outside its threshold (rate drift or ratio change at or above 0.05, impact ratio below 0.80, PSI at or above 0.10)", "", render_gate(run["gate"])]
     return "\n".join(lines)
 
 

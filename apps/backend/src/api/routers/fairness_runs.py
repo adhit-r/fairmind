@@ -61,6 +61,7 @@ from src.application.services.fairness_run_service import (
     gate_check,
     gate_explain,
     inspect_csv,
+    monitoring_drift_status,
     path_forward,
     release_gate,
     run_fairness,
@@ -909,7 +910,7 @@ def create_monitoring_run(
 
 
 def _watch(db: Session, system_id: str) -> Dict[str, Any]:
-    """Count consecutive drifting snapshots; open one finding when they reach the policy window.
+    """Count consecutive failed checks and report measured drift separately.
 
     Never opens a second finding while one from the watch is still open, and never closes one.
     """
@@ -919,10 +920,12 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
         {"id": system_id},
     ).fetchall()
     snapshots = [(row[0], json.loads(row[1] or "{}")) for row in rows]
-    consecutive = 0
+    consecutive = drifting = 0
     for _, content in snapshots:
         if content.get("all_checks_pass") is not False:
             break
+        if drifting == consecutive and monitoring_drift_status(content.get("attributes") or []) == "drifting":
+            drifting += 1
         consecutive += 1
     open_finding = db.execute(
         text("SELECT id FROM governance_risks WHERE system_id = :id AND source = :source AND status NOT IN :closed ORDER BY created_at DESC LIMIT 1").bindparams(bindparam("closed", expanding=True)),
@@ -931,6 +934,8 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
     finding_id, opened = (open_finding[0] if open_finding else None), False
     if finding_id is None and consecutive >= policy["driftWindow"]:
         latest_id, latest = snapshots[0]
+        sustained_drift = drifting >= policy["driftWindow"]
+        title = "Sustained drift" if sustained_drift else "Repeated monitoring failures"
         failing = [a for a in latest.get("attributes", []) if not all((a.get("checks") or {}).values())]
         names = ", ".join(a.get("attribute", "") for a in failing) or "monitored attributes"
         metrics = "; ".join(
@@ -946,17 +951,20 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
                 "VALUES (:id, :system_id, :title, :severity, :status, :description, :mitigation, :likelihood, :risk_score, :source, :categories_json, :metadata_json, :created_at, :updated_at)"
             ),
             {
-                "id": finding_id, "system_id": system_id, "title": f"Sustained drift on {names}", "severity": "high", "status": "open",
+                "id": finding_id, "system_id": system_id, "title": f"{title} on {names}", "severity": "high", "status": "open",
                 "description": f"The last {consecutive} monitoring snapshots all fall outside thresholds. Latest: {metrics}.",
                 "mitigation": "Find what changed in the production population or the model, retrain or recalibrate, then record a fresh fairness run and monitoring snapshot.",
                 "likelihood": "likely", "risk_score": _risk_score("high", "likely"), "source": WATCH_SOURCE,
-                "categories_json": json.dumps(["monitoring", "drift"]),
+                "categories_json": json.dumps(["monitoring", "drift"] if sustained_drift else ["monitoring"]),
                 "metadata_json": json.dumps({"watch": True, "window": policy["driftWindow"], "snapshot_ids": [sid for sid, _ in snapshots[:consecutive]], "latest_snapshot_id": latest_id}),
                 "created_at": now, "updated_at": now,
             },
         )
         db.commit()
-    return {"policy": policy, "consecutiveDrifting": consecutive, "findingId": finding_id, "findingOpened": opened}
+    return {
+        "policy": policy, "consecutiveDrifting": drifting, "consecutiveOutsideThresholds": consecutive,
+        "findingId": finding_id, "findingOpened": opened,
+    }
 
 
 def _fmt(value: Any) -> str:
@@ -1027,6 +1035,7 @@ def list_monitoring_runs(
         out.append({
             "evidenceId": row[0], "title": row[1], "rows": content.get("rows"), "allChecksPass": content.get("all_checks_pass"),
             "overallPsi": content.get("overall_psi"),
+            "driftStatus": monitoring_drift_status(content.get("attributes") or []),
             "attributes": [{"attribute": a.get("attribute"), "disparateImpactRatio": a.get("disparate_impact_ratio"), "maxRateDrift": a.get("max_rate_drift"), "worstPsi": a.get("worst_psi"), "checks": a.get("checks")} for a in content.get("attributes", [])],
             "confidence": row[3], "createdAt": row[4],
         })

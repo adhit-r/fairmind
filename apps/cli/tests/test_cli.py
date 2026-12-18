@@ -139,6 +139,25 @@ def test_systems_lists_what_the_key_can_see(monkeypatch):
     assert code == EXIT_GO and "Loan scoring" in text and "s1" in text
 
 
+@pytest.mark.parametrize("status,present,expected", [
+    (None, False, "Drift unknown"),
+    ("unknown", True, "Drift unknown"),
+    ("stable", True, "Stable against the baseline"),
+])
+def test_monitor_does_not_claim_stability_without_comparison(tmp_path, monkeypatch, status, present, expected):
+    csv = tmp_path / "d.csv"
+    csv.write_text("gender,approved\nF,1\nM,1\n")
+    result = {"rows": 2, "all_checks_pass": True, "baseline": {"present": present}, "attributes": []}
+    if status:
+        result["drift_status"] = status
+    response = {"evidenceId": "m1", "gate": GATE, "result": result}
+    code, text, _ = run_cli(["monitor", "--system", "s", "--file", str(csv), "--attributes", "gender", "--prediction", "approved", "--api-key", "k"],
+                            lambda _: httpx.Response(200, json=response), monkeypatch=monkeypatch)
+    assert code == EXIT_GO and expected in text
+    if status != "stable":
+        assert "Stable against the baseline" not in text
+
+
 def test_monitor_posts_the_snapshot_and_reports_drift(tmp_path, monkeypatch):
     csv = tmp_path / "d.csv"; csv.write_text("gender,approved,score\nF,1,0.7\nM,0,0.2\n")
     seen = {}

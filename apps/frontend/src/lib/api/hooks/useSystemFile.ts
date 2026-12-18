@@ -93,7 +93,7 @@ export interface GateCheck {
   evidenceId: string | null
   /** Records that still cause this check to fail. Its newest record (evidenceId) can be a pass. */
   failureEvidenceIds?: string[]
-  detail: { all_checks_pass?: boolean | null; rows?: number; attributes?: string[] } | null
+  detail: { all_checks_pass?: boolean | null; drift_status?: DriftStatus; rows?: number; attributes?: string[] } | null
   /** The provenance class of the record the check read; null when nothing current is on file. Absent in payloads older than the field. */
   evidenceClass?: string | null
   /** The monitoring snapshot is older than its cadence allows; the check reads open. */
@@ -286,11 +286,14 @@ export interface FairnessRunResult {
   gate: ReleaseGate
 }
 
+export type DriftStatus = 'stable' | 'drifting' | 'unknown'
+
 export interface MonitoringRunSummary {
   evidenceId: string
   title: string
   rows: number | null
   allChecksPass: boolean | null
+  driftStatus?: DriftStatus
   overallPsi: number | null
   attributes: Array<{ attribute: string; disparateImpactRatio: number; maxRateDrift: number | null; worstPsi: number | null; checks: Record<string, boolean> }>
   confidence: number
@@ -314,6 +317,7 @@ export interface MonitoringPolicy {
 export interface MonitoringWatch {
   policy: MonitoringPolicy
   consecutiveDrifting: number
+  consecutiveOutsideThresholds?: number
   findingId: string | null
   findingOpened: boolean
 }
@@ -325,6 +329,7 @@ export interface MonitoringRunResult {
   result: {
     rows: number
     all_checks_pass: boolean
+    drift_status?: DriftStatus
     overall_psi: number | null
     evidence_confidence: number
     baseline: { present: boolean; rows: number | null }

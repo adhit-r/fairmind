@@ -4,6 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import type { MonitoringPolicy, MonitoringRunSummary } from '@/lib/api/hooks/useSystemFile'
 import type { LiveRunSummary } from '@/lib/api/hooks/usePacks'
+import { snapshotStatus } from '@/lib/monitoring'
 import { cn } from '@/lib/utils'
 
 const CADENCES = [
@@ -58,13 +59,13 @@ jobs:
 `
 }
 
-const SNAPSHOT_CHECKS: Record<string, string> = { disparate_impact: 'impact ratio', selection_rate_stable: 'selection-rate drift', score_stable: 'score drift' }
+const SNAPSHOT_CHECKS: Record<string, string> = { disparate_impact: 'impact ratio', selection_rate_stable: 'selection-rate drift', impact_ratio_stable: 'impact-ratio drift', score_stable: 'score drift' }
 
 /** A snapshot's bar label: the lowest impact ratio, then the checks it actually failed, which may be drift rather than the ratio. */
-export function snapshotLabel(run: Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes'>, ratio: number | null): string {
+export function snapshotLabel(run: Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes' | 'driftStatus'>, ratio: number | null): string {
   const lead = `Lowest impact ratio ${ratio === null ? 'not available' : ratio.toFixed(2)}`
   if (run.allChecksPass === null) return `${lead}, check result not recorded`
-  if (run.allChecksPass) return `${lead}, all checks within thresholds`
+  if (run.allChecksPass) return `${lead}, ${snapshotStatus(run.driftStatus, run.allChecksPass).toLowerCase()}`
   const failing = run.attributes.flatMap((a) => Object.entries(a.checks ?? {}).filter(([, ok]) => !ok).map(([k]) => `${a.attribute} ${SNAPSHOT_CHECKS[k] ?? k.replace(/_/g, ' ')}`))
   return `${lead}, outside thresholds: ${failing.length ? failing.join(', ') : 'at least one check'}`
 }
@@ -178,7 +179,8 @@ export function WatchPanel({
     const ratio = r.attributes.length ? Math.min(...r.attributes.map((a) => a.disparateImpactRatio)) : null
     return {
       at: r.createdAt,
-      ok: r.allChecksPass !== false,
+      failed: r.allChecksPass === false,
+      stable: r.allChecksPass === true && r.driftStatus === 'stable',
       ratio,
       label: snapshotLabel(r, ratio),
       drift: r.attributes.reduce<number | null>((m, a) => (a.maxRateDrift === null || a.maxRateDrift === undefined ? m : Math.max(m ?? 0, a.maxRateDrift)), null),
@@ -216,7 +218,7 @@ export function WatchPanel({
           <div className="text-[13.5px] font-semibold">Watch</div>
           <div className="text-[12px] text-[var(--fm-ink2)]">
             {latest ? (
-              <>Last snapshot {age(latest.createdAt)}{stale && <> · <span className="font-semibold text-[#b4232c]">stale</span>, the gate no longer counts it as proven</>}</>
+              <>Last snapshot {age(latest.createdAt)} · {snapshotStatus(latest.driftStatus, latest.allChecksPass)}{stale && <> · <span className="font-semibold text-[#b4232c]">stale</span>, the gate no longer counts it as proven</>}</>
             ) : (
               'No snapshot yet. Once one arrives the gate expects the next within one and a half cadences.'
             )}
@@ -239,9 +241,9 @@ export function WatchPanel({
               <div key={t.at} className="grid w-[58px] shrink-0 justify-items-center gap-0.5 text-[11.5px] tabular-nums">
                 <svg width="28" height="40" viewBox="0 0 28 40" role="img" aria-label={t.label}>
                   <rect x="0" y="0" width="28" height="40" rx="4" fill="var(--fm-line)" />
-                  <rect x="0" y={40 - 40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} width="28" height={40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} rx="4" fill={t.ok ? '#1f7a4d' : '#b4232c'} />
+                  <rect x="0" y={40 - 40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} width="28" height={40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} rx="4" fill={t.failed ? '#b4232c' : t.stable ? '#1f7a4d' : 'var(--fm-ink3)'} />
                 </svg>
-                <span className={cn('font-medium', !t.ok && 'text-[#b4232c]')}>{t.ratio === null ? 'n/a' : t.ratio.toFixed(2)}</span>
+                <span className={cn('font-medium', t.failed && 'text-[#b4232c]')}>{t.ratio === null ? 'n/a' : t.ratio.toFixed(2)}</span>
                 <span className="text-[var(--fm-ink2)]">{t.drift === null ? 'n/a' : t.drift.toFixed(3)}</span>
                 <span className="text-[var(--fm-ink3)]">{shortDate(t.at)}</span>
               </div>
@@ -254,9 +256,9 @@ export function WatchPanel({
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[13px] font-semibold">Schedule it</div>
+            <div className="text-[13px] font-semibold">Schedule snapshots with GitHub Actions</div>
             <div className="text-[12px] text-[var(--fm-ink2)]">
-              Your side pushes the snapshot; FairMind stores no credentials. {policy.driftWindow} drifting snapshots in a row open a finding.
+              Your workflow sends snapshots. Setting the expected cadence alone does not schedule uploads. {policy.driftWindow} consecutive snapshots outside thresholds open a finding.
             </div>
           </div>
           <button type="button" onClick={() => void copy()} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">

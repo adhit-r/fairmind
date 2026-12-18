@@ -243,7 +243,9 @@ async def _monitoring_snapshot(db: Session, org_id: str, system_id: str) -> tupl
     )
     db.commit()
     _watch(db, system_id)  # sustained drift opens a finding, as for a person's snapshot
-    verdict = "within thresholds" if result.get("all_checks_pass") else "drifting"
+    verdict = "within thresholds" if result["all_checks_pass"] else "outside thresholds"
+    if result["drift_status"] == "unknown":
+        verdict += ", drift unknown without a comparable fairness baseline"
     return evidence_id, f"Took a monitoring snapshot of {result['rows']} decisions; {verdict}"
 
 

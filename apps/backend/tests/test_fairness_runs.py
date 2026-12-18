@@ -363,6 +363,23 @@ def test_a_selection_rate_change_of_exactly_the_threshold_is_drift():
     assert out["attributes"][0]["max_rate_drift"] == 0.05 and out["attributes"][0]["checks"]["selection_rate_stable"] is False
 
 
+def test_monitoring_needs_comparable_groups_to_claim_stability():
+    from src.application.services.fairness_run_service import run_monitoring
+
+    data = ("group,pred\n" + "a,0\na,1\nb,0\nb,1\n" * 50).encode()
+
+    def measure(group, rates):
+        baseline = {"attributes": [{"attribute": group, "selection_rates": rates, "groups": {g: 100 for g in rates}}]}
+        return run_monitoring(data, attributes=["group"], prediction="pred", baseline=baseline)
+
+    assert measure("region", {"a": 0.5, "b": 0.5})["drift_status"] == "unknown"
+    assert measure("group", {"a": 0.5, "c": 0.5})["drift_status"] == "unknown"
+    assert measure("group", {"a": 0.5, "b": 0.5})["drift_status"] == "stable"
+    # The two rates each move less than 0.05, but their ratio shifts by more than 0.05.
+    assert measure("group", {"a": 0.48, "b": 0.52})["drift_status"] == "drifting"
+    assert measure("group", {"a": 0.6, "b": 0.6})["drift_status"] == "drifting"
+
+
 def test_monitoring_run_and_attestations_move_the_gate():
     from src.application.services.fairness_run_service import psi, run_monitoring
 
@@ -376,11 +393,31 @@ def test_monitoring_run_and_attestations_move_the_gate():
     # Without a baseline the run still measures the current rates and impact ratio.
     cold = run_monitoring(_csv(), attributes=["gender"], prediction="prediction", score="score", baseline=None)
     assert cold["baseline"]["present"] is False and cold["attributes"][0]["worst_psi"] is None
+    assert cold["drift_status"] == "unknown"
+    url = f"/api/v1/ai-governance/systems/{sid}/monitoring-runs"
+    first = client.post(url, files={"file": ("c.csv", _csv(), "text/csv")}, data={"prediction": "prediction", "attributes": "gender"}).json()
+    assert first["result"]["drift_status"] == "unknown"
+    assert first["result"]["attributes"][0]["selection_rates"]
+    assert first["watch"]["consecutiveDrifting"] == 0
+    check = next(c for c in first["gate"]["checks"] if c["key"] == "monitoring")
+    assert check["state"] == "proven" and check["detail"]["drift_status"] == "unknown"
+    assert client.get(url).json()[0]["driftStatus"] == "unknown"
+    # A disparity in current decisions is still a failing check even without a baseline.
+    for n in range(1, 4):
+        bad = client.post(url, files={"file": ("c.csv", _csv(biased=True), "text/csv")}, data={"prediction": "prediction", "attributes": "gender"}).json()
+        assert bad["result"]["drift_status"] == "unknown" and bad["result"]["all_checks_pass"] is False
+        assert bad["watch"]["consecutiveDrifting"] == 0
+        assert bad["watch"]["consecutiveOutsideThresholds"] == n
+    assert bad["watch"]["findingOpened"]
+    risks = client.get(f"/api/v1/ai-governance/dashboard/risk?system_id={sid}").json()["risks"]
+    assert "drift" not in next(r["title"] for r in risks if r["source"] == "fairmind.watch").lower()
 
     client.post(f"/api/v1/ai-governance/systems/{sid}/fairness-runs", files={"file": ("b.csv", _csv(), "text/csv")}, data={"outcome": "label", "prediction": "prediction", "score": "score", "attributes": "gender"})
     drifted = client.post(f"/api/v1/ai-governance/systems/{sid}/monitoring-runs", files={"file": ("c.csv", _csv(biased=True, seed=9), "text/csv")}, data={"prediction": "prediction", "score": "score", "attributes": "gender"})
     assert drifted.status_code == 200, drifted.text
     body = drifted.json()
+    assert body["result"]["drift_status"] == "drifting"
+    assert client.get(url).json()[0]["driftStatus"] == "drifting"
     attr = body["result"]["attributes"][0]
     assert body["result"]["baseline"]["present"] is True and attr["worst_psi"] is not None and attr["max_rate_drift"] is not None
     by_key = {c["key"]: c for c in body["gate"]["checks"]}

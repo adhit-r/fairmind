@@ -779,22 +779,86 @@ def _stance(db: Session, org: str) -> Dict[str, Dict[str, Any]]:
     }
 
 
+def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Dict[str, str]:
+    """Index only sightings of the subject itself. Reading the queue or syncing another tool is not a sighting."""
+    seen: Dict[str, str] = {}
+
+    def note(key, at):
+        if at:
+            seen[key] = max(seen.get(key, ""), at)
+
+    def use(service, who, at):
+        note(f"not_allowed:{service}", at)
+        if who:
+            note(f"personal:{service}:{(people.resolve(who) or who).lower()}", at)
+
+    for a in assets:
+        at = a["updatedAt"]
+        # Promotion and dismissal also touch updated_at. Only trust updates from a sync.
+        if a["status"] != "new" and at > (synced.get(a["integrationId"]) or ""):
+            at = a["discoveredAt"]
+        source = a["source"]
+        if source in ("litellm", "openai"):
+            note(f"leaver:{a['id']}", at)
+        if source == "github":
+            note(f"mcp:{a['externalId']}", at)
+        if source == "entra":
+            note(f"consent:{a['externalId']}", at)
+        service = _service_of(a)
+        if service:
+            use(service.key, None, at)
+            if source == "proxy_logs":
+                note(f"bypass:{service.key}", at)
+                for who in a["metadata"].get("requests_by_user") or {}:
+                    use(service.key, who, at)
+
+    for _, raw, at in reports:
+        data = json.loads(raw or "{}")
+        for svc, seats in (data.get("seats") or {}).items():
+            for who in seats:
+                note(f"leaver_seat:{svc}:{who}", at)
+        for device in data.get("devices") or []:
+            when = device.get("observedAt") or at
+            for field in ("apps", "accounts"):
+                for app in device.get(field) or []:
+                    use(app["service"], device.get("user"), app.get("observedAt") or when)
+            for server in device.get("mcp") or []:
+                note("mcp_laptop:" + _norm(server["name"]), server.get("observedAt") or when)
+            for app in device.get("unknown") or []:
+                note("app:" + _app_name(app["name"]), when)
+        for field in ("browser_visits", "browser_accounts", "traffic"):
+            for item in data.get(field) or []:
+                use(item["service"], item.get("user") if field != "browser_visits" else None, item.get("observedAt") or at)
+        for app in data.get("unknown_services") or []:
+            note("app:" + _app_name(app["name"]), at)
+        for host in data.get("unknown_hosts") or []:
+            note("host:" + host["host"], at)
+    return seen
+
+
 def _current(db: Session, org: str) -> Dict[str, Any]:
     assets = [hub._asset_out(r) for r in db.execute(text(f"SELECT {hub._ASSET_COLS} FROM governance_discovered_assets WHERE org_id = :org"), {"org": org}).fetchall()]
     from api.routes.agent import agent_as_facts
     from api.routes.browser_reports import reports_as_facts as browser_facts
     from api.routes.laptop_reports import reports_as_facts
 
-    facts = list(db.execute(text("SELECT source, facts_json FROM governance_source_facts WHERE org_id = :org"), {"org": org}).fetchall())
-    facts += reports_as_facts(db, org) + agent_as_facts(db, org) + browser_facts(db, org)
+    reports = list(db.execute(text("SELECT source, facts_json, read_at FROM governance_source_facts WHERE org_id = :org"), {"org": org}).fetchall())
+    reports += [(src, raw, None) for src, raw in reports_as_facts(db, org) + agent_as_facts(db, org) + browser_facts(db, org)]
     _, matches = org_catalogue(db, org)
     if matches:
-        facts = [(src, apply_org_matches(fj, matches)) for src, fj in facts]
+        reports = [(src, apply_org_matches(raw, matches), at) for src, raw, at in reports]
+    facts = [(src, raw) for src, raw, _ in reports]
     people, fleet = People(facts), Fleet(facts)
     stance = _stance(db, org)
-    kinds = {r[0] for r in db.execute(text("SELECT DISTINCT kind FROM governance_integrations WHERE org_id = :org"), {"org": org}).fetchall()}
+    connections = db.execute(text("SELECT id, kind, last_synced_at FROM governance_integrations WHERE org_id = :org"), {"org": org}).fetchall()
+    synced = {k: at for k, _, at in connections if at}
+    observed = {kind for _, kind, at in connections if at} | {a["source"] for a in assets} | {src for src, _ in facts}
     findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet)
-    return {"assets": assets, "people": people, "fleet": fleet, "stance": stance, "kinds": kinds, "findings": findings, "facts": facts}
+    return {
+        "assets": assets, "people": people, "fleet": fleet, "stance": stance, "findings": findings, "facts": facts,
+        "kinds": {kind for _, kind, _ in connections}, "observedKinds": observed,
+        "observations": _observations(assets, reports, people, synced),
+    }
 
 
 @router.get("")
@@ -808,27 +872,35 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
             text("SELECT finding_key, status, reason, first_seen, last_seen, nudged_at FROM governance_shadow_states WHERE org_id = :org"), {"org": org}
         ).fetchall()
     }
-    # ponytail: first and last seen are written on read; a scheduled sweep would date findings even when nobody opens the page.
     for f in cur["findings"]:
-        st = states.get(f["key"])
+        key = f["key"]
+        seen = cur["observations"].get(key, "")
+        st = states.get(key)
         if st:
-            db.execute(text("UPDATE governance_shadow_states SET last_seen = :now WHERE org_id = :org AND finding_key = :k"), {"now": now, "org": org, "k": f["key"]})
-            st["lastSeen"] = now
+            if seen and seen != st["lastSeen"]:
+                # Repair legacy review dates that postdate the source observation.
+                first = min(st["firstSeen"] or seen, seen)
+                db.execute(
+                    text("UPDATE governance_shadow_states SET first_seen = :first, last_seen = :seen "
+                         "WHERE org_id = :org AND finding_key = :k AND last_seen = :old"),
+                    {"first": first, "seen": seen, "org": org, "k": key, "old": st["lastSeen"]},
+                )
+                st.update(firstSeen=first, lastSeen=seen)
         else:
             db.execute(
                 text(
                     "INSERT INTO governance_shadow_states (id, org_id, finding_key, status, first_seen, last_seen, updated_at) "
-                    "VALUES (:id, :org, :k, 'open', :now, :now, :now)"
+                    "VALUES (:id, :org, :k, 'open', :seen, :seen, :now) ON CONFLICT DO NOTHING"
                 ),
-                {"id": str(uuid.uuid4()), "org": org, "k": f["key"], "now": now},
+                {"id": str(uuid.uuid4()), "org": org, "k": key, "seen": seen, "now": now},
             )
-            st = states[f["key"]] = {"status": "open", "reason": None, "firstSeen": now, "lastSeen": now, "nudgedAt": None}
+            st = states[key] = {"status": "open", "reason": None, "firstSeen": seen, "lastSeen": seen, "nudgedAt": None}
         f.update(st)
     db.commit()
     live = {f["key"] for f in cur["findings"]}
     resolved = [{"key": k, **v} for k, v in states.items() if k not in live and v["status"] == "open"]
     resolved.sort(key=lambda r: r["lastSeen"] or "", reverse=True)
-    k = cur["kinds"]
+    k = cur["observedKinds"]
     unknown = unknown_with_states(db, org, cur)
     return {
         "unknownApps": sum(1 for u in unknown if u["status"] == "open"),
@@ -843,10 +915,12 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
             "gateway": "litellm" in k,
             "mcpRegistry": "mcp_registry" in k,
             "people": len(cur["people"].by_email),
-            "approvedTools": len(cur["stance"]),
+            "approvedTools": sum(1 for s in cur["stance"].values() if s["status"] in ("approved", "limited")),
             "ssoTools": sum(1 for s in cur["stance"].values() if s["sso_required"]),
             "seatLists": sorted(k for k in cur["fleet"].seats if cur["fleet"].compared(k)),
-            "sourceKinds": sorted(k),
+            "sourceKinds": sorted(cur["kinds"]),
+            "observedKinds": sorted(k),
+            "blockedTools": sum(1 for s in cur["stance"].values() if s["status"] == "not_allowed"),
             "laptopScript": "laptop_script" in k,
             "laptops": len(cur["fleet"].laptops),
             "browsers": cur["fleet"].browsers,
@@ -1135,7 +1209,7 @@ def _unknown_out(e: Dict[str, Any], st: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def unknown_with_states(db: Session, org: str, cur: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The queue with what people decided. First and last seen are written on read, as findings are."""
+    """The queue with reviewer decisions and source observation dates."""
     found = unknown_apps(cur["facts"], cur["fleet"])
     states = {
         r[0]: {"status": r[1], "toolKey": r[2], "firstSeen": r[3], "lastSeen": r[4], "decidedBy": r[5], "decidedAt": r[6]}
@@ -1143,17 +1217,24 @@ def unknown_with_states(db: Session, org: str, cur: Dict[str, Any]) -> List[Dict
             text("SELECT app_key, status, tool_key, first_seen, last_seen, decided_by, decided_at FROM governance_unknown_apps WHERE org_id = :org"), {"org": org}
         ).fetchall()
     }
-    now = _now()
     for key in found:
-        if key in states:
-            db.execute(text("UPDATE governance_unknown_apps SET last_seen = :now WHERE org_id = :org AND app_key = :k"), {"now": now, "org": org, "k": key})
-            states[key]["lastSeen"] = now
+        seen = cur["observations"].get(key, "")
+        st = states.get(key)
+        if st:
+            if seen and seen != st["lastSeen"]:
+                first = min(st["firstSeen"] or seen, seen)
+                db.execute(
+                    text("UPDATE governance_unknown_apps SET first_seen = :first, last_seen = :seen "
+                         "WHERE org_id = :org AND app_key = :k AND last_seen = :old"),
+                    {"first": first, "seen": seen, "org": org, "k": key, "old": st["lastSeen"]},
+                )
+                st.update(firstSeen=first, lastSeen=seen)
         else:
             db.execute(
-                text("INSERT INTO governance_unknown_apps (id, org_id, app_key, status, first_seen, last_seen) VALUES (:id, :org, :k, 'open', :now, :now) ON CONFLICT DO NOTHING"),
-                {"id": str(uuid.uuid4()), "org": org, "k": key, "now": now},
+                text("INSERT INTO governance_unknown_apps (id, org_id, app_key, status, first_seen, last_seen) VALUES (:id, :org, :k, 'open', :seen, :seen) ON CONFLICT DO NOTHING"),
+                {"id": str(uuid.uuid4()), "org": org, "k": key, "seen": seen},
             )
-            states[key] = {"status": "open", "toolKey": None, "firstSeen": now, "lastSeen": now, "decidedBy": None, "decidedAt": None}
+            states[key] = {"status": "open", "toolKey": None, "firstSeen": seen, "lastSeen": seen, "decidedBy": None, "decidedAt": None}
     db.commit()
     out = [_unknown_out(e, states[k]) for k, e in found.items()]
     out.sort(key=lambda u: (-u["laptops"], -u["people"], u["name"].lower()))
