@@ -428,8 +428,31 @@ export const SCHEDULES = [
   { minutes: 1440, label: 'Daily' },
 ] as const
 
-export type Health = 'live' | 'overdue' | 'failing' | 'manual' | 'waiting' | 'upload'
+export function sourceMethod(kind: IntegrationKind) {
+  const spec = SOURCES[kind]
+  if (!spec) return 'Unavailable'
+  if (kind === 'chatgpt_enterprise') return 'SCIM directory · members only'
+  if (kind === 'proxy_logs') return 'File upload · traffic logs'
+  if (spec.managedIn) return 'Device reports · laptop activity'
+  if (spec.described) return 'Admin description · workspace settings'
+  return 'API sync'
+}
+
+/** The API preserves lastSyncedAt on failure but replaces lastSync with the error. */
+export function lastImport(i: Integration) {
+  const good = i.recentRuns?.find((r) => r.status === 'ok')
+  const summary = !i.lastSync?.error ? i.lastSync : null
+  const at = i.lastSyncedAt ?? good?.finishedAt ?? summary?.at
+  if (!at) return null
+  const found = good?.finishedAt === at ? good.found : summary?.at === at ? summary.found : null
+  return { at, found: found ?? null }
+}
+
+export type Health = 'description' | 'reports' | 'unavailable' | 'live' | 'overdue' | 'failing' | 'manual' | 'waiting' | 'upload'
 export const HEALTH_LABEL: Record<Health, string> = {
+  description: 'Self-reported',
+  reports: 'Device reports',
+  unavailable: 'Unavailable',
   live: 'Live',
   overdue: 'Overdue',
   failing: 'Failing',
@@ -441,11 +464,14 @@ export const HEALTH_LABEL: Record<Health, string> = {
 /** Whether a connector is watching as planned, from its schedule and its last run. */
 export function healthOf(i: Integration, now = Date.now()): Health {
   const last = i.recentRuns?.[0]
-  if (last?.status === 'failed') return 'failing'
+  const spec = SOURCES[i.kind]
+  if (!spec) return 'unavailable'
+  if (last?.status === 'failed' || i.lastSync?.error) return 'failing'
+  if (!lastImport(i)) return 'waiting'
   if (i.kind === 'proxy_logs') return 'upload'
-  // Sources read before run history was kept have lastSyncedAt but no runs.
-  if (!i.scheduleMinutes) return last || i.lastSyncedAt ? 'manual' : 'waiting'
-  if (!i.lastSyncedAt) return 'waiting'
+  if (spec.managedIn) return 'reports'
+  if (spec.described) return 'description'
+  if (!i.scheduleMinutes) return 'manual'
   // The server checks for due schedules every few minutes; allow that much before calling it late.
   const late = i.nextSyncAt ? now - new Date(i.nextSyncAt).getTime() > 15 * 60 * 1000 : false
   return late ? 'overdue' : 'live'

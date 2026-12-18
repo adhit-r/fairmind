@@ -119,7 +119,7 @@ function FrameworksView({ tabs }: { tabs: ReactNode }) {
                   <EmptyState
                     title="You do not follow a framework yet"
                     description="Pick the frameworks that apply to you below, or answer the plan's questions and it will suggest them. Every AI system you have not assessed yet is in scope of what you follow."
-                    actions={<Button variant="secondary" label="Open the plan" href="/plan" />}
+                    actions={<Button variant="secondary" label="Open team tasks" href="/plan" />}
                   />
                 ) : (
                   followed.map((f) => {
