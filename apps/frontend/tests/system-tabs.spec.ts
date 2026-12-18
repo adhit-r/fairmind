@@ -58,6 +58,26 @@ test.describe('System page tabs', () => {
     })
   })
 
+  test('opens the system once the organisation is known without duplicating lifecycle or automation reads', async ({ page }) => {
+    const reads: string[] = []
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => { release = resolve })
+    await page.route('**/api/v1/organizations', async (route) => {
+      await ready
+      return route.fallback()
+    })
+    page.on('request', (request) => {
+      const match = new URL(request.url()).pathname.match(/\/systems\/sys-a\/(changes|retirement|autopilot)$/)
+      if (match) reads.push(match[1])
+    })
+    const loadingOrg = page.waitForRequest((r) => new URL(r.url()).pathname.endsWith('/api/v1/organizations'))
+    await page.goto('/systems/sys-a', { waitUntil: 'domcontentloaded' })
+    await loadingOrg
+    release()
+    await expect(page.getByRole('region', { name: 'Release overview' })).toBeVisible()
+    await expect.poll(() => reads.slice().sort()).toEqual(['autopilot', 'changes', 'retirement'])
+  })
+
   test('trace history loads scoped metadata only on request and filters locally', async ({ page }) => {
     const requests: URL[] = []
     const entry = { receivedAt: date, stepCount: 2, rationaleCoverage: 0.5, truncated: false }

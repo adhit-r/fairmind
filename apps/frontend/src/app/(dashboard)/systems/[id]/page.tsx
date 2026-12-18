@@ -120,9 +120,12 @@ const DECIDE_LINE = {
 /** Remounts per organisation and system, so open forms, errors and busy flags never carry over to another system. */
 export default function SystemFilePage() {
   const { id } = useParams<{ id: string }>()
-  const { selectedOrg } = useOrg()
+  const { selectedOrg, isLoading } = useOrg()
+  const pending = <div className="fm-system-file"><Skeleton width="100%" height={280} /></div>
+  // Wait for the scope before mounting the lifecycle and monitoring readers.
+  if (isLoading && !selectedOrg) return pending
   return (
-    <Suspense fallback={<div className="fm-system-file"><Skeleton width="100%" height={280} /></div>}>
+    <Suspense fallback={pending}>
       <SystemFileBody key={systemFileScopeKey(selectedOrg?.id, id)} id={id} />
     </Suspense>
   )
@@ -143,7 +146,7 @@ function SystemFileBody({ id }: { id: string }) {
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
-  const ap = useAutopilot(id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
+  const ap = useAutopilot(system?.id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
   const env = useEnvironmentalImpact(selectedOrg?.id, id)
   const failures = (gate?.checks ?? []).filter((check) => checkCell(check) === 'fails')
@@ -848,9 +851,8 @@ function SystemFileBody({ id }: { id: string }) {
 
       <section className="fm-card fm-sf-embed" id="autopilot" tabIndex={-1} aria-label="Autopilot" hidden={stage !== 'assess'}>
         <AutopilotCard
-          systemId={id}
-          reloadKey={`${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}`}
-          onChanged={() => { void refresh(); void ap.reload() }}
+          ap={ap}
+          onChanged={refresh}
           onPersonStep={(step) => {
             if (step.action === 'attest') return isAttestable(step.check) && setPanel({ kind: 'attest', check: step.check })
             if (step.action === 'request_release') return requestRelease()

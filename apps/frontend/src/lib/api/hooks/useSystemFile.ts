@@ -469,13 +469,30 @@ type Get = <T>(path: string) => Promise<ApiResponse<T>>
 
 /** Fetch one system's file into its scope; every write is dropped once the state has moved to another scope.
  *  The packs routes are scoped by `orgId`; without one the file has no evaluation runs. */
-export async function loadSystemFile(request: Get, systemId: string, scopeKey: string, update: (next: (s: SystemFileState) => SystemFileState) => void, orgId?: string | null) {
+export async function loadSystemFile(request: Get, systemId: string, scopeKey: string, update: (next: (s: SystemFileState) => SystemFileState) => void, orgId?: string | null, mode: 'all' | 'decision' = 'all') {
   const get: Get = (path) => request(orgId ? withOrg(path, orgId) : path)
   const write = (next: (v: SystemFileView) => SystemFileView) => update((s) => writeEvaluationScopeState(s, scopeKey, next(s.value)))
   write((v) => ({ ...v, loading: true }))
   const sys = await get<SystemRecord>(`${GOV}/systems/${systemId}`)
   if (!sys.success || sys.data?.id !== systemId) {
     write((v) => ({ file: { ...v.file, system: null }, loading: false, error: sys.error || 'System not found' }))
+    return
+  }
+  const system = sys.data
+  // A successful release decision changes the lifecycle stage, approval, gate and seals.
+  // Preserve unrelated data and avoid refetching every panel on a single write.
+  const approvalRead = get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`)
+  const gateRead = get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`)
+  const sealsRead = get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`)
+  if (mode === 'decision') {
+    const [approval, gate, seals] = await Promise.all([approvalRead, gateRead, sealsRead])
+    write((v) => ({
+      file: {
+        ...v.file, system,
+        approval: unwrap(approval, null), gate: unwrap(gate, null), seals: unwrap(seals, []),
+      },
+      loading: false, error: null,
+    }))
     return
   }
   const q = `system_id=${encodeURIComponent(systemId)}`
@@ -485,17 +502,17 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
     : Promise.resolve({ success: false, error: 'no organization' } as ApiResponse<PolicyGate>)
   const [evidence, approval, remediation, risks, reports, gate, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, liveRuns] = await Promise.all([
     get<EvidenceSummary>(`${GOV}/evidence/${systemId}/summary`),
-    get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`),
+    approvalRead,
     get<RemediationStatus>(`${GOV}/remediation?${q}`),
     get<RiskStatus>(`${GOV}/dashboard/risk?${q}`),
     get<AuditReport[]>(`${GOV}/reports?${q}`),
-    get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`),
+    gateRead,
     policyGateRequest,
     get<FairnessRunSummary[]>(`${GOV}/systems/${systemId}/fairness-runs`),
     orgId ? get<EngineRun[]>(`/api/v1/packs/systems/${encodeURIComponent(systemId)}/evaluation-runs`) : Promise.resolve<ApiResponse<EngineRun[]>>({ success: true, data: [] }),
     get<MonitoringRunSummary[]>(`${GOV}/systems/${systemId}/monitoring-runs`),
     get<MonitoringPolicy>(`${GOV}/systems/${systemId}/monitoring-policy`),
-    get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`),
+    sealsRead,
     get<ClauseMap>(`${GOV}/systems/${systemId}/clause-map`),
     orgId ? get<LiveRunSummary | null>(`/api/v1/packs/ai-systems/${encodeURIComponent(systemId)}/traces/summary`) : Promise.resolve<ApiResponse<LiveRunSummary | null>>({ success: true, data: null }),
   ])
@@ -528,14 +545,15 @@ export function useSystemFile(systemId: string | undefined) {
   const { file, loading, error } = viewSystemFile(state, scopeKey)
   const lastRead = useRef<symbol | null>(null)
 
-  const refresh = useCallback(async () => {
+  const refreshFile = useCallback(async (mode: 'all' | 'decision') => {
     if (!systemId || awaitsOrg) return
     const read = Symbol()
     lastRead.current = read
     await loadSystemFile((path) => apiClient.get(path), systemId, scopeKey, (next) => {
       if (read === lastRead.current) setState(next)
-    }, selectedOrg?.id)
+    }, selectedOrg?.id, mode)
   }, [awaitsOrg, scopeKey, systemId, selectedOrg?.id])
+  const refresh = useCallback(() => refreshFile('all'), [refreshFile])
 
   useEffect(() => {
     setState((s) => enterSystemFileScope(s, scopeKey))
@@ -565,7 +583,7 @@ export function useSystemFile(systemId: string | undefined) {
       if (res.apiError?.status === 409) await refresh()
       throw new Error(res.error || 'Could not record the decision')
     }
-    await refresh()
+    await refreshFile('decision')
     return true
   }
 

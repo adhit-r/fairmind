@@ -136,6 +136,33 @@ describe('system file scope', () => {
     assert.equal(systemFileAwaitsOrg(false, null), false)
   })
 
+  test('a successful decision refreshes the stage, approval, gate and seals without rereading unrelated panels', async () => {
+    const paths: string[] = []
+    let state = enterSystemFileScope({ scopeKey: '', value: null as never }, SYSTEM_A)
+    const update = (next: (s: SystemFileState) => SystemFileState) => { state = next(state) }
+    const get = async <T,>(path: string): Promise<ApiResponse<T>> => {
+      paths.push(path)
+      const url = new URL(path, 'http://localhost')
+      assert.equal(url.searchParams.get('org_id'), 'org-1')
+      const data = url.pathname.endsWith('/systems/system-a') ? { id: 'system-a', lifecycleStage: 'operate' }
+        : url.pathname.endsWith('/gate') ? { verdict: 'conditional_go' }
+        : url.pathname.endsWith('/seals') ? [{ id: 'seal-1' }]
+        : url.pathname.endsWith('/approval/system/system-a') ? { request: { status: 'approved' } }
+        : []
+      return { success: true, data: data as T }
+    }
+    await loadSystemFile(get, 'system-a', SYSTEM_A, update, 'org-1')
+    const runs = state.value.file.fairnessRuns
+    paths.length = 0
+    await loadSystemFile(get, 'system-a', SYSTEM_A, update, 'org-1', 'decision')
+    assert.equal(paths.length, 4)
+    assert.equal(state.value.file.system?.lifecycleStage, 'operate')
+    assert.equal(state.value.file.approval?.request?.status, 'approved')
+    assert.equal(state.value.file.gate?.verdict, 'conditional_go')
+    assert.equal(state.value.file.seals[0].id, 'seal-1')
+    assert.equal(state.value.file.fairnessRuns, runs)
+  })
+
   test('fetches all system file records in the selected organisation', async () => {
     const paths: string[] = []
     const get = <T,>(path: string): Promise<ApiResponse<T>> => {
