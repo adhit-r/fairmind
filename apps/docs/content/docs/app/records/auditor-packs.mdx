@@ -3,7 +3,7 @@ title: Auditor packs
 description: Build a hashed pack of evidence and decisions, share a read-only link and let an auditor verify it offline.
 ---
 
-<Access where="Records › Auditor packs" address="/auditor-packs" change="Organisation mutation permission to create or share a pack" />
+<Access where="Records › Audits › Auditor packs" address="/audits" change="Organisation mutation permission to create or share a pack" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/records/auditor-packs" /></Tab>
@@ -11,6 +11,8 @@ description: Build a hashed pack of evidence and decisions, share a read-only li
 </Tabs>
 
 ## What it is for
+
+Open **Audits** in **Records**. Select **Auditor packs** for external review or **Internal audit** for work your own team runs.
 
 A pack is a frozen snapshot for an auditor: the evidence, release decisions and framework coverage for the systems and frameworks you choose, with a hash that shows it was not changed. How packs work, and what verifying one proves, is in [Inspection packs](../../journeys/inspection-packs.mdx).
 
@@ -48,4 +50,4 @@ Each card shows up to three framework tokens, the title, the systems included, a
 
 If the API fails, the page shows "The packs could not load" with **Try again**. With no packs it shows "No packs built yet".
 
-<PageAnatomy route="auditor-packs" />
+<PageAnatomy route="audits" />

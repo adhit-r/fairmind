@@ -52,21 +52,21 @@ jobs:
 
     - name: Install Playwright browsers
       working-directory: apps/backend
-      run: uv run playwright install --with-deps chromium
+      run: uv run --no-sync playwright install --with-deps chromium
 
     - name: Create database
       working-directory: apps/backend
       run: |
         psql postgresql://postgres@localhost:5432/postgres -c "CREATE DATABASE fairmind_e2e"
-        uv run python scripts/setup_db.py
+        uv run --no-sync python scripts/setup_db.py
       env:
         DATABASE_URL: postgresql://postgres@localhost:5432/fairmind_e2e
 
     - name: Start backend server
       working-directory: apps/backend
       run: |
-        uv run uvicorn api.main:app --host 0.0.0.0 --port 8000 > backend.log 2>&1 &
-        sleep 5
+        uv run --no-sync uvicorn api.main:app --host 0.0.0.0 --port 8000 > backend.log 2>&1 &
+        curl --retry 40 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/health/ready
       env:
         APP_ENV: development
         DATABASE_URL: postgresql://postgres@localhost:5432/fairmind_e2e
@@ -78,18 +78,19 @@ jobs:
         npm ci --no-audit --no-fund
         npm run build
         npm run start &
-        sleep 10
+        curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:1111/api/proxy/health/ready
       env:
         PORT: "1111"
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_API_URL: /api/proxy
+        BACKEND_INTERNAL_URL: http://127.0.0.1:8000
 
     - name: Run E2E tests
       working-directory: apps/backend
       run: |
-        uv run pytest tests/e2e/ -m e2e --tb=short -v
+        uv run --no-sync pytest tests/e2e/ -m e2e --tb=short -v
       env:
         E2E_BASE_URL: http://localhost:1111
-        E2E_API_URL: http://localhost:8000
+        E2E_API_URL: http://127.0.0.1:1111/api/proxy
         E2E_HEADLESS: "true"
         FAIRMIND_TEST_POSTGRES_URL: postgresql://postgres@localhost:5432/postgres
 
@@ -153,21 +154,21 @@ jobs:
 
     - name: Install Playwright browsers
       working-directory: apps/backend
-      run: uv run playwright install --with-deps chromium
+      run: uv run --no-sync playwright install --with-deps chromium
 
     - name: Create database
       working-directory: apps/backend
       run: |
         psql postgresql://postgres@localhost:5432/postgres -c "CREATE DATABASE fairmind_e2e"
-        uv run python scripts/setup_db.py
+        uv run --no-sync python scripts/setup_db.py
       env:
         DATABASE_URL: postgresql://postgres@localhost:5432/fairmind_e2e
 
     - name: Start backend server
       working-directory: apps/backend
       run: |
-        uv run uvicorn api.main:app --host 0.0.0.0 --port 8000 > backend.log 2>&1 &
-        sleep 5
+        uv run --no-sync uvicorn api.main:app --host 0.0.0.0 --port 8000 > backend.log 2>&1 &
+        curl --retry 40 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/health/ready
       env:
         APP_ENV: development
         DATABASE_URL: postgresql://postgres@localhost:5432/fairmind_e2e
@@ -179,18 +180,19 @@ jobs:
         npm ci --no-audit --no-fund
         npm run build
         npm run start &
-        sleep 10
+        curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:1111/api/proxy/health/ready
       env:
         PORT: "1111"
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_API_URL: /api/proxy
+        BACKEND_INTERNAL_URL: http://127.0.0.1:8000
 
     - name: Run smoke tests
       working-directory: apps/backend
       run: |
-        uv run pytest tests/e2e/ -m "e2e and smoke" --tb=short -v
+        uv run --no-sync pytest tests/e2e/ -m "e2e and smoke" --tb=short -v
       env:
         E2E_BASE_URL: http://localhost:1111
-        E2E_API_URL: http://localhost:8000
+        E2E_API_URL: http://127.0.0.1:1111/api/proxy
         E2E_HEADLESS: "true"
         FAIRMIND_TEST_POSTGRES_URL: postgresql://postgres@localhost:5432/postgres
 

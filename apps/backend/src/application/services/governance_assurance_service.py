@@ -752,26 +752,43 @@ class GovernanceAssuranceService:
         """Catalogue runs that no longer support a control, by the rules the release gate reads: the run itself proves nothing
         (a loosened or year-old pass), its evaluation's deciding run on this system proves nothing (a newer failure or
         insufficient run), or a material change came after the run."""
-        from src.application.services.fairness_run_service import EVALUATION_RUN, _record_time, deciding_runs, proof_status
-        from src.application.services.system_lifecycle_service import reopened_since
+        return self._outdated_runs_for_systems(org_id, [system_id])
+
+    def _outdated_runs_for_systems(self, org_id: str, ids: list[str]) -> set[str]:
+        from src.application.services.fairness_run_service import EVALUATION_RUN
+        from src.application.services.system_lifecycle_service import reopened_by_system
 
         runs, evidence = GovernanceEvidenceRun.__table__, GovernanceEvidence.__table__
         rows = self.db.execute(
-            select(runs.c.id, runs.c.captured_at, evidence.c.content_json)
+            select(runs.c.system_id, runs.c.id, runs.c.captured_at, evidence.c.content_json)
             .join(evidence, evidence.c.id == runs.c.evidence_id)
-            .where(runs.c.org_id == org_id, runs.c.system_id == system_id, runs.c.schema_version == CATALOGUE_RUN_SCHEMA)
+            .where(runs.c.org_id == org_id, runs.c.system_id.in_(ids), runs.c.schema_version == CATALOGUE_RUN_SCHEMA)
             .order_by(runs.c.captured_at, runs.c.created_at)  # same-time runs: the later write decides
-        ).all()
-        records = {}
+        )
+        grouped: dict[str, dict] = {}
         for row in rows:
             try:
                 content = json.loads(row.content_json or "{}")
             except ValueError:
                 content = None
-            records[row.id] = {"evidenceType": EVALUATION_RUN, "content": content, "createdAt": row.captured_at}
+            grouped.setdefault(row.system_id, {})[row.id] = {
+                "evidenceType": EVALUATION_RUN, "content": content, "createdAt": row.captured_at,
+            }
+        if not grouped:
+            return set()
+        reopened = reopened_by_system(self.db, list(grouped))
+        outdated = set()
+        for sid, records in grouped.items():
+            cut = max((at for at, _ in reopened[sid].values()), default=None)
+            outdated.update(self._outdated_records(records, cut))
+        return outdated
+
+    @staticmethod
+    def _outdated_records(records: dict, cut: datetime | None) -> set[str]:
+        from src.application.services.fairness_run_service import _record_time, deciding_runs, proof_status
+
         deciding = {id(r) for r in deciding_runs(records.values()).values() if proof_status(r) == "passed"}
         proving = {r["content"].get("evaluationId") for r in records.values() if id(r) in deciding}
-        cut = max((at for at, _ in reopened_since(self.db, system_id).values()), default=None)
 
         def before_cut(raw: str | None) -> bool:  # undated goes with it, as in drop_superseded
             at = _record_time({"createdAt": raw})
@@ -786,44 +803,56 @@ class GovernanceAssuranceService:
     def readiness(self, org_id: str, assignment_id: str, include_policy: bool = True) -> dict | None:
         """Control counts for an assignment. Policy rules read it with include_policy=False, since
         counting their own outcomes as evidence would make a rule depend on itself."""
-        assignments, assessments = GovernanceFrameworkAssignment.__table__, GovernanceControlAssessment.__table__
+        assignments = GovernanceFrameworkAssignment.__table__
         system_id = self.db.execute(
             select(assignments.c.system_id).where(assignments.c.id == assignment_id, assignments.c.org_id == org_id)
         ).scalar_one_or_none()
         if not system_id:
             return None
-        controls, mappings, evidence_runs = (
-            GovernanceControlDefinition.__table__,
-            GovernanceControlEvidence.__table__,
-            GovernanceEvidenceRun.__table__,
+        policy = self._policy_evidence(org_id, assignment_id) if include_policy else {}
+        return self.assignment_counts(org_id, {assignment_id: system_id}, policy={assignment_id: policy})[assignment_id]
+
+    def assignment_counts(
+        self, org_id: str, assignments: dict[str, str], *, policy: dict[str, dict] | None = None,
+    ) -> dict[str, dict]:
+        """Count controls by assignment, using assignment-to-system IDs from the org's assignment query."""
+        if not assignments:
+            return {}
+        assessments = GovernanceControlAssessment.__table__
+        controls = GovernanceControlDefinition.__table__
+        mappings, runs = GovernanceControlEvidence.__table__, GovernanceEvidenceRun.__table__
+        scope = (
+            assessments.c.framework_assignment_id.in_(list(assignments)),
+            assessments.c.org_id == org_id,
         )
-        rows = self.db.execute(
+        grouped: dict[str, list] = {key: [] for key in assignments}
+        for row in self.db.execute(
             select(
-                assessments.c.id,
-                assessments.c.applicability,
-                assessments.c.status,
-                controls.c.frequency,
-                controls.c.external_id,
+                assessments.c.framework_assignment_id, assessments.c.id, assessments.c.applicability,
+                assessments.c.status, controls.c.frequency, controls.c.external_id,
             )
             .join(controls, controls.c.id == assessments.c.control_definition_id)
-            .where(
-                assessments.c.framework_assignment_id == assignment_id, assessments.c.org_id == org_id
-            )
-        ).mappings()
-        evidence_by_assessment: dict[str, list[str]] = {}
-        outdated = self._outdated_catalogue_runs(org_id, system_id)
+            .where(*scope)
+        ).mappings():
+            grouped[row["framework_assignment_id"]].append(row)
+        evidence: dict[str, list[str]] = {}
+        outdated = self._outdated_runs_for_systems(org_id, list(set(assignments.values())))
         for row in self.db.execute(
-            select(mappings.c.control_assessment_id, evidence_runs.c.id, evidence_runs.c.captured_at, evidence_runs.c.created_at)
-            .join(evidence_runs, evidence_runs.c.id == mappings.c.evidence_id)
-            .where(
-                mappings.c.org_id == org_id,
-                mappings.c.state == "accepted",
-                evidence_runs.c.result == "passed",
-            )
+            select(mappings.c.control_assessment_id, runs.c.id, runs.c.captured_at, runs.c.created_at)
+            .join(runs, runs.c.id == mappings.c.evidence_id)
+            .join(assessments, assessments.c.id == mappings.c.control_assessment_id)
+            .where(*scope, mappings.c.org_id == org_id, mappings.c.state == "accepted",
+                   runs.c.org_id == org_id, runs.c.system_id == assessments.c.system_id, runs.c.result == "passed")
         ).mappings():
             if row["id"] not in outdated:
-                evidence_by_assessment.setdefault(row["control_assessment_id"], []).append(row["captured_at"] or row["created_at"])
-        policy_evidence = self._policy_evidence(org_id, assignment_id) if include_policy else {}
+                evidence.setdefault(row["control_assessment_id"], []).append(row["captured_at"] or row["created_at"])
+        return {
+            key: self._readiness_counts(rows, evidence, (policy or {}).get(key, {}))
+            for key, rows in grouped.items()
+        }
+
+    @staticmethod
+    def _readiness_counts(rows: list, evidence_by_assessment: dict, policy_evidence: dict) -> dict:
         counts = {
             "applicable": 0,
             "accepted": 0,

@@ -1,6 +1,6 @@
 # FairMind documentation site
 
-How to use FairMind, page by page. Every app page has a narrated recording, captions and a click-through demo of the
+How to use FairMind, page by page. Where available, narrated recordings, captions and click-through demos cover the
 same steps, captured from the read-only demo organisation that **Try the demo** on the sign-in page opens. Built with
 [Fumadocs](https://fumadocs.dev), served at `docs.fairmind.xyz`.
 
@@ -9,8 +9,15 @@ npm run dev          # http://localhost:3333/docs
 npm run build        # runs the coverage gate first
 ```
 
-`build` first runs `scripts/coverage.ts`, which fails when an app route in `outline.json` has no doc page showing
-`<PageAnatomy route="…" />`, when a page shows a recording no tour makes, or when a tour is shown on no page.
+Use Node 22 and run `npm ci` in `apps/docs`. Keep `apps/frontend` beside it so the coverage check can read
+the current menu and redirects. The check needs no running server.
+
+To check which source revision is live, inspect the page's `fairmind-revision` meta tag.
+Builds record the full commit from `COMMIT_REF` or `GITHUB_SHA` when available.
+
+`build` first runs `scripts/coverage.ts`. It checks the addresses in `outline.json` and each page against
+the menu and the redirected evaluation categories. It also checks that every route has a page showing
+`<PageAnatomy route="…" />` and that every recording has a matching tour and page.
 
 ## Where things are
 

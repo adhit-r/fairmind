@@ -34,6 +34,7 @@ keywords = [
     "llm-bias"
 ]
 dependencies = [
+    "setuptools>=84.2.1",  # also installed in the production TensorFlow environment
     "bandit>=1.7.0",  # EV-DEV-03 code scan runs it at request time
     "fastapi>=0.137.2",
     "uvicorn[standard]>=0.42.0",

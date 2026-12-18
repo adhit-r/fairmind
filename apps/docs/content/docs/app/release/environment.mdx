@@ -5,7 +5,7 @@ description: Assess the energy and carbon use of each AI system, score it into a
 
 <Status state="partial">Impact tiers use provisional thresholds that will be recalibrated from real assessments. The result is an estimate with a stated confidence, not a certified figure.</Status>
 
-<Access status="partial" where="Release and operate › Environment" address="/environment" change="Owner or admin of the organisation (starting an assessment)" />
+<Access status="partial" where="Testing › Evaluations › Environment" address="/evaluations?category=environment" change="Owner or admin of the organisation (starting an assessment)" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/release/environment" /></Tab>
@@ -16,11 +16,11 @@ description: Assess the energy and carbon use of each AI system, score it into a
 
 Each registered system can have an environmental assessment: its energy and carbon use, scored into an impact tier (Low, Medium or High) with a confidence band. Assessments are versioned. You can export a system's record for CSRD reporting.
 
-By default the assessment is also one of the checks in the release gate. Your organisation can leave it out of the gate. When it does, a banner reads **Not counted in release decisions**, and assessments still feed CSRD reporting. An owner or admin changes this in **Settings**.
+The environmental check is off by default. An owner or admin can enable **Count environmental impact in release decisions** in **Settings**. While the check is off, a banner reads **Not counted in release decisions**. Assessments still feed CSRD reporting.
 
 ## How to use it
 
-1. Open **Environment**. The counts at the top show Proven, Estimated, Out of date, Fails and Not assessed.
+1. Open **Evaluations** and choose **Environment**. The counts at the top show Proven, Estimated, Out of date, Fails and Not assessed.
 2. Find a system under **Systems**. Click its name to focus on that system and see its version history.
 3. Press **Start an assessment**. A drawer opens with the assessment form for that system.
 4. Fill in the form and save. The result is scored on save and added to the version trail.

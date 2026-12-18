@@ -23,11 +23,11 @@
     <div class="container">
         <div class="header">
             <h1>{{ framework }} Compliance Report</h1>
-            <p>Generated on {{ generated_at }}</p>
+            <p>Notification time {{ generated_at }} UTC</p>
         </div>
 
         <div class="status-box">
-            <div class="score">{{ overall_score }}%</div>
+            <div class="score">{{ overall_score }}% measured coverage</div>
             <div class="score-label">Status: <strong>{{ status }}</strong></div>
         </div>
 
@@ -42,9 +42,9 @@
             </div>
         </div>
 
-        <p>Your compliance report for {{ framework }} is ready for review. Download the full report to see detailed findings and remediation recommendations.</p>
+        <p>Sign in to the organisation that requested this review to open report {{ report_id }}.</p>
 
-        <a href="{{ download_url }}" class="button">📥 Download Report</a>
+        <a href="{{ report_url }}" class="button">Open report</a>
 
         <div class="footer">
             <p>This is an automated message from FairMind Compliance Automation System. Please do not reply to this email.</p>

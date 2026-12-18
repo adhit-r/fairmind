@@ -9,7 +9,8 @@
 
 import Link from "next/link";
 import { pollWhileVisible } from '@/lib/poll'
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import { useOrgResource, withOrg } from "@/lib/api/hooks/usePacks";
 import { useOrg } from "@/context/OrgContext";
 import type { AutomationStatus, ComplianceSchedule, ComplianceViolation, ComplianceReport } from "@/lib/api/compliance-automation-service";
@@ -41,12 +42,21 @@ function useComplianceList<T>(field: string, query: string) {
 }
 
 export default function ComplianceAutomationPage() {
+  return <Suspense fallback={null}><AutomationContent /></Suspense>;
+}
+
+function AutomationContent() {
+  const reportId = useSearchParams().get("report");
+  return <AutomationDashboard key={reportId} reportId={reportId} />;
+}
+
+function AutomationDashboard({ reportId }: { reportId: string | null }) {
   const summary = useOrgResource<AutomationStatus>("/api/v1/compliance/status");
   const status = summary.data;
   const valid = status && typeof status.scheduler_running === "boolean" &&
     [status.active_schedules, status.pending_jobs, status.total_violations, status.critical_violations, status.reports_generated_today].every((count) => Number.isInteger(count) && count >= 0);
   const error = summary.error || (!summary.loading && !valid ? "The automation summary was incomplete." : null);
-  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "reports">("schedules");
+  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "reports">(reportId ? "reports" : "schedules");
   useEffect(() => pollWhileVisible(summary.reload, 30000), [summary.reload]);
 
   return (
@@ -164,14 +174,16 @@ export default function ComplianceAutomationPage() {
         <div className="p-8 fm-card">
           {activeTab === "schedules" && <SchedulesSection />}
           {activeTab === "violations" && <ViolationsSection />}
-          {activeTab === "reports" && <ReportsSection />}
+          {activeTab === "reports" && <ReportsSection reportId={reportId} />}
         </div>
 
         {/* Info Box */}
         <div className="mt-8 rounded-lg border border-[var(--fm-line)] bg-white p-6">
           <h3 className="mb-2 font-bold text-black">About Compliance Automation</h3>
           <p className="text-[var(--fm-ink2)]">
-            Scheduled checks record violations by framework and severity. A violation does not automatically create a finding or a remediation task.
+            Scheduled reports review the evidence for each registered AI system. Coverage counts
+            applicable clauses supported by passing measurements. Frameworks without a clause map
+            appear as “Not assessed”. A violation does not automatically create a finding or task.
           </p>
         </div>
       </div>
@@ -197,7 +209,7 @@ function SchedulesSection() {
   const [showForm, setShowForm] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [framework, setFramework] = useState(FRAMEWORKS[0][0]);
+  const [framework, setFramework] = useState("EU_AI_ACT");
   const [frequency, setFrequency] = useState("weekly");
   const [recipients, setRecipients] = useState("");
   const { toast } = useToast();
@@ -230,7 +242,8 @@ function SchedulesSection() {
     try {
       const response = await apiClient.post(withOrg(`/api/v1/compliance/schedules/${encodeURIComponent(id)}/run`, selectedOrg.id));
       if (!response.success) throw new Error(response.error || "Failed to start the run");
-      toast({ title: "Run started", description: "The compliance check is running now." });
+      toast({ title: "Run queued", description: "The scheduler will pick it up on the next check." });
+      reload();
     } catch (err) {
       toast({ title: "Could not start the run", description: err instanceof Error ? err.message : "Request failed", variant: "destructive" });
     } finally {
@@ -379,8 +392,43 @@ function ViolationsSection() {
   );
 }
 
-function ReportsSection() {
-  const { rows: reports, loading: isLoading, error, reload } = useComplianceList<ComplianceReport>("reports", "?limit=20");
+function ReportsSection({ reportId }: { reportId: string | null }) {
+  const { selectedOrg } = useOrg();
+  const [target, setTarget] = useState(reportId);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const orgId = selectedOrg?.id;
+  const activeOrg = useRef(orgId);
+  useEffect(() => {
+    activeOrg.current = orgId;
+    return () => { activeOrg.current = undefined; };
+  }, [orgId]);
+  const query = target ? `?report_id=${encodeURIComponent(target)}` : "?limit=20";
+  const { rows: reports, loading: isLoading, error, reload } = useComplianceList<ComplianceReport>("reports", query);
+
+  async function download(id: string) {
+    if (!orgId || downloading) return;
+    setDownloading(id);
+    setDownloadError(null);
+    try {
+      const path = withOrg(`/api/v1/compliance/reports/${encodeURIComponent(id)}/download`, orgId);
+      const result = await apiClient.get<Blob>(path, { responseType: "blob" });
+      if (activeOrg.current !== orgId) return;
+      if (!result.success || result.data?.type !== "application/pdf") {
+        throw new Error(result.error || "Report unavailable");
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(result.data);
+      link.download = `compliance-${id}.pdf`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    } catch (err) {
+      if (activeOrg.current === orgId) setDownloadError(err instanceof Error ? err.message : "Download failed");
+    } finally {
+      setDownloading(null);
+    }
+  }
+
   if (error) return <ReadError message={`Report history unavailable. ${error}`} retry={reload} />;
   if (isLoading) {
     return <div className="text-center text-[var(--fm-ink2)]">Loading reports...</div>;
@@ -389,9 +437,11 @@ function ReportsSection() {
   return (
     <div>
       <h2 className="mb-6 text-2xl font-bold text-black">Generated Reports</h2>
+      {target && <button className="mb-4 font-semibold underline" onClick={() => setTarget(null)}>View recent reports</button>}
+      {downloadError && <p role="alert" className="mb-4">{downloadError}</p>}
       {reports.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-          <p className="text-[var(--fm-ink2)]">No reports recorded.</p>
+          <p className="text-[var(--fm-ink2)]">{target ? "This report is unavailable in the selected organisation." : "No reports recorded."}</p>
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-[var(--fm-line)]">
@@ -400,7 +450,7 @@ function ReportsSection() {
               <tr>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Framework</th>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Status</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Score</th>
+                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Measured coverage</th>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Generated</th>
                 <th scope="col" className="px-6 py-4 text-left font-bold text-black">Action</th>
               </tr>
@@ -415,7 +465,13 @@ function ReportsSection() {
                     {new Date(report.generated_at).toLocaleDateString()}
                   </td>
                   <td className="px-6 py-4">
-                    <button className="inline-flex items-center gap-1 text-blue-600 font-bold hover:underline"><IconDownload className="h-4 w-4" aria-hidden /> Download</button>
+                    <button
+                      className="inline-flex items-center gap-1 text-blue-600 font-bold hover:underline disabled:opacity-50"
+                      onClick={() => download(report.id)} disabled={!!downloading || !orgId}
+                    >
+                      <IconDownload className="h-4 w-4" aria-hidden />
+                      {downloading === report.id ? "Downloading…" : "Download"}
+                    </button>
                   </td>
                 </tr>
               ))}

@@ -25,6 +25,8 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
+import { useCanDecide } from '@/astryx/data/approvals'
+import { useNeedsYou } from '@/astryx/data/needsYou'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
@@ -88,7 +90,8 @@ const REQUEST_TONE = { not_requested: 'neutral', pending: 'orange', approved: 'g
 
 type Panel =
   | { kind: 'monitoring'; findingId?: string | null }
-  | { kind: 'fairness' | 'watch' | 'target' | 'analyses' | 'explain' | 'tier' | 'decide' | 'owner' | 'art5' }
+  | { kind: 'fairness' | 'watch' | 'target' | 'analyses' | 'explain' | 'tier' | 'owner' | 'art5' }
+  | { kind: 'decide'; requestId: string }
   | { kind: 'attest'; check: AttestableCheck }
 
 const PANEL_TITLE: Record<Panel['kind'], string> = {
@@ -129,13 +132,16 @@ function SystemFileBody({ id }: { id: string }) {
   const router = useRouter()
   const search = useSearchParams()
   const { selectedOrg } = useOrg()
-  const { setSelectedSystemId, systems } = useSystemContext()
+  const { setSelectedSystemId, systems, refreshSystems } = useSystemContext()
+  const { approvals } = useNeedsYou()
+  const canDecide = useCanDecide()
   const file = useSystemFile(id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const changes = useSystemChanges(id)
   const retirement = useRetirement(id)
-  const { system, evidence, approval, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
+  const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
+  const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
   const ap = useAutopilot(id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
@@ -208,15 +214,24 @@ function SystemFileBody({ id }: { id: string }) {
 
   const trace = useMemo(() => buildTrace(ap.data?.events, approval), [ap.data?.events, approval])
 
-  // The Review queue and Decisions send reviewers here with ?decide: the decision is made beside the gate it rests on.
-  const askedToDecide = useRef(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('decide'))
-  const pendingRequest = gate && approvalStatusOf(gate, approval) === 'pending' ? approval?.request : null
+  // The board links to a system with ?decide. A register link pins a specific request.
+  const linkedId = search.get('decide')
+  const openedLink = useRef<string | null>(null)
+  const retired = retirement.data?.retired ?? null
+  const req = approval?.request
+  const pendingId = req?.status === 'pending' ? req.id : null
+  const staleLink = Boolean(linkedId && req !== undefined && linkedId !== pendingId)
+  const verified = req !== undefined && !!gateSystemId &&
+    (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
+  const writable = verified && canDecide && !retired && system?.lifecycleStage !== 'retired' && !staleLink
+  const reviewId = writable ? pendingId : null
   useEffect(() => {
-    if (askedToDecide.current && pendingRequest) {
-      askedToDecide.current = false
-      setPanel({ kind: 'decide' })
+    if (linkedId === null) openedLink.current = null
+    if (linkedId !== null && reviewId && openedLink.current !== linkedId) {
+      openedLink.current = linkedId
+      setPanel({ kind: 'decide', requestId: reviewId })
     }
-  }, [pendingRequest])
+  }, [linkedId, reviewId])
 
   if (loading && !system) {
     return (
@@ -250,7 +265,6 @@ function SystemFileBody({ id }: { id: string }) {
   const awaitingSecond = !!applicability?.tierBelowSuggestion && !applicability.overrideAcceptedBy
   const frameworks = (applicability?.frameworks ?? clauseMap?.confirmed ?? []).map((f) => shortFrameworkName(f.name))
   const status = approvalStatusOf(gate, approval) as keyof typeof REQUEST_TONE
-  const req = approval?.request ?? null
   const verdict = gate ? VERDICT_META[gate.verdict] : null
   const option = gate?.path?.toGo ?? gate?.path?.options?.[0] ?? null
   const override = tierOverride(gate?.explain)
@@ -262,7 +276,18 @@ function SystemFileBody({ id }: { id: string }) {
     env.data?.totals?.energyKwh != null ? `${env.data.totals.energyKwh.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kWh` : null,
     env.data?.totals?.carbonKgCo2e != null ? `${env.data.totals.carbonKgCo2e.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kg CO2e` : null,
   ].filter(Boolean).join(', ')
-  const canRequest = status === 'not_requested' || status === 'rejected'
+  const canRequest = writable && (status === 'not_requested' || status === 'rejected')
+  const refreshRegister = () => {
+    approvals.reload()
+    void refreshSystems()
+  }
+  const requestRelease = () => {
+    if (!canRequest || busy) return
+    void act('request', async () => {
+      await file.requestDecision()
+      refreshRegister()
+    })
+  }
 
   const stepButton = (step: GatePathStep): ReactNode => {
     switch (step.action) {
@@ -281,13 +306,13 @@ function SystemFileBody({ id }: { id: string }) {
   // and with none yet the link requests it.
   const openFromExplainer = (href: string) => {
     const kind = HASH_PANEL[href]
-    if (kind && (kind !== 'decide' || (status === 'pending' && req))) return setPanel({ kind })
+    if (kind && kind !== 'decide') return setPanel({ kind })
+    if (kind === 'decide' && reviewId) return setPanel({ kind, requestId: reviewId })
     setPanel(null)
-    if (kind === 'decide' && canRequest && !retired) return void act('request', file.requestDecision)
+    if (kind === 'decide') return requestRelease()
     if (!href.startsWith('#')) open(href)
   }
 
-  const retired = retirement.data?.retired ?? null
   const lifecycleActions = retired ? null : (
     <>
       <Button label="Record a change" variant="secondary" href={`/systems/${encodeURIComponent(id)}/change`} />
@@ -296,11 +321,10 @@ function SystemFileBody({ id }: { id: string }) {
   )
   const versions = gate ? <VersionsCard changes={changes.data?.changes ?? []} checks={gate.checks} approved={status === 'approved'} createdAt={s.createdAt} /> : null
   const primary = retired ? null : canRequest
-    ? <Button label={status === 'rejected' ? 'Request a new decision' : 'Request release decision'} variant="primary" isDisabled={busy !== null} isLoading={busy === 'request'} onClick={() => void act('request', file.requestDecision)} />
-    : status === 'pending' && req
-      ? <Button label="Decide" variant="primary" onClick={() => setPanel({ kind: 'decide' })} />
+    ? <Button label={status === 'rejected' ? 'Request a new decision' : 'Request release decision'} variant="primary" isDisabled={busy !== null} isLoading={busy === 'request'} onClick={requestRelease} />
+    : reviewId
+      ? <Button label="Decide" variant="primary" onClick={() => setPanel({ kind: 'decide', requestId: reviewId })} />
       : null
-  const reviewDecision = status === 'pending' && req && !retired
   const showRequestInMenu = canRequest && !retired && (Boolean(lead) || gate?.verdict === 'no_go')
   const visibleChecks = (gate?.checks ?? []).slice().sort((a, b) =>
     Number(checkCell(b) === 'fails') - Number(checkCell(a) === 'fails'))
@@ -337,7 +361,7 @@ function SystemFileBody({ id }: { id: string }) {
             <p className="fm-sf-context">{failures.length === 1 ? '1 failing release check' : `${failures.length} failing release checks`}</p>
             {gateSystemId ? <HomeFailureEvidence systemId={gateSystemId} check={lead} {...proof} showGroupComparison={false} />
               : <p className="fm-sf-context">Source record unavailable.</p>}
-            {reviewDecision && <div className="fm-sf-release-action">{primary}</div>}
+            {reviewId && <div className="fm-sf-release-action">{primary}</div>}
           </>
         ) : gate ? (
           <>
@@ -488,7 +512,7 @@ function SystemFileBody({ id }: { id: string }) {
   const drawerBody = (() => {
     if (!panel) return null
     switch (panel.kind) {
-      case 'fairness': return <FairnessRunPanel inspect={file.inspectCsv} run={file.runFairness} onDecide={!retired && ((status === 'pending' && req) || canRequest) ? () => openFromExplainer('#decision') : undefined} decideLabel={canRequest ? (status === 'rejected' ? 'Request a new decision' : 'Request release decision') : undefined} />
+      case 'fairness': return <FairnessRunPanel inspect={file.inspectCsv} run={file.runFairness} onDecide={reviewId || canRequest ? () => openFromExplainer('#decision') : undefined} decideLabel={canRequest ? (status === 'rejected' ? 'Request a new decision' : 'Request release decision') : undefined} />
       case 'monitoring': {
         if (retired || s.lifecycleStage === 'retired') return <Text>This system is retired.</Text>
         const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={fairnessRuns.length > 0} />
@@ -540,13 +564,26 @@ function SystemFileBody({ id }: { id: string }) {
           }}
         />
       )
-      case 'decide': return req && gate ? (
+      case 'decide': return gate && panel.requestId === reviewId ? (
         <DecidePanel
-          verdict={gate.verdict}
+          key={panel.requestId}
+          requestId={panel.requestId}
+          verdict={gate.reviewVerdict ?? gate.verdict}
           blocker={gate.reasons[0]}
-          note={override?.text}
+          note={[
+            gate.reviewVerdict && gate.reviewVerdict !== gate.verdict &&
+              'The previous rejection keeps the release at no go until a reviewer approves this request.',
+            override?.text,
+          ].filter(Boolean).join(' ')}
           onDecide={async (decision, notes) => {
-            await file.recordDecision(req.id, decision, notes)
+            const recorded = await file.recordDecision(panel.requestId, decision, notes).finally(refreshRegister)
+            if (recorded && linkedId !== null) {
+              const next = new URLSearchParams(search)
+              next.delete('decide')
+              router.replace(`/systems/${encodeURIComponent(id)}${next.size ? `?${next}` : ''}`, { scroll: false })
+            } else if (!recorded && !linkedId) {
+              setActionError('This request is no longer pending.')
+            }
             setPanel(null)
           }}
           onCancel={() => setPanel(null)}
@@ -816,7 +853,7 @@ function SystemFileBody({ id }: { id: string }) {
           onChanged={() => { void refresh(); void ap.reload() }}
           onPersonStep={(step) => {
             if (step.action === 'attest') return isAttestable(step.check) && setPanel({ kind: 'attest', check: step.check })
-            if (step.action === 'request_release') return void act('request', file.requestDecision)
+            if (step.action === 'request_release') return requestRelease()
             if (step.action === 'fairness_run') return setPanel({ kind: 'fairness' })
             if (step.action === 'monitoring_snapshot') return setPanel({ kind: 'monitoring' })
             if (step.action === 'evaluation_run') return open(step.evaluationId ? `/compliance/evaluations/${encodeURIComponent(step.evaluationId)}` : '/evaluations')
@@ -901,6 +938,8 @@ function SystemFileBody({ id }: { id: string }) {
           <Tab value="record" label="Record" />
         </TabList>
 
+        {staleLink && <Banner status="warning" title="This request is no longer pending." description="Open Decisions to review the current requests." />}
+        {linkedId !== null && !loading && !staleLink && !verified && <Banner status="error" title="Could not verify this request" description="Reload the system file before reviewing a release." />}
         {actionError && <Banner status="error" title="That did not work" description={actionError} isDismissable onDismiss={() => setActionError(null)} />}
         {tab === 'file' && (retired ? (
           <div className="fm-sf-main">
@@ -922,7 +961,7 @@ function SystemFileBody({ id }: { id: string }) {
         )}
       </VStack>
 
-      <Drawer isOpen={panel !== null} onOpenChange={(o) => !o && setPanel(null)} label={panel ? PANEL_TITLE[panel.kind] : 'Panel'} width={560} padding={5}>
+      <Drawer isOpen={panel !== null && (panel.kind !== 'decide' || panel.requestId === reviewId)} onOpenChange={(o) => !o && setPanel(null)} label={panel ? PANEL_TITLE[panel.kind] : 'Panel'} width={560} padding={5}>
         {panel && (
           <VStack gap={4}>
             <Heading level={2}>{PANEL_TITLE[panel.kind]}</Heading>
@@ -945,7 +984,8 @@ function SystemFileBody({ id }: { id: string }) {
 }
 
 /** Record the release decision: approve or reject with notes. A conditional go needs the conditions in writing. */
-function DecidePanel({ verdict, blocker, note, onDecide, onCancel }: {
+function DecidePanel({ requestId, verdict, blocker, note, onDecide, onCancel }: {
+  requestId: string
   verdict: 'go' | 'conditional_go' | 'no_go'
   blocker?: string
   note?: string
@@ -968,6 +1008,7 @@ function DecidePanel({ verdict, blocker, note, onDecide, onCancel }: {
   }
   return (
     <VStack gap={4}>
+      <Text type="supporting" color="secondary">Request {requestId} · {VERDICT_META[verdict].label}</Text>
       {error && <Banner status="error" title="Not recorded" description={error} />}
       {verdict === 'no_go' && <Banner status="warning" title="Approval is blocked" description={`${blocker?.replace(/\.$/, '') ?? 'The release gate says no go'}.`} />}
       {note && <Text type="supporting" color="secondary">{note}</Text>}

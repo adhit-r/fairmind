@@ -7,6 +7,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { documentedPages } from './navigation'
 
 const DOCS = fileURLToPath(new URL('..', import.meta.url))
 const OUTLINE = join(DOCS, 'outline.json')
@@ -26,7 +27,15 @@ const all = texts.join('\n')
 const shown = new Set([...all.matchAll(/<PageAnatomy route="([^"]+)"/g)].map(m => m[1]!))
 
 const problems: string[] = []
+const expected = documentedPages()
+expected.set('systems.file', '/systems/{id}')
+for (const [key, path] of expected) {
+  if (outline.routes[key]?.path !== path) problems.push(`outline.json must include "${key}" at ${path}`)
+  const page = texts.find(text => text.includes(`<PageAnatomy route="${key}"`))
+  if (!page?.includes(`address="${path}"`)) problems.push(`document "${key}" with its current address ${path}`)
+}
 for (const [route, r] of Object.entries(outline.routes)) {
+  if (!expected.has(route)) problems.push(`obsolete outline entry "${route}" (${r.path})`)
   if (!shown.has(route)) problems.push(`app route "${route}" (${r.path}) has no doc page: add <PageAnatomy route="${route}" />`)
 }
 for (const route of shown) if (!outline.routes[route]) problems.push(`<PageAnatomy route="${route}" /> names a route that is not in outline.json`)

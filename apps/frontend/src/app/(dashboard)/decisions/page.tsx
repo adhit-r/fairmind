@@ -12,8 +12,8 @@ import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { ApprovalDecision, useCanDecide } from './ApprovalDecision'
-import { requestDecision, useApprovalDecisions, useApprovalRequests, useSystemSeals } from '@/astryx/data/approvals'
+import { useNeedsYou } from '@/astryx/data/needsYou'
+import { requestDecision, reviewHref, useApprovalDecisions, useCanDecide, useSystemSeals } from '@/astryx/data/approvals'
 
 type Status = 'pending' | 'approved' | 'rejected'
 const WORD: Record<Status, string> = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' }
@@ -23,8 +23,9 @@ const COLOR: Record<Status, 'orange' | 'green' | 'red'> = { pending: 'orange', a
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not recorded')
 
 export default function DecisionsPage() {
-  const { systems } = useSystemContext()
-  const requests = useApprovalRequests()
+  const { systems, loading, error, refreshSystems } = useSystemContext()
+  const { approvals: requests } = useNeedsYou()
+  const registerError = error || requests.error
   const [filter, setFilter] = useState<Filter>('pending')
   const canDecide = useCanDecide()
   const [asking, setAsking] = useState<string | null>(null)
@@ -47,7 +48,10 @@ export default function DecisionsPage() {
     setAskError(null)
     const err = await requestDecision(systemId)
     if (err) setAskError(err)
-    else await requests.reload()
+    else {
+      requests.reload()
+      void refreshSystems()
+    }
     setAsking(null)
   }
   const visible = rows.filter((r) => r.status === filter)
@@ -56,6 +60,8 @@ export default function DecisionsPage() {
   // Decisions and seals are read only for the request that is open.
   const decisions = useApprovalDecisions(open?.id ?? null)
   const seals = useSystemSeals(open?.entity_id ?? null)
+  const requestSeals = Array.isArray(seals.data) ? seals.data.filter((s) => s.requestId === open?.id) : []
+  const history = Array.isArray(decisions.data) ? decisions.data.filter((d) => d.request_id === open?.id) : []
 
   return (
     <div className="fm-page">
@@ -65,65 +71,69 @@ export default function DecisionsPage() {
           <Text color="secondary">Every release decision for your systems, who asked, and the sealed record of what was decided. Waiting requests are decided on the system file, beside its release gate.</Text>
         </VStack>
 
-        {requests.error && <Banner status="error" title="Decisions could not load" description={requests.error} endContent={<Button label="Try again" size="sm" onClick={() => requests.reload()} />} />}
-
-        <SegmentedControl label="Filter by status" value={filter} onChange={(v) => setFilter(v as Filter)}>
-          <SegmentedControlItem value="none" label={`Not requested ${count('none')}`} />
-          {(Object.keys(WORD) as Status[]).map((s) => (
-            <SegmentedControlItem key={s} value={s} label={`${WORD[s]} ${count(s)}`} />
-          ))}
-        </SegmentedControl>
-
-        {askError && <Banner status="error" title="The request was not sent" description={askError} />}
-
-        {filter === 'none' ? (
-          <section className="fm-card" aria-label="Systems with no release decision requested">
-            {requests.loading && !requests.data ? (
-              <VStack gap={2}>{[0, 1, 2].map((i) => <Skeleton key={i} height={36} />)}</VStack>
-            ) : notRequested.length === 0 ? (
-              <EmptyState title="Every system has a release decision requested" description="New systems appear here until someone asks for their first release decision." />
-            ) : (
-              <div>
-                <div className="fm-dec-row fm-dec-head fm-dec-none" aria-hidden>
-                  <span>System</span><span>Owner</span><span>Risk</span><span>Readiness</span><span />
-                </div>
-                {notRequested.map((s) => (
-                  <div key={s.id} className="fm-dec-row fm-dec-none">
-                    <b>{s.name}</b>
-                    <span>{s.owner}</span>
-                    <Token size="sm" color={RISK_COLOR[s.riskTier]} label={s.riskTier[0].toUpperCase() + s.riskTier.slice(1)} />
-                    <span>{s.readiness === null ? 'Not scored' : `${Math.round(s.readiness)}%`}</span>
-                    <HStack gap={2} hAlign="end">
-                      {canDecide && <Button label="Request release decision" aria-label={`Request release decision for ${s.name}`} size="sm" variant="primary" isDisabled={asking !== null} isLoading={asking === s.id} onClick={() => void ask(s.id)} />}
-                      <Button label="Open file" aria-label={`Open file for ${s.name}`} size="sm" variant="secondary" href={`/systems/${encodeURIComponent(s.id)}`} />
-                    </HStack>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+        {registerError ? (
+          <Banner status="error" title="Decisions could not load" description={registerError} endContent={
+            <Button label="Try again" size="sm" onClick={() => { requests.reload(); void refreshSystems() }} />
+          } />
+        ) : loading || requests.loading ? (
+          <VStack gap={2}>{[0, 1, 2].map((i) => <Skeleton key={i} height={36} />)}</VStack>
         ) : (
-        <section className="fm-card" aria-label="Approval requests">
-          {requests.loading && !requests.data ? (
-            <VStack gap={2}>{[0, 1, 2, 3].map((i) => <Skeleton key={i} height={36} />)}</VStack>
-          ) : visible.length === 0 ? (
-            <EmptyState title={`No ${WORD[filter as Status].toLowerCase()} requests`} description="Release approval requests appear here once a system asks for one from its file." />
-          ) : (
-            <div>
-              <div className="fm-dec-row fm-dec-head" aria-hidden>
-                <span>System</span><span>Requested by</span><span>Status</span><span>Updated</span>
-              </div>
-              {visible.map((r) => (
-                <button key={r.id} type="button" className="fm-dec-row" onClick={() => setOpenId(r.id)}>
-                  <b>{names.get(r.entity_id)}</b>
-                  <span>{r.requested_by ?? 'Not recorded'}</span>
-                  <Token size="sm" color={COLOR[r.status]} label={WORD[r.status]} />
-                  <span>{when(r.updatedAt)}</span>
-                </button>
+          <>
+            <SegmentedControl label="Filter by status" value={filter} onChange={(v) => setFilter(v as Filter)}>
+              <SegmentedControlItem value="none" label={`Not requested ${count('none')}`} />
+              {(Object.keys(WORD) as Status[]).map((s) => (
+                <SegmentedControlItem key={s} value={s} label={`${WORD[s]} ${count(s)}`} />
               ))}
-            </div>
-          )}
-        </section>
+            </SegmentedControl>
+
+            {askError && <Banner status="error" title="The request was not sent" description={askError} />}
+
+            {filter === 'none' ? (
+              <section className="fm-card" aria-label="Systems with no release decision requested">
+                {notRequested.length === 0 ? (
+                  <EmptyState title="Every system has a release decision requested" description="New systems appear here until someone asks for their first release decision." />
+                ) : (
+                  <div>
+                    <div className="fm-dec-row fm-dec-head fm-dec-none" aria-hidden>
+                      <span>System</span><span>Owner</span><span>Risk</span><span>Readiness</span><span />
+                    </div>
+                    {notRequested.map((s) => (
+                      <div key={s.id} className="fm-dec-row fm-dec-none">
+                        <b>{s.name}</b>
+                        <span>{s.owner}</span>
+                        <Token size="sm" color={RISK_COLOR[s.riskTier]} label={s.riskTier[0].toUpperCase() + s.riskTier.slice(1)} />
+                        <span>{s.readiness === null ? 'Not scored' : `${Math.round(s.readiness)}%`}</span>
+                        <HStack gap={2} hAlign="end">
+                          {canDecide && <Button label="Request release decision" aria-label={`Request release decision for ${s.name}`} size="sm" variant="primary" isDisabled={asking !== null} isLoading={asking === s.id} onClick={() => void ask(s.id)} />}
+                          <Button label="Open file" aria-label={`Open file for ${s.name}`} size="sm" variant="secondary" href={`/systems/${encodeURIComponent(s.id)}`} />
+                        </HStack>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : (
+              <section className="fm-card" aria-label="Approval requests">
+                {visible.length === 0 ? (
+                  <EmptyState title={`No ${WORD[filter as Status].toLowerCase()} requests`} description="Release approval requests appear here once a system asks for one from its file." />
+                ) : (
+                  <div>
+                    <div className="fm-dec-row fm-dec-head" aria-hidden>
+                      <span>System</span><span>Requested by</span><span>Status</span><span>Updated</span>
+                    </div>
+                    {visible.map((r) => (
+                      <button key={r.id} type="button" className="fm-dec-row" onClick={() => setOpenId(r.id)}>
+                        <b>{names.get(r.entity_id)}</b>
+                        <span>{r.requested_by ?? 'Not recorded'}</span>
+                        <Token size="sm" color={COLOR[r.status]} label={WORD[r.status]} />
+                        <span>{when(r.updatedAt)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
         )}
       </VStack>
 
@@ -136,23 +146,21 @@ export default function DecisionsPage() {
               <Text type="supporting">Requested {when(open.createdAt)}{open.requested_by ? ` by ${open.requested_by}` : ''}</Text>
             </VStack>
 
-            {open.status === 'pending' && (
+            {open.status === 'pending' && canDecide && (
               <VStack gap={2} align="start">
                 <Text color="secondary">This request waits for a reviewer. The decision is made on the system file, beside the release gate it rests on.</Text>
-                <Button label="Review and decide" variant="primary" href={`/systems/${encodeURIComponent(open.entity_id)}?decide`} />
+                <Button label="Review and decide" variant="primary" href={reviewHref(open.entity_id, open.id)} />
               </VStack>
             )}
 
-            <ApprovalDecision key={open.entity_id} systemId={open.entity_id} systemOwner={systems.find((s) => s.id === open.entity_id)?.owner ?? ''} onRequested={(id) => { setFilter('pending'); setOpenId(id); void requests.reload() }} />
-
             <VStack gap={2}>
               <Heading level={3}>Decisions</Heading>
-              {decisions.loading && !decisions.data ? <Skeleton height={36} /> : decisions.error ? (
-                <Text color="secondary">{decisions.error}</Text>
-              ) : (decisions.data ?? []).length === 0 ? (
+              {decisions.loading && !decisions.data ? <Skeleton height={36} /> : decisions.error || !Array.isArray(decisions.data) ? (
+                <Text color="secondary">{decisions.error || 'Could not load decision history.'}</Text>
+              ) : history.length === 0 ? (
                 <Text color="secondary">No decision has been recorded on this request yet.</Text>
               ) : (
-                (decisions.data ?? []).map((d) => (
+                history.map((d) => (
                   <div key={d.id} className="fm-seal">
                     <HStack gap={2} vAlign="center">
                       <Token size="sm" color={d.decision === 'approved' ? 'green' : 'red'} label={d.decision === 'approved' ? 'Approved' : 'Rejected'} />
@@ -165,13 +173,13 @@ export default function DecisionsPage() {
             </VStack>
 
             <VStack gap={2}>
-              <Heading level={3}>Sealed records for this system</Heading>
-              {seals.loading && !seals.data ? <Skeleton height={56} /> : seals.error ? (
-                <Text color="secondary">{seals.error}</Text>
-              ) : (seals.data ?? []).length === 0 ? (
+              <Heading level={3}>Sealed records for this request</Heading>
+              {seals.loading && !seals.data ? <Skeleton height={56} /> : seals.error || !Array.isArray(seals.data) ? (
+                <Text color="secondary">{seals.error || 'Could not load sealed records.'}</Text>
+              ) : requestSeals.length === 0 ? (
                 <Text color="secondary">Nothing sealed yet. A seal is made when a decision is recorded.</Text>
               ) : (
-                (seals.data ?? []).map((s) => (
+                requestSeals.map((s) => (
                   <div key={s.id} className="fm-seal">
                     <HStack gap={2} vAlign="center" wrap="wrap">
                       <Token size="sm" color={s.decision === 'approved' ? 'green' : 'red'} label={s.decision === 'approved' ? 'Approved' : 'Rejected'} />

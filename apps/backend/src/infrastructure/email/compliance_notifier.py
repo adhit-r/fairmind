@@ -9,7 +9,7 @@ Handles email and webhook notifications for:
 """
 
 import logging
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 from enum import Enum
@@ -53,11 +53,11 @@ COMPLIANCE_REPORT_TEMPLATE = """
     <div class="container">
         <div class="header">
             <h1>{{ framework }} Compliance Report</h1>
-            <p>Generated on {{ generated_at }}</p>
+            <p>Notification time {{ generated_at }} UTC</p>
         </div>
 
         <div class="status-box">
-            <div class="score">{{ overall_score }}%</div>
+            <div class="score">{{ overall_score }}% measured coverage</div>
             <div class="score-label">Status: <strong>{{ status }}</strong></div>
         </div>
 
@@ -72,9 +72,9 @@ COMPLIANCE_REPORT_TEMPLATE = """
             </div>
         </div>
 
-        <p>Your compliance report for {{ framework }} is ready for review. Download the full report to see detailed findings and remediation recommendations.</p>
+        <p>Sign in to the organisation that requested this review to open report {{ report_id }}.</p>
 
-        <a href="{{ download_url }}" class="button">📥 Download Report</a>
+        <a href="{{ report_url }}" class="button">Open report</a>
 
         <div class="footer">
             <p>This is an automated message from FairMind Compliance Automation System. Please do not reply to this email.</p>
@@ -230,6 +230,10 @@ class NotificationChannel(str, Enum):
     BOTH = "both"
 
 
+def _report_url(report_id: str) -> str:
+    return f"{settings.frontend_url.rstrip('/')}/compliance-automation?{urlencode({'report': report_id})}"
+
+
 class EmailTemplate:
     """Email template renderer with Jinja2"""
 
@@ -278,7 +282,7 @@ class EmailTemplate:
             generated_at=generated_at.isoformat(),
             violation_count=violation_count,
             critical_count=critical_count,
-            download_url=f"{settings.frontend_url}/reports/{report_id}/download",
+            report_url=_report_url(report_id),
         )
 
     def render_violation_alert(
@@ -399,10 +403,22 @@ class ComplianceNotifier:
                     recipients=recipients,
                     html_content=html_content,
                     plain_text=f"Your compliance report for {framework} is ready. "
-                                f"Score: {overall_score}%. Status: {status}.",
+                                f"Measured coverage: {overall_score}%. Status: {status}. "
+                                f"Open the report: {_report_url(report_id)}",
                 )
 
-                await self.email_service.send_email(email_msg)
+                backend = settings.email_backend.lower()
+                if settings.is_production and backend == "console":
+                    logger.error("Compliance reports require a configured delivery provider")
+                    return False
+                if backend == "resend":
+                    from src.infrastructure.email.resend_service import email_service
+
+                    for recipient in recipients:
+                        if not await email_service.send_report_notice(recipient, email_msg.subject, html_content):
+                            return False
+                elif not await self.email_service.send_email(email_msg):
+                    return False
                 logger.info(f"Compliance report notification sent to {len(recipients)} recipients")
 
             # Webhook notification

@@ -330,7 +330,7 @@
       ]
     },
     "agent-audits": {
-      "path": "/agent-audits",
+      "path": "/evaluations?category=agent-audits",
       "title": "Agent audits",
       "headings": [
         "h1: Agent audits",
@@ -381,6 +381,7 @@
         "Approval requests"
       ],
       "controls": [
+        "radio: Not requested N",
         "radio: Pending N",
         "radio: Approved N",
         "radio: Rejected N"
@@ -463,7 +464,7 @@
       ]
     },
     "environment": {
-      "path": "/environment",
+      "path": "/evaluations?category=environment",
       "title": "Environment",
       "headings": [
         "h1: Environment",
@@ -530,15 +531,18 @@
         "GET /api/v1/plan"
       ]
     },
-    "auditor-packs": {
-      "path": "/auditor-packs",
-      "title": "Auditor packs",
+    "audits": {
+      "path": "/audits",
+      "title": "Audits",
       "headings": [
-        "h1: Auditor packs",
-        "h3: No packs built yet"
+        "h1: Audits"
       ],
-      "regions": [],
+      "regions": [
+        "Audits"
+      ],
       "controls": [
+        "link: Auditor packs",
+        "link: Internal audit",
         "button: How to verify a pack",
         "button: Build a pack"
       ],
@@ -734,6 +738,53 @@
         "GET /api/v1/packs/ai-provider",
         "GET /api/v1/packs/runs",
         "GET /api/v1/plan"
+      ]
+    },
+    "reports": {
+      "path": "/reports",
+      "title": "Reports",
+      "headings": [
+        "h1: Reports"
+      ],
+      "regions": [],
+      "controls": [
+        "combobox: Scope",
+        "link: Schedules",
+        "button: Download report",
+        "link: Prepare system assurance report",
+        "radio: Executive",
+        "radio: Compliance",
+        "radio: Engineering",
+        "radio: Auditor",
+        "radio: Risk"
+      ],
+      "tables": [],
+      "emptyStates": [],
+      "requests": [
+        "GET /api/v1/ai-governance/reports/overview",
+        "GET /api/v1/ai-governance/reports/snapshots"
+      ]
+    },
+    "shadow-ai": {
+      "path": "/shadow-ai",
+      "title": "Shadow AI",
+      "headings": [
+        "h1: Shadow AI"
+      ],
+      "regions": [],
+      "controls": [
+        "tab: Open",
+        "tab: Expected",
+        "tab: Laptops",
+        "tab: Unknown apps",
+        "tab: Resolved",
+        "tab: Approved tools",
+        "tab: What it reads"
+      ],
+      "tables": [],
+      "emptyStates": [],
+      "requests": [
+        "GET /api/v1/shadow-ai"
       ]
     }
   }

@@ -14,6 +14,7 @@ import { IconBuildingSkyscraper, IconPlus, IconRouteAltLeft, IconShieldCheck } f
 
 import { apiClient, type ApiResponse } from "@/lib/api/api-client"
 import { API_ENDPOINTS } from "@/lib/api/endpoints"
+import type { SystemRecord } from "@/lib/api/hooks/useSystemFile"
 import { withOrg } from "@/lib/api/hooks/usePacks"
 import { useOrg } from "@/context/OrgContext"
 
@@ -35,22 +36,6 @@ interface WorkspaceRecord {
   id: string
   name: string
   owner?: string | null
-}
-
-interface AISystemRecord {
-  id: string
-  workspaceId: string
-  name: string
-  owner?: string | null
-  riskTier: AISystemSummary["riskTier"]
-  lifecycleStage: AISystemSummary["stage"]
-  readiness?: number
-  lifecycleSummary?: Partial<SelectedSystemStatus> & {
-    stage?: AISystemSummary["stage"]
-    readiness?: number
-  }
-  metadata?: Record<string, unknown>
-  createdAt?: string
 }
 
 interface SelectedSystemStatus {
@@ -77,6 +62,7 @@ const NO_SYSTEM: AISystemSummary = {
 }
 
 type SystemContextValue = {
+  records: SystemRecord[]
   systems: AISystemSummary[]
   selectedSystem: AISystemSummary
   selectedSystemStatus: SelectedSystemStatus
@@ -138,7 +124,7 @@ function emptyDerivedStatus(system: AISystemSummary): SelectedSystemStatus {
   }
 }
 
-function normalizeSystem(record: AISystemRecord): AISystemSummary {
+function normalizeSystem(record: SystemRecord): AISystemSummary {
   const lifecycleSummary = record.lifecycleSummary || {}
   const stage = lifecycleSummary.stage || record.lifecycleStage
   // The backend is the only source of readiness; a record without one is unknown, not 0.
@@ -161,18 +147,19 @@ function normalizeSystem(record: AISystemRecord): AISystemSummary {
 
 interface SystemRegister {
   orgId?: string
-  systems: AISystemSummary[]
+  records: SystemRecord[]
   loading: boolean
   error: string | null
 }
 
-const EMPTY_REGISTER: SystemRegister = { systems: [], loading: true, error: null }
+const EMPTY_REGISTER: SystemRegister = { records: [], loading: true, error: null }
 
 export function SystemContextProvider({ children }: { children: React.ReactNode }) {
   const { selectedOrg, isLoading: orgLoading, error: orgError, refreshOrgs } = useOrg()
   const orgId = selectedOrg?.id
   const [register, setRegister] = useState<SystemRegister>(EMPTY_REGISTER)
-  const { systems, loading, error } = register.orgId === orgId ? register : EMPTY_REGISTER
+  const { records, loading, error } = register.orgId === orgId ? register : EMPTY_REGISTER
+  const systems = useMemo(() => records.map(normalizeSystem), [records])
   const [selectedSystemId, setSelectedSystemId] = useState<string>("")
   const request = useRef(0)
 
@@ -181,19 +168,19 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
     const version = ++request.current
     setRegister((current) => ({ ...(current.orgId === orgId ? current : EMPTY_REGISTER), orgId, loading: true, error: null }))
     try {
-      const response = await apiClient.get<AISystemRecord[]>(withOrg(API_ENDPOINTS.aiGovernance.systems, orgId))
+      const response = await apiClient.get<SystemRecord[]>(withOrg(API_ENDPOINTS.aiGovernance.systems, orgId))
       if (version !== request.current) return
       if (!response.success || !Array.isArray(response.data)) {
         throw new Error(response.error || "Failed to load AI systems")
       }
-      const nextSystems = response.data.map(normalizeSystem)
-      setRegister({ orgId, systems: nextSystems, loading: false, error: null })
+      const nextSystems = response.data
+      setRegister({ orgId, records: nextSystems, loading: false, error: null })
       setSelectedSystemId((current) => chooseSelectedSystemId(
         nextSystems.map((system) => system.id), current, getUrlSystemId() ?? getStoredSystemId(),
       ) ?? "")
     } catch (err) {
       if (version !== request.current) return
-      setRegister({ orgId, systems: [], loading: false, error: err instanceof Error ? err.message : "Failed to load AI systems" })
+      setRegister({ orgId, records: [], loading: false, error: err instanceof Error ? err.message : "Failed to load AI systems" })
       setSelectedSystemId("")
     }
   }, [orgId])
@@ -237,7 +224,7 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
       throw new Error(workspaceResponse.error || "Failed to create workspace")
     }
 
-    const systemResponse: ApiResponse<AISystemRecord> = await apiClient.post(
+    const systemResponse: ApiResponse<SystemRecord> = await apiClient.post(
       withOrg(API_ENDPOINTS.aiGovernance.systems, orgId),
       {
         ...(params.ids && { id: params.ids.system }),
@@ -261,9 +248,10 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
       throw new Error(systemResponse.error || "Failed to create AI system")
     }
 
-    const nextSystem = normalizeSystem(systemResponse.data)
+    const record = systemResponse.data
+    const nextSystem = normalizeSystem(record)
     setRegister((current) => current.orgId === orgId
-      ? { ...current, systems: [nextSystem, ...current.systems.filter((item) => item.id !== nextSystem.id)] }
+      ? { ...current, records: [record, ...current.records.filter((item) => item.id !== nextSystem.id)] }
       : current)
     setAndPersist(nextSystem.id)
     return nextSystem
@@ -303,6 +291,7 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
     <SystemContext.Provider
       value={{
         systems,
+        records,
         selectedSystem: selectedSystemWithStatus,
         selectedSystemStatus,
         setSelectedSystemId: setAndPersist,

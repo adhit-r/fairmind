@@ -52,6 +52,7 @@ from api.routes.pack_catalogue import EVALUATIONS
 from api.routes.system_targets import _row as _target_row, stored_target
 from config.auth import TokenData, get_current_active_user
 from database.connection import get_db
+from src.api.evaluation_admission import EvaluationAdmissionPaused
 from src.application.services.eval_engines import ALTERNATES, REGISTRY, EngineError
 from src.application.services.fairness_run_service import (
     EVALUATION_RUN, GATE_CHECKS, FairnessRunError, evaluation_status, gate_check, point_estimate_status, run_fairness, run_monitoring,
@@ -298,15 +299,8 @@ async def _evaluation_run(db: Session, org_id: str, system_id: str, evaluation_i
     system = db.execute(text("SELECT name, risk_tier, lifecycle_stage FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
     facts = {"name": system[0], "risk_tier": system[1], "lifecycle_stage": system[2]}
     previous = evaluation_runs._previous_metrics(db, system_id, evaluation_id)
-    by, now, job_id = f"agent:{AUTOPILOT_ACTOR}", _now(), str(uuid.uuid4())
-    db.execute(
-        text(
-            "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, phase, done, total, created_by, created_at, updated_at) "
-            "VALUES (:id, :org, :sys, :ev, 'running', 'Starting', 0, 0, :by, :now, :now)"
-        ),
-        {"id": job_id, "org": org_id, "sys": system_id, "ev": evaluation_id, "by": by, "now": now},
-    )
-    db.commit()
+    by = f"agent:{AUTOPILOT_ACTOR}"
+    job_id = evaluation_runs._admit_job(db, org_id, by, system_id, evaluation_id)
     # A person's run, awaited here instead of in a request's background: probes, judge and the stored evidence.
     await evaluation_runs._run_job(db.get_bind(), job_id, org_id, by, system_id, evaluation_id, engine, files, names, params, judge, target, facts, previous)
     job = evaluation_runs._job_row(db, job_id)
@@ -579,12 +573,16 @@ async def _run_later(bind, system_id: str, actor: str, only: Optional[str] = Non
         db = Session(bind=bind)
         try:
             await run_steps(db, system_id, actor, only=only, scheduled=scheduled)
-        except Exception:
-            logger.exception("autopilot run for %s failed", system_id)
+        except Exception as exc:
+            if isinstance(exc, EvaluationAdmissionPaused):
+                status, detail = "skipped", exc.detail
+            else:
+                logger.exception("autopilot run for %s failed", system_id)
+                status, detail = "failed", "The autopilot run stopped on an unexpected error"
             db.rollback()
             system = _system(db, system_id)
             if system:  # show the failure in the trace and stop the system file waiting
-                _event(db, system.org_id, system_id, "autopilot", "run", "failed", "The autopilot run stopped on an unexpected error", actor)
+                _event(db, system.org_id, system_id, "autopilot", "run", status, detail, actor)
                 _mark_run(db, system.org_id, system_id)
         finally:
             db.close()

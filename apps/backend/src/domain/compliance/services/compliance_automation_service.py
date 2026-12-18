@@ -1,260 +1,234 @@
-import logging
+"""Generate scheduled evidence reviews and retry delivery from committed records."""
+
 import asyncio
-from typing import List, Dict, Any, Optional
+import json
+import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import uuid
-import json
-from sqlalchemy.orm import Session
-from sqlalchemy import String, cast, select, text
+from typing import Any, Callable, Dict, List
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
 
-from database.models import AIBOMDocument, ComplianceReport, ComplianceSchedule, ComplianceViolation, OrganizationMember
-from database.connection import db_manager
 from core.container import inject
-
+from database.connection import db_manager
+from database.governance_models import GovernanceAISystem, ServiceRecord
+from database.models import ComplianceReport, ComplianceSchedule, ComplianceViolation
 from domain.reports.services.report_generator_service import ReportGeneratorService
-from src.infrastructure.email.compliance_notifier import compliance_notifier, NotificationChannel
+from src.application.services.clause_map_service import clause_map
+from src.application.services.compliance_schedule_service import next_occurrence, schedule_filters
+from src.infrastructure.email.compliance_notifier import NotificationChannel, compliance_notifier
 
 logger = logging.getLogger(__name__)
+DELIVERY_NAMESPACE = "compliance.report.email"
+FRAMEWORK_KEYS = {
+    "EU_AI_ACT": "EUAIA",
+    "ISO_IEC_42001": "ISO42001",
+    "NIST_AI_RMF": "NISTRMF",
+    "IEEE_7000": "IEEEAI",
+}
+GateReader = Callable[[Session, str, str], dict]
+
 
 class ComplianceAutomationService:
     def __init__(self):
-        self.scheduler = AsyncIOScheduler()
+        self.scheduler = None
+        self.gate_reader: GateReader | None = None
         self.report_generator = inject(ReportGeneratorService)
         self._scheduler_started = False
+        self._last_sweep = None
 
-    async def start_scheduler(self) -> None:
-        """Start scheduler during app startup when event loop is available."""
+    async def start_scheduler(self, gate_reader: GateReader) -> None:
+        """Use one periodic sweep per worker. PostgreSQL owns the schedule and work claims."""
         if self._scheduler_started:
             return
-        try:
-            asyncio.get_running_loop()
-            self.scheduler.start()
-            self._scheduler_started = True
-            self.reload_schedules()
-            logger.info("Compliance Automation Scheduler started")
-        except RuntimeError:
-            logger.warning("Could not start compliance scheduler: no running event loop")
+        self.gate_reader = gate_reader
+        self.scheduler = AsyncIOScheduler(timezone=timezone.utc)
+        self.scheduler.add_job(
+            self._sweep, "interval", seconds=60, id="compliance", max_instances=1,
+            next_run_time=datetime.now(timezone.utc), coalesce=True,
+        )
+        self.scheduler.start()
+        self._scheduler_started = True
 
     async def stop_scheduler(self) -> None:
-        """Stop scheduler during app shutdown."""
-        if not self._scheduler_started:
-            return
-        try:
+        if self._scheduler_started:
             self.scheduler.shutdown(wait=False)
             self._scheduler_started = False
-            logger.info("Compliance Automation Scheduler stopped")
-        except Exception as e:
-            logger.error(f"Error stopping compliance scheduler: {e}")
+
+    def _sweep(self) -> None:
+        # APScheduler runs synchronous jobs on its executor, away from the API event loop.
+        asyncio.run(self.run_due(datetime.utcnow()))
 
     @staticmethod
-    def _trigger(frequency: str) -> CronTrigger:
-        if frequency == "weekly":
-            return CronTrigger(day_of_week="mon", hour=0, minute=0)  # Monday midnight
-        if frequency == "monthly":
-            return CronTrigger(day=1, hour=0, minute=0)  # 1st of month
-        return CronTrigger(hour=0, minute=0)  # daily, and the fallback
+    def _due(now: datetime):
+        return or_(ComplianceSchedule.next_run.is_(None), ComplianceSchedule.next_run <= now)
 
-    def _add_job(self, schedule_id: str, frequency: str) -> None:
-        self.scheduler.add_job(
-            self.generate_automated_report,
-            trigger=self._trigger(frequency),
-            args=[schedule_id],
-            id=schedule_id,
-            replace_existing=True,
-        )
+    async def run_due(self, now: datetime) -> None:
+        """Catch up once after downtime, including notifications left by a previous worker."""
+        with db_manager.get_session() as db:
+            schedules = db.query(ComplianceSchedule.id).filter(
+                ComplianceSchedule.org_id.isnot(None), ComplianceSchedule.is_active.is_(True),
+                self._due(now),
+            ).all()
+            pending = db.query(ServiceRecord.record_key).filter_by(namespace=DELIVERY_NAMESPACE).all()
+        self._last_sweep = now
+        for (schedule_id,) in schedules:
+            await self.generate_automated_report(schedule_id, due_at=now)
+        for (job_id,) in pending:
+            await self._deliver(job_id, now)
 
-    def reload_schedules(self) -> int:
-        """Re-register every active schedule row; the scheduler is in-memory, so a restart would otherwise drop them."""
-        try:
-            with db_manager.get_session() as db:
-                rows = db.query(ComplianceSchedule).filter(ComplianceSchedule.is_active == True).all()  # noqa: E712
-                for row in rows:
-                    self._add_job(row.id, row.frequency)
-                logger.info(f"Reloaded {len(rows)} active compliance schedules")
-                return len(rows)
-        except Exception as e:
-            logger.error(f"Could not reload compliance schedules: {e}", exc_info=True)
-            return 0
-
-    async def create_schedule(
-        self,
-        db: Session,
-        framework: str,
-        frequency: str,
-        recipients: List[str],
-        filters: Dict[str, Any],
-        org_id: Optional[str] = None,
-    ) -> ComplianceSchedule:
-        """Create a new compliance report schedule"""
-        await self.start_scheduler()
-        
-        next_run = datetime.utcnow() + timedelta(days=1)  # Default to tomorrow
-
-        schedule_id = str(uuid.uuid4())
-        
-        schedule = ComplianceSchedule(
-            id=schedule_id,
-            framework=framework,
-            frequency=frequency,
-            recipients=recipients,
-            filters=filters,
-            next_run=next_run, # Placeholder, actual scheduling handled by APScheduler
-            is_active=True,
-            org_id=org_id,
-        )
-        
-        db.add(schedule)
-        db.commit()
-        db.refresh(schedule)
-        
-        self._add_job(schedule_id, frequency)
-        
-        logger.info(f"Created compliance schedule {schedule_id} for {framework}")
-        return schedule
+    def _compliance_from_evidence(
+        self, db: Session, schedule: ComplianceSchedule, system: GovernanceAISystem,
+    ) -> Dict[str, Any]:
+        """Use the same evidence, freshness, tier and applicability rules as the system file."""
+        result = {"framework": schedule.framework, "status": "Not assessed", "requirements": [], "score": 0.0}
+        key = FRAMEWORK_KEYS.get(schedule.framework)
+        if not key:
+            result["reason"] = "No clause mapping is available for this framework."
+            return result
+        if self.gate_reader is None:
+            raise RuntimeError("Missing release gate reader")
+        gate = self.gate_reader(db, system.id, system.risk_tier)
+        mapping = clause_map(gate, frameworks=[key])
+        for framework in mapping["frameworks"]:
+            for clause in framework["clauses"]:
+                status = {
+                    "fails": "Fail", "proven": "Pass", "estimated": "Estimated",
+                    "attested": "Attested", "partial": "Partial", "stale": "Stale",
+                    "excluded": "Excluded",
+                }.get(clause["cell"], "Not assessed")
+                ids = set()
+                for check in clause["checks"]:
+                    if check.get("evidenceId"):
+                        ids.add(check["evidenceId"])
+                    ids.update(check.get("failureEvidenceIds") or [])
+                result["requirements"].append({
+                    "name": f"{clause['control']} {clause['title']}",
+                    "status": status, "evidence_ids": sorted(ids),
+                })
+        applicable = [r["status"] for r in result["requirements"] if r["status"] != "Excluded"]
+        if applicable:
+            result["score"] = round(100 * applicable.count("Pass") / len(applicable), 2)
+            if "Fail" in applicable:
+                result["status"] = "Failed checks"
+            elif set(applicable) == {"Pass"}:
+                result["status"] = "Evidence complete"
+            elif set(applicable) - {"Not assessed", "Stale"}:
+                result["status"] = "Partial evidence"
+        return result
 
     @staticmethod
-    def _compliance_from_evidence(db: Session, schedule: ComplianceSchedule, system_name: str) -> Dict[str, Any]:
-        """Requirements read from the release gate over the evidence stored for the governance system of this name.
+    def _systems(db: Session, schedule: ComplianceSchedule):
+        filters = schedule_filters(schedule.filters) or {}
+        systems = db.query(GovernanceAISystem).filter_by(org_id=schedule.org_id)
+        if "model_id" in filters:
+            systems = systems.filter_by(id=filters["model_id"])
+        if "bias_severity" in filters:
+            violating = db.query(ComplianceViolation.model_id).filter_by(
+                org_id=schedule.org_id, framework=schedule.framework, resolved=False,
+                violation_type="bias", severity=filters["bias_severity"],
+            )
+            systems = systems.filter(GovernanceAISystem.id.in_(violating))
+        return systems.order_by(GovernanceAISystem.id).all()
 
-        Pass only on proven evidence, Fail when measured checks fail, Attested when only a statement is on file,
-        Not assessed (evidence False) when nothing is stored. The overall status is Compliant only if every one passes.
-        """
-        from src.application.services.fairness_run_service import release_gate
-
-        system = db.execute(
-            text("SELECT id, risk_tier FROM governance_ai_systems WHERE org_id = :org AND lower(name) = lower(:name) LIMIT 1"),
-            {"org": str(schedule.org_id), "name": system_name},
-        ).fetchone()
-        records = []
-        if system:
-            for r in db.execute(
-                text("SELECT id, evidence_type, content_json, confidence, metadata_json, created_at FROM governance_evidence WHERE system_id = :id"),
-                {"id": system[0]},
-            ).fetchall():
-                load = lambda v: v if isinstance(v, dict) else (json.loads(v) if v else {})
-                records.append({"id": r[0], "evidenceType": r[1], "content": load(r[2]), "confidence": r[3], "metadata": load(r[4]), "created_at": r[5]})
-        from src.application.services.environmental_service import environmental_gate_enabled
-        from src.application.services.system_lifecycle_service import drop_superseded, reopened_since
-
-        if system:  # evidence filed before a change reopened its check no longer counts, as in the system file
-            records = drop_superseded(records, {k: at for k, (at, _) in reopened_since(db, system[0]).items()})
-        gate = release_gate(system[1] if system else "high", records, include_environmental=environmental_gate_enabled(db, str(schedule.org_id)))
-        requirements = []
-        for c in gate["checks"]:
-            status = "Fail" if c.get("fails") else {"proven": "Pass", "attested": "Attested"}.get(c["state"], "Not assessed")
-            requirements.append({"name": c["label"], "status": status, "evidence": c["state"] != "open"})
-        statuses = {r["status"] for r in requirements}
-        overall = "Non-Compliant" if "Fail" in statuses else "Compliant" if statuses == {"Pass"} else "Not assessed"
-        return {"framework": schedule.framework, "status": overall, "requirements": requirements}
-
-    async def generate_automated_report(self, schedule_id: str):
-        """Generate and send a scheduled report"""
-        logger.info(f"Generating automated report for schedule {schedule_id}")
-
+    async def generate_automated_report(self, schedule_id: str, *, due_at: datetime | None = None) -> None:
+        """Commit the reports, delivery intents and next occurrence in one locked transaction."""
+        now = due_at or datetime.utcnow()
+        files = []
+        pending = []
         try:
-            # Create a new DB session for the job
             with db_manager.get_session() as db:
-                schedule = db.query(ComplianceSchedule).filter(ComplianceSchedule.id == schedule_id).first()
-                if not schedule or not schedule.is_active:
-                    logger.warning(f"Schedule {schedule_id} not found or inactive")
+                query = db.query(ComplianceSchedule).filter_by(id=schedule_id, is_active=True)
+                if due_at:
+                    query = query.filter(self._due(due_at))
+                schedule = query.with_for_update(skip_locked=True).first()
+                if not schedule or not schedule.org_id:
                     return
 
-                # 1. Fetch relevant models based on filters
-                # Only the schedule's own organisation: AI-BOM documents record their creator,
-                # so a model belongs to the organisation its creator is an active member of.
-                # (In production this should also use schedule.filters.)
-                members = select(cast(OrganizationMember.user_id, String)).where(
-                    cast(OrganizationMember.org_id, String) == str(schedule.org_id),
-                    OrganizationMember.status == "active",
-                )
-                models = (
-                    db.query(AIBOMDocument).filter(AIBOMDocument.created_by.in_(members)).all()
-                    if schedule.org_id
-                    else []
-                )
-
-                passed = total = 0
-
-                for model in models:
-                    # 2. Run compliance checks / Generate Report
-                    # We'll generate a compliance certificate for each model
-
-                    model_data = {"name": model.name, "version": model.version}
-                    compliance_data = self._compliance_from_evidence(db, schedule, model.name)
-                    requirements = compliance_data["requirements"]
-                    model_passed = sum(r["status"] == "Pass" for r in requirements)
-                    passed += model_passed
-                    total += len(requirements)
-
-                    try:
-                        report_path = await self.report_generator.generate_compliance_certificate(
-                            model_data=model_data,
-                            compliance_data=compliance_data
-                        )
-                        file_size = Path(report_path).stat().st_size
-                    except Exception as e:
-                        logger.error(f"Failed to generate report for model {model.id}: {e}")
-                        continue
-
-                    db.add(
-                        ComplianceReport(
-                            id=str(uuid.uuid4()),
-                            org_id=schedule.org_id,
-                            framework=schedule.framework,
-                            schedule_id=schedule.id,
-                            overall_score=model_passed / len(requirements) * 100 if requirements else 0,
-                            status=compliance_data["status"],
-                            report_type="pdf",
-                            file_path=str(report_path),
-                            file_size=file_size,
-                        )
+                for system in self._systems(db, schedule):
+                    data = self._compliance_from_evidence(db, schedule, system)
+                    path = Path(await self.report_generator.generate_compliance_certificate(
+                        model_data={"id": system.id, "name": system.name, "version": system.version},
+                        compliance_data=data,
+                    ))
+                    files.append(path)
+                    report = ComplianceReport(
+                        id=str(uuid.uuid4()), org_id=schedule.org_id,
+                        framework=schedule.framework, schedule_id=schedule.id,
+                        overall_score=data["score"], status=data["status"], report_type="pdf",
+                        file_path=str(path), file_size=path.stat().st_size,
                     )
-
-                # 3. Send notifications to recipients
-                if schedule.recipients:
-                    try:
-                        # Calculate metrics
-                        overall_score = passed / total * 100 if total else 0
-
-                        compliance_status = "compliant" if overall_score > 80 else (
-                            "partial" if overall_score > 60 else "non_compliant"
+                    db.add(report)
+                    if schedule.recipients:
+                        violations = db.query(ComplianceViolation).filter_by(
+                            org_id=schedule.org_id, framework=schedule.framework,
+                            model_id=system.id, resolved=False,
                         )
+                        message = {
+                            "framework": schedule.framework, "report_id": report.id,
+                            "overall_score": report.overall_score, "status": report.status,
+                            "violation_count": violations.count(),
+                            "critical_count": violations.filter_by(severity="critical").count(),
+                        }
+                        for address in dict.fromkeys(schedule.recipients):
+                            job_id = str(uuid.uuid4())
+                            db.add(ServiceRecord(
+                                namespace=DELIVERY_NAMESPACE, record_key=job_id, scope=schedule.org_id,
+                                payload_json=json.dumps({**message, "recipients": [address]}),
+                            ))
+                            pending.append(job_id)
+                schedule.last_run = now
+                schedule.next_run = next_occurrence(schedule.frequency, now)
+        except Exception:
+            logger.exception("Could not generate reports for compliance schedule %s", schedule_id)
+            for path in files:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("Could not remove incomplete compliance report %s", path)
+            return
+        for job_id in pending:
+            await self._deliver(job_id, now)
 
-                        # Send report ready notification
-                        await compliance_notifier.notify_report_ready(
-                            recipients=schedule.recipients,
-                            framework=schedule.framework,
-                            overall_score=overall_score,
-                            status=compliance_status,
-                            report_id=schedule_id,
-                            violation_count=len(db.query(ComplianceViolation).filter(
-                                ComplianceViolation.org_id == schedule.org_id,
-                                ComplianceViolation.framework == schedule.framework,
-                                ComplianceViolation.resolved == False
-                            ).all()),
-                            critical_count=len(db.query(ComplianceViolation).filter(
-                                ComplianceViolation.org_id == schedule.org_id,
-                                ComplianceViolation.framework == schedule.framework,
-                                ComplianceViolation.severity == "critical",
-                                ComplianceViolation.resolved == False
-                            ).all()),
-                            channels=NotificationChannel.EMAIL,
-                        )
-                        logger.info(f"Notification sent to {len(schedule.recipients)} recipients")
-                    except Exception as e:
-                        logger.error(f"Failed to send notification: {e}", exc_info=True)
-
-                # Update last run
-                schedule.last_run = datetime.utcnow()
-                db.commit()
-
-                logger.info(f"Report generation completed for schedule {schedule_id}")
-
-        except Exception as e:
-            logger.error(f"Error in generate_automated_report: {e}", exc_info=True)
+    @staticmethod
+    async def _deliver(job_id: str, now: datetime) -> None:
+        """A failed or interrupted delivery stays queued. Only one worker sends at a time."""
+        try:
+            with db_manager.get_session() as db:
+                job = db.query(ServiceRecord).filter_by(
+                    namespace=DELIVERY_NAMESPACE, record_key=job_id,
+                ).with_for_update(skip_locked=True).first()
+                if not job:
+                    return
+                payload = json.loads(job.payload_json)
+                retry_at = payload.pop("retry_at", None)
+                if retry_at and datetime.fromisoformat(retry_at) > now:
+                    return
+                # Respect cancellation and recipient changes, including while the provider was down.
+                report_id = payload["report_id"]
+                current = db.query(ComplianceSchedule).join(
+                    ComplianceReport, ComplianceSchedule.id == ComplianceReport.schedule_id,
+                ).filter(
+                    ComplianceSchedule.org_id == job.scope,
+                    ComplianceReport.org_id == job.scope, ComplianceReport.id == report_id,
+                ).first()
+                if not current or payload["recipients"][0] not in current.recipients:
+                    db.delete(job)
+                    return
+                if not current.is_active:
+                    return
+                if await compliance_notifier.notify_report_ready(**payload):
+                    db.delete(job)
+                else:
+                    job.updated_at = now.isoformat()
+                    payload["retry_at"] = (now + timedelta(minutes=5)).isoformat()
+                    job.payload_json = json.dumps(payload)
+                    logger.warning("Compliance report %s delivery remains pending", report_id)
+        except Exception:
+            logger.exception("Could not deliver compliance notification %s", job_id)
 
     async def list_schedules(self, db: Session, org_id: str) -> List[ComplianceSchedule]:
         return db.query(ComplianceSchedule).filter(ComplianceSchedule.org_id == org_id).all()
@@ -313,27 +287,21 @@ class ComplianceAutomationService:
             logger.error(f"Failed to send violation notifications: {e}", exc_info=True)
             return False
 
-    async def get_automation_status(self, db: Session, org_id: str) -> Dict[str, Any]:
+    def get_automation_status(self, db: Session, org_id: str) -> Dict[str, Any]:
         """Get current status of compliance automation for one organisation"""
-        active_schedules = db.query(ComplianceSchedule).filter(
-            ComplianceSchedule.org_id == org_id,
-            ComplianceSchedule.is_active == True
-        ).count()
-
-        pending_violations = db.query(ComplianceViolation).filter(
-            ComplianceViolation.org_id == org_id,
-            ComplianceViolation.resolved == False
-        ).all()
-
-        critical_violations = len([
-            v for v in pending_violations if v.severity == "critical"
-        ])
-
+        active_schedules, due = db.query(
+            func.count(ComplianceSchedule.id), func.count(ComplianceSchedule.id).filter(self._due(datetime.utcnow())),
+        ).filter(ComplianceSchedule.org_id == org_id, ComplianceSchedule.is_active.is_(True)).one()
+        pending_delivery = db.query(ServiceRecord).filter_by(namespace=DELIVERY_NAMESPACE, scope=org_id).count()
+        pending_violations, critical_violations = db.query(
+            func.count(ComplianceViolation.id),
+            func.count(ComplianceViolation.id).filter(ComplianceViolation.severity == "critical"),
+        ).filter(ComplianceViolation.org_id == org_id, ComplianceViolation.resolved.is_(False)).one()
         return {
             "scheduler_running": self._scheduler_started,
             "active_schedules": active_schedules,
-            "pending_jobs": len(self.scheduler.get_jobs()) if self._scheduler_started else 0,
-            "total_violations": len(pending_violations),
+            "pending_jobs": due + pending_delivery,
+            "total_violations": pending_violations,
             "critical_violations": critical_violations,
             "reports_generated_today": db.query(ComplianceReport).filter(
                 ComplianceReport.org_id == org_id,
@@ -341,7 +309,7 @@ class ComplianceAutomationService:
                     hour=0, minute=0, second=0, microsecond=0
                 )
             ).count(),
-            "last_scheduler_check": datetime.utcnow().isoformat(),
+            "last_scheduler_check": self._last_sweep,
         }
 
 

@@ -812,6 +812,16 @@ def _span(hours: float) -> str:
     return f"{n} hour{'s' if n != 1 else ''}"
 
 
+def apply_release_decision(gate: Dict[str, Any], approval_status: str, last_decision: Optional[str]) -> None:
+    """Keep the public rejection in force while a reviewer considers the current evidence."""
+    gate["approvalStatus"] = approval_status
+    if approval_status == "pending":
+        gate["reviewVerdict"] = gate["verdict"]
+    if approval_status == "rejected" or last_decision == "rejected":
+        gate["verdict"] = "no_go"
+        gate["reasons"].insert(0, "The last release decision was rejected; it stands until a reviewer approves a new request")
+
+
 def release_gate(
     risk_tier: str,
     evidence: List[Dict[str, Any]],
@@ -822,6 +832,7 @@ def release_gate(
     approval_status: str = "not_requested",
     last_decision: Optional[str] = None,
     include_environmental: bool = True,
+    reopened_by: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Verdict, confidence and the state of each check from the evidence on file.
 
@@ -913,13 +924,17 @@ def release_gate(
     verdict = get_recommendation(TIER_TO_IMPACT.get(str(risk_tier).lower(), "high"), overall)
     if reasons and verdict == "go":
         verdict = "conditional_go"
-    if approval_status == "rejected" or last_decision == "rejected":
-        verdict = "no_go"
-        reasons.insert(0, "The last release decision was rejected; it stands until a reviewer approves a new request")
     open_checks = [c["label"] for c in checks if c["state"] == "open"]
     missing = [c["label"] for c in checks if c["state"] == "open" and not c.get("stale")]
     if missing:
         reasons.append(f"Nothing on file for: {', '.join(missing)}")
+    # A reviewer can accept conditions on ordinary gaps. A changed system
+    # needs replacement evidence for each reopened check before reapproval.
+    for check in checks:
+        if reopened_by and check["key"] in reopened_by and check["state"] == "open":
+            check["reopenedBy"] = reopened_by[check["key"]]
+            verdict = "no_go"
+            reasons.append(f"Change {check['reopenedBy']} reopened {check['label'].lower()}")
     # the newest passed or failed run of each catalogue evaluation; the clause map reads these through evaluation_links
     runs: Dict[str, Dict[str, Any]] = {}
     for r in sorted((r for r in evidence if evaluation_status(r)), key=lambda r: _record_time(r) or _NO_TIME):
@@ -928,7 +943,7 @@ def release_gate(
             evidence_class, confidence, state = _weigh(r)
             runs[r["content"].get("evaluationId")] = {"control": control, "evaluationId": r["content"].get("evaluationId"), "status": evaluation_status(r), "evidenceId": r.get("id"),
                              "evidenceClass": evidence_class, "confidence": round(confidence, 2), "state": state}
-    return {
+    gate = {
         "verdict": verdict,
         "confidence": overall,
         "band": band_from_score(overall),
@@ -939,9 +954,10 @@ def release_gate(
         "failing": sum(1 for c in checks if c.get("fails")),
         "attested": sum(1 for c in checks if c["state"] == "attested" and not c.get("fails")),
         "open": len(open_checks),
-        "approvalStatus": approval_status,
         "evaluations": list(runs.values()),
     }
+    apply_release_decision(gate, approval_status, last_decision)
+    return gate
 
 
 # ---------------------------------------------------------------------------
@@ -1062,6 +1078,7 @@ def path_forward(
     model_target: bool = False,
     live_runs: bool = False,
     decision_runs: bool = False,
+    reopened_by: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """The fewest, strongest steps to the next verdict, each priced by re-running the real release_gate.
 
@@ -1086,7 +1103,7 @@ def path_forward(
         assessed = True if any(action == "environmental_assessment" for _, action in steps) else environmental_assessed
         return release_gate(
             risk_tier, evidence + extra, environmental_assessed=assessed, monitoring_cadence_hours=monitoring_cadence_hours, now=now,
-            include_environmental=include_environmental,
+            include_environmental=include_environmental, reopened_by=reopened_by,
         )
 
     base = run(())

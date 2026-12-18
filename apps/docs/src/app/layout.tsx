@@ -4,6 +4,8 @@ import type { ReactNode } from 'react';
 import 'fumadocs-ui/style.css';
 import './globals.css';
 
+const revision = process.env.COMMIT_REF ?? process.env.GITHUB_SHA ?? '';
+
 export const metadata: Metadata = {
   metadataBase: new URL('https://docs.fairmind.xyz'),
   title: {
@@ -12,6 +14,7 @@ export const metadata: Metadata = {
   },
   description: 'Build reviewable AI assurance evidence with FairMind.',
   applicationName: 'FairMind Docs',
+  other: /^[a-f0-9]{40}$/i.test(revision) ? { 'fairmind-revision': revision } : {},
   alternates: { canonical: '/' },
   openGraph: {
     title: 'FairMind Docs',

@@ -5,8 +5,7 @@
     uv run python scripts/setup_db.py verify     # check schema + reference data only
 
 Reads DATABASE_URL (apps/backend/.env). Safe to re-run. Loads reference data
-only (the AIUC-1 and OECD AI Principles framework catalogs); users and organizations come from signing
-up in the app. Packs and workflows are code (src/api/routers/pack_catalogue.py)
+only (AIUC-1, OECD AI Principles and ISO 42001). User and organization provisioning is separate. Packs and workflows are code (src/api/routers/pack_catalogue.py)
 and need no rows.
 """
 
@@ -24,11 +23,14 @@ sys.path[:0] = [str(BACKEND), str(BACKEND / "src" / "infrastructure" / "db")]
 import psycopg2  # noqa: E402
 from sqlalchemy import create_engine, inspect, text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
+from config import migration_integrity  # noqa: E402
 from config.migration_integrity import (  # noqa: E402
     FROZEN_EVALUATION_REVIEW_MIGRATION,
+    FROZEN_POSTGRESQL_ASSURANCE_CATALOGS,
     FROZEN_POSTGRESQL_EVALUATION_REVIEW_CATALOGS,
     MigrationIntegrityError,
     postgresql_runtime_search_path,
+    select_frozen_postgresql_catalog,
     verify_bundled_migration_checksums,
     verify_postgresql_assurance_catalog,
     verify_postgresql_migration_ledger,
@@ -295,7 +297,24 @@ def load_reference_data(engine) -> None:
         print(f"reference: {backfill_all(db)} plan framework assignments added")
 
 
+def preflight(conn, schema: str) -> None:
+    """Check the target and packaged SQL before any migration commits."""
+    from config.settings import settings
+
+    major = migration_integrity.postgresql_server_major(conn)
+    select_frozen_postgresql_catalog(major, FROZEN_POSTGRESQL_EVALUATION_REVIEW_CATALOGS)
+    postgresql_runtime_search_path(schema)  # validate the schema identifier
+    verify_bundled_migration_checksums(expected=(FROZEN_EVALUATION_REVIEW_MIGRATION,))
+    verify_bundled_migration_checksums()
+    if settings.assurance_v2_enabled:
+        select_frozen_postgresql_catalog(major, FROZEN_POSTGRESQL_ASSURANCE_CATALOGS)
+        if settings.assurance_migration_schema != schema:
+            raise MigrationIntegrityError("ASSURANCE_MIGRATION_SCHEMA must match current_schema()")
+
+
 def verify(engine) -> int:
+    from config.settings import settings
+
     problems = []
     insp = inspect(engine)
     existing = set(insp.get_table_names())
@@ -322,6 +341,10 @@ def verify(engine) -> int:
             verify_bundled_migration_checksums(expected=review_migration)
             verify_postgresql_migration_ledger(conn, trusted_schema=schema, expected=review_migration)
             _verify_evaluation_review_catalog(conn, schema)
+            if settings.assurance_v2_enabled:
+                verify_postgresql_assurance_catalog(
+                    conn, trusted_schema=schema, frozen_by_major=FROZEN_POSTGRESQL_ASSURANCE_CATALOGS,
+                )
         except MigrationIntegrityError as error:
             problems.append(f"migration ledger: {error}")
     for p in problems:
@@ -341,8 +364,12 @@ def main() -> None:
     engine = create_engine(url)
     with engine.connect() as conn:
         schema = conn.execute(text("SELECT current_schema()")).scalar()
-    if schema in (None, "pg_catalog", "pg_temp"):
-        sys.exit(f"setup_db: current schema is {schema!r}; check search_path for this role")
+        if schema in (None, "pg_catalog", "pg_temp"):
+            sys.exit(f"setup_db: current schema is {schema!r}, check search_path for this role")
+        try:
+            preflight(conn, schema)
+        except MigrationIntegrityError as error:
+            sys.exit(f"setup_db: {error}")
     if args.command == "setup":
         apply_chain(url, schema)
         add_orm_tables_and_columns(engine)

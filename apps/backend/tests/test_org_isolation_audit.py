@@ -1031,21 +1031,18 @@ def test_violation_acknowledgement_preserves_the_first_actor_time_and_note(autom
 async def test_scheduled_certificates_are_listed_by_org_framework_and_page(automation, db, monkeypatch, tmp_path):
     from api.routes.compliance_automation import compliance_automation_service as service
     from database.connection import db_manager
-    from database.models import AIBOMDocument, ComplianceSchedule, ComplianceStatus, RiskLevel
+    from database.models import ComplianceSchedule
+    from api.routes.fairness_runs import _gate_payload
 
     path = "/api/v1/compliance/reports"
     assert automation.get(path, headers=A).json() == {"reports": [], "total": 0, "offset": 0, "limit": 20}
     monkeypatch.setattr(db_manager, "SessionLocal", db[1])
     monkeypatch.setattr(service.report_generator, "output_dir", tmp_path)
+    monkeypatch.setattr(service, "gate_reader", _gate_payload)
     schedules = []
     with db[1].begin() as session:
         # The two organisations use the same model name. Each run must keep its own PDF.
-        for org, owner in ((ORG_A, OWNER_A), (ORG_B, OWNER_B)):
-            session.add(AIBOMDocument(
-                id=str(uuid.uuid4()), created_by=owner, name="Credit assessment", version="1",
-                description="Assess loan applications", project_name="Credit", organization=org,
-                overall_risk_level=RiskLevel.HIGH, overall_compliance_status=ComplianceStatus.PENDING,
-            ))
+        session.query(GovernanceAISystem).update({"name": "Credit assessment"})
         for org, framework in ((ORG_A, "GDPR"), (ORG_B, "GDPR"), (ORG_A, "EU_AI_ACT")):
             schedule_id = str(uuid.uuid4())
             session.add(ComplianceSchedule(
