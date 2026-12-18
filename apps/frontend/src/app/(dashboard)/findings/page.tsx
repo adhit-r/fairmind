@@ -18,6 +18,8 @@ import { Token } from '@astryxdesign/core/Token'
 import { VStack } from '@astryxdesign/core/Layout'
 import { evaluationHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { useOrg } from '@/context/OrgContext'
+import { useSession } from '@/context/SessionContext'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
 import { useRemediation, type RemediationPriority, type RemediationStatus } from '@/lib/api/hooks/useRemediation'
@@ -194,6 +196,67 @@ function Retest({ risk }: { risk: Risk }) {
   )
 }
 
+function Treatment({ risk, treat, settle }: {
+  risk: Risk
+  treat: ReturnType<typeof useRisks>['treatRisk']
+  settle: ReturnType<typeof useRisks>['settleAcceptance']
+}) {
+  const { user } = useSession()
+  const { selectedOrg } = useOrg()
+  const [mode, setMode] = useState<'accepted' | 'mitigated' | null>(null)
+  const [reason, setReason] = useState('')
+  const [owner, setOwner] = useState('')
+  const [problem, setProblem] = useState('')
+  const [saving, setSaving] = useState(false)
+  const pending = risk.metadata?.pendingAcceptance
+  const canWrite = selectedOrg && (['owner', 'admin', 'editor'].includes(selectedOrg.role) || selectedOrg.permissions?.includes('model:write'))
+  if (!risk.systemId || !isOpenRisk(risk) || !canWrite) return null
+
+  async function record(action: () => Promise<void>) {
+    if (saving) return
+    setSaving(true)
+    setProblem('')
+    try {
+      await action()
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Unable to record this decision. Reload the finding and try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <VStack gap={2}>
+      <Heading level={3}>Risk decision</Heading>
+      {problem && <Banner status="error" title="Decision could not be saved" description={problem} />}
+      {risk.status === 'acceptance_pending' ? <>
+        {pending && <>
+          <Text>Proposed by {pending.proposedBy}{pending.owner && ` · Owner ${pending.owner}`}</Text>
+          <p className="fm-fnd-prose">{pending.rationale}</p>
+        </>}
+        {pending?.proposedById && user?.id && pending.proposedById !== user.id
+          ? <Button label="Approve acceptance" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'approve'))} />
+          : <Text color="secondary">A different reviewer must approve this request. The finding stays open until then.</Text>}
+        <Button label="Withdraw request" variant="secondary" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'withdraw'))} />
+      </> : mode ? <>
+        <Text color="secondary">{mode === 'accepted'
+          ? 'Explain the remaining risk. Another reviewer must approve acceptance.'
+          : 'Describe the change and how you verified it. Confirming closes this finding and records your reason.'}</Text>
+        <TextArea label="Decision reason" value={reason} onChange={setReason} rows={3} isRequired />
+        <TextInput label="Risk owner (optional)" value={owner} onChange={setOwner} />
+        <Button label={mode === 'accepted' ? 'Request independent approval' : 'Confirm mitigation'}
+          isDisabled={saving || !reason.trim()} onClick={() => void record(() => treat(risk.id, {
+            status: mode, rationale: reason.trim(), owner: owner.trim() || null,
+          }))} />
+        <Button label="Cancel" variant="ghost" isDisabled={saving} onClick={() => { setMode(null); setProblem(''); setReason(''); setOwner('') }} />
+      </> : <>
+        <Button label="Record mitigation" variant="secondary" onClick={() => setMode('mitigated')} />
+        <Button label="Propose acceptance" variant="secondary" onClick={() => setMode('accepted')} />
+      </>}
+    </VStack>
+  )
+}
+
 function FindingsView() {
   const params = useSearchParams()
   const router = useRouter()
@@ -201,7 +264,7 @@ function FindingsView() {
   const openId = recordParam(params, 'finding')
   const focus = systemParam ?? undefined
   const { systems } = useSystemContext()
-  const { data: risks, loading, error, reload } = useRisks(focus)
+  const { data: risks, loading, error, reload, treatRisk, settleAcceptance } = useRisks(focus)
   function selectFinding(risk: Risk | null) {
     const next = new URLSearchParams(params.toString())
     next.delete('retests')
@@ -328,6 +391,8 @@ function FindingsView() {
               <Heading level={3}>Suggested fix</Heading>
               <p className="fm-fnd-prose">{open.mitigation || 'No mitigation recorded.'}</p>
             </VStack>
+            {systems.some((system) => system.id === open.systemId && system.stage !== 'retired') &&
+              <Treatment key={open.id + open.status} risk={open} treat={treatRisk} settle={settleAcceptance} />}
             <Tasks key={open.id} risk={open} />
             <VStack gap={2}>
               <Heading level={3}>Retest</Heading>

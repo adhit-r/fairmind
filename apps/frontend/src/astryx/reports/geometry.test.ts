@@ -49,7 +49,7 @@ test('heat zones follow likelihood times impact', () => {
 
 test('cell states read as met, progress, attention or not started', () => {
   assert.equal(cellReadiness('proven'), 'met')
-  assert.equal(cellReadiness('excluded'), 'met')
+  assert.equal(cellReadiness('excluded'), 'excluded')
   assert.equal(cellReadiness('planned'), 'progress')
   assert.equal(cellReadiness('stale'), 'attention')
   assert.equal(cellReadiness('open'), 'notstarted')

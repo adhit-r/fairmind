@@ -165,3 +165,71 @@ test('a retired system keeps its source record and cannot prepare a finding rete
   await expect(drawer.getByRole('link', { name: 'View original failed run' })).toBeVisible()
   await expect(drawer.getByRole('link', { name: 'Prepare a retest' })).toHaveCount(0)
 })
+
+test('a reviewer can propose acceptance, withdraw, and record mitigation in the selected organisation', async ({ page }) => {
+  await fixtures(page)
+  let status = 'open'
+  const actions: string[] = []
+  await page.route('**/api/v1/ai-governance/**', async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.pathname.endsWith('/dashboard/risk')) {
+      const metadata = status === 'acceptance_pending' ? { pendingAcceptance: {
+        rationale: 'Owner reviewed impact', proposedById: 'user-1', proposedBy: 'reviewer@grid.test', owner: 'Claims',
+      } } : {}
+      return route.fulfill({ json: { risks: [{ ...finding('finding-a', 'sys-a', metadata), status }] } })
+    }
+    if (!url.pathname.includes('/risks/finding-a')) return route.fallback()
+    expect(url.searchParams.get('org_id')).toBe('org-1')
+    if (req.method() === 'PATCH') {
+      const body = req.postDataJSON()
+      actions.push(body.status)
+      status = body.status === 'accepted' ? 'acceptance_pending' : 'mitigated'
+    } else {
+      actions.push(url.pathname.split('/').pop()!)
+      status = 'open'
+    }
+    return route.fulfill({ json: { status } })
+  })
+  await page.goto(source)
+  await page.getByRole('button', { name: 'Propose acceptance' }).click()
+  await page.getByLabel('Decision reason').fill('Owner reviewed impact')
+  await page.getByRole('button', { name: 'Request independent approval' }).click()
+  await expect(page.getByRole('button', { name: 'Approve acceptance' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Withdraw request' }).click()
+  await page.getByRole('button', { name: 'Record mitigation' }).click()
+  await page.getByLabel('Decision reason').fill('Revalidated the revised distribution')
+  await page.getByRole('button', { name: 'Confirm mitigation' }).click()
+  await expect(page.getByText('Mitigated', { exact: true }).first()).toBeVisible()
+  expect(actions).toEqual(['accepted', 'withdraw', 'mitigated'])
+})
+
+test('a second reviewer can approve a pending request while a viewer can only read it', async ({ page }) => {
+  await fixtures(page)
+  let role = 'viewer'
+  let approved = false
+  await page.route('**/api/v1/organizations', route => route.fulfill({
+    json: { organizations: [{ id: 'org-1', name: 'Review', slug: 'review', role }] },
+  }))
+  await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => route.fulfill({
+    json: { risks: [{ ...finding('finding-a', 'sys-a', approved ? {} : {
+      pendingAcceptance: { proposedById: 'user-2', proposedBy: 'Sam', rationale: 'Approved by the service owner' },
+    }), status: approved ? 'accepted' : 'acceptance_pending' }] },
+  }))
+  await page.route('**/api/v1/ai-governance/risks/finding-a/acceptance/approve?**', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
+    approved = true
+    return route.fulfill({ json: { status: 'accepted' } })
+  })
+  await page.goto(source)
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve acceptance' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Withdraw request' })).toHaveCount(0)
+  role = 'editor'
+  await page.reload()
+  await expect(page.getByText('Approved by the service owner')).toBeVisible()
+  await page.getByRole('button', { name: 'Approve acceptance' }).click()
+  await expect(page.getByText('Accepted', { exact: true }).first()).toBeVisible()
+  expect(approved).toBe(true)
+})
