@@ -419,3 +419,43 @@ def test_prompt_drift_samples_keep_the_run_id_and_a_hash_never_the_prompt(tmp_da
     samples = [d for d in run["detail"] if d["kind"] == "sample"]
     assert samples and all(d["prompt"] == "sha256:" + hashlib.sha256(prompts[d["traceId"]].encode()).hexdigest() for d in samples), samples
     assert "ravi" not in json.dumps(run["detail"]) and run["params"]["id_column"] == "traceId"
+
+
+def test_failed_job_completion_rolls_back_the_entire_live_run(tmp_database, judge):
+    from sqlalchemy import text
+    from tests.test_behaviour_runs_api import _provider
+
+    org, client = _org(tmp_database)
+    system = _system(tmp_database, org)
+    _provider(client)
+    client.post(_url(system), json=_run(system, "test", [])).raise_for_status()
+
+    # Force the final statement to fail after evidence has been staged.
+    with tmp_database.begin() as db:
+        db.execute(text("ALTER TABLE governance_evaluation_jobs ADD CHECK (status <> 'done')"))
+    started = client.post(f"{PACKS}/evaluations/EV-TST-03/runs", data={"system_id": system, "source": "traces"})
+    assert started.status_code == 202
+    job = client.get(f"{PACKS}/evaluation-jobs/{started.json()['job']['id']}").json()
+    assert job["status"] == "failed" and not job.get("evidenceId")
+    with tmp_database.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM governance_evidence WHERE system_id=:id"), {"id": system}) == 0
+        assert db.scalar(text("SELECT count(*) FROM governance_evidence_runs WHERE system_id=:id"), {"id": system}) == 0
+
+
+def test_deployment_drain_refuses_live_job_before_admission(tmp_database, judge, monkeypatch, tmp_path):
+    import fcntl
+    from sqlalchemy import text
+    from tests.test_behaviour_runs_api import _provider
+
+    org, client = _org(tmp_database)
+    system = _system(tmp_database, org)
+    _provider(client)
+    client.post(_url(system), json=_run(system, "test", [])).raise_for_status()
+    path = tmp_path / "admission.lock"
+    monkeypatch.setenv("FAIRMIND_DRAIN_LOCK", str(path))
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        res = client.post(f"{PACKS}/evaluations/EV-TST-03/runs", data={"system_id": system, "source": "traces"})
+        assert res.status_code == 503
+        with tmp_database.connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM governance_evaluation_jobs WHERE system_id=:id"), {"id": system}) == 0

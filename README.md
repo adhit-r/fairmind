@@ -161,7 +161,7 @@ The [Python SDK](apps/sdk/README.md) (`pip install fairmind`) wraps the same cal
 
 ## Quickstart
 
-You need Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 20+, npm, and an empty PostgreSQL 14+ database (local, Docker or Neon).
+You need Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22, npm, the PostgreSQL client (`psql`), and an empty PostgreSQL 14 or 18 database. Use a direct connection as the database owner. Check the server version before reusing a local volume. Changing a container image does not upgrade a database.
 
 ```bash
 git clone https://github.com/adhit-r/fairmind.git
@@ -172,9 +172,15 @@ Backend, in one terminal:
 
 ```bash
 cd apps/backend
-cp config/env.example .env           # set DATABASE_URL and SECRET_KEY
-uv sync
+cp config/env.example .env           # set DATABASE_URL for your empty development database
+printf 'SECRET_KEY=%s\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >> .env
+uv sync --frozen
 uv run python scripts/setup_db.py    # schema plus reference data; safe to re-run
+# Optional for a new disposable local database named fairmind_e2e with no accounts.
+# Create a local organization and sign in as check@example.com with the printed password.
+CHECK_PASSWORD="$(openssl rand -hex 20)"
+CHECK_EMAIL=check@example.com CHECK_PASSWORD="$CHECK_PASSWORD" uv run --env-file .env python -m tests.e2e.release_journey seed && printf 'Local password %s\n' "$CHECK_PASSWORD"
+unset CHECK_PASSWORD
 uv run uvicorn api.main:app --reload --port 8000
 ```
 
@@ -182,12 +188,14 @@ Frontend, in another:
 
 ```bash
 cd apps/frontend
-echo "BACKEND_INTERNAL_URL=http://localhost:8000" > .env.local
-npm install
+printf 'BACKEND_INTERNAL_URL=http://127.0.0.1:8000\nNEXT_PUBLIC_API_URL=/api/proxy\n' > .env.local
+npm ci
 npm run dev
 ```
 
-Open http://localhost:1111, register, and sign in. API docs are at http://localhost:8000/docs. `uv run python scripts/setup_db.py verify` checks a database without changing it.
+Open http://localhost:1111 and sign in with an existing account or an organization invitation. Setup loads the reference catalogs and leaves accounts empty. API docs are at http://localhost:8000/docs. `uv run python scripts/setup_db.py verify` checks a database without changing it.
+
+Use the [Lightsail deployment guide](deploy/lightsail/README.md) for production. Set `ENVIRONMENT=production` with independent, persistent `SECRET_KEY` and `JWT_SECRET` values. When assurance v2 is enabled, set `ASSURANCE_MIGRATION_SCHEMA` to the application schema.
 
 `SECRET_KEY` also derives the key that encrypts stored model-provider and platform keys, so rotating it means entering those keys again.
 

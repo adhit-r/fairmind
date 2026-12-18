@@ -121,3 +121,77 @@ def test_retention_is_left_to_a_person_below_high_risk():
         f"{AIG}/systems/{sid}/retire", json={"reason": "not_needed", "lastDay": "2026-12-01", "retainYears": 3, "confirmed": PEOPLE}
     ).json()["retired"]
     assert record["retainUntil"] == "2029-12-01" and record["retainBasis"].startswith("3 years, set by ")
+
+
+def test_material_change_requires_fresh_release_approval_and_preserves_history():
+    from database.connection import db_manager
+    from sqlalchemy import text
+
+    client = _client()
+    sid = _system(client, "Versioned")
+    url = f"{AIG}/approval/system/{sid}"
+    request_id = client.post(f"{url}/request", json={}).json()["request"]["id"]
+    # An already approved deployment. New evidence alone must not carry its approval to v2.
+    with db_manager.SessionLocal() as db:
+        db.execute(text("UPDATE governance_approval_requests SET status='approved', decided_at=updated_at WHERE id=:id"), {"id": request_id})
+        db.commit()
+    minor = client.post(f"{AIG}/systems/{sid}/changes", json={"parts": ["docs"]}).json()
+    assert minor["gate"]["approvalStatus"] == "approved"
+    changed = client.post(f"{AIG}/systems/{sid}/changes", json={"parts": ["model"], "toVersion": "2"}).json()
+    assert changed["gate"]["approvalStatus"] == "not_requested"
+    assert client.get(url).json()["request"] is None
+    assert client.get(f"{AIG}/approval-requests/{request_id}").json()["status"] == "approved"
+    fresh = client.post(f"{url}/request", json={}).json()["request"]
+    assert fresh["id"] != request_id and fresh["status"] == "pending"
+
+
+def test_cannot_decide_a_superseded_pending_request():
+    from database.connection import db_manager
+    from sqlalchemy import text
+
+    client = _client()
+    sid = _system(client, "Historical duplicate")
+    req = client.post(f"{AIG}/approval/system/{sid}/request", json={}).json()["request"]
+    with db_manager.SessionLocal() as db:
+        db.execute(text(
+            "INSERT INTO governance_approval_requests (id, workflow_id, entity_type, entity_id, ai_system_id, "
+            "requested_by, status, current_step, created_at, updated_at) "
+            "SELECT :id, workflow_id, entity_type, entity_id, ai_system_id, requested_by, status, current_step, "
+            "'2000-01-01', '2000-01-01' FROM governance_approval_requests WHERE id=:current"
+        ), {"id": "previous-" + sid, "current": req["id"]})
+        db.commit()
+    stale = client.post(f"{AIG}/approval-requests/previous-{sid}/decision", json={"decision": "rejected"})
+    assert stale.status_code == 409
+    assert client.get(f"{AIG}/systems/{sid}/seals").json() == []
+    assert client.post(f"{AIG}/approval-requests/{req['id']}/decision", json={"decision": "rejected"}).status_code == 200
+
+
+def test_linked_manual_evidence_cannot_turn_no_go_into_a_lifecycle_go():
+    from database.connection import db_manager
+    from sqlalchemy import text
+
+    client = _client()
+    sid = _system(client, "One policy")
+    result = client.post(f"{AIG}/systems/{sid}/attestations", json=OVERSIGHT).json()
+    assert result["gate"]["verdict"] == "no_go"
+    with db_manager.SessionLocal() as db:
+        db.execute(text(
+            "INSERT INTO governance_evidence_links (id, evidence_id, entity_type, entity_id, created_at) "
+            "VALUES (:id, :evidence, 'ai_system', :id, '2026-01-01')"
+        ), {"id": sid, "evidence": result["evidenceId"]})
+        db.commit()
+    assert client.get(f"{AIG}/systems/{sid}").json()["lifecycleSummary"]["releaseRecommendation"] == "No-Go"
+
+
+def test_reading_a_changed_lifecycle_does_not_write_a_system():
+    from database.connection import db_manager
+    from sqlalchemy import text
+
+    client = _client()
+    sid = _system(client, "Read only")
+    client.post(f"{AIG}/systems/{sid}/attestations", json=OVERSIGHT).raise_for_status()
+    with db_manager.SessionLocal() as db:
+        db.execute(text("UPDATE governance_ai_systems SET lifecycle_stage='onboard' WHERE id=:sid"), {"sid": sid})
+        db.commit()
+        assert client.get(f"{AIG}/systems/{sid}").json()["lifecycleStage"] == "govern"
+        assert db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id=:sid"), {"sid": sid}) == "onboard"

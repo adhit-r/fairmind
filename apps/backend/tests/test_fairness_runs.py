@@ -450,6 +450,7 @@ def test_gate_decision_block_rule():
     conditional = {"verdict": "conditional_go", "confidence": 0.6, "reasons": [], "checks": checks}
     assert _gate_decision_block(conditional, "")[0] == 422
     assert _gate_decision_block(conditional, "   ")[0] == 422
+    assert _gate_decision_block(conditional, "Approved after assurance review.")[0] == 422
     assert _gate_decision_block(conditional, "Re-test fairness in 30 days") is None
     assert _gate_decision_block({"verdict": "go", "checks": []}, "") is None
 

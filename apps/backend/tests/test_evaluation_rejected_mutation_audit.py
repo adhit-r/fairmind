@@ -503,7 +503,7 @@ def test_replay_requires_event_time_to_equal_claim_time(
         ),
         ("response_status", 200),
         ("resource_type", "evaluation_other_resource"),
-        ("resource_id", str(uuid.uuid4())),
+        pytest.param("resource_id", str(uuid.uuid4()), id="resource_id"),
     ],
 )
 def test_safe_success_response_or_receipt_tampering_cannot_replay(
@@ -1090,7 +1090,7 @@ def test_tampered_rejected_idempotency_response_fails_closed_without_secret_repl
             ),
         ),
         ("resource_type", "evaluation_test_resource"),
-        ("resource_id", str(uuid.uuid4())),
+        pytest.param("resource_id", str(uuid.uuid4()), id="resource_id"),
     ],
 )
 def test_safe_semantic_rejection_tampering_cannot_replay(

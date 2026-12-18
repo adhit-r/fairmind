@@ -102,16 +102,21 @@ def list_changes(db: Session, system_id: str) -> List[Any]:
 
 def reopened_since(db: Session, system_id: str) -> Dict[str, Tuple[datetime, int]]:
     """Per check, the time and number of the newest change that reopened it."""
-    out: Dict[str, Tuple[datetime, int]] = {}
+    return reopened_by_system(db, [system_id])[system_id]
+
+
+def reopened_by_system(db: Session, ids: List[str]) -> Dict[str, Dict[str, Tuple[datetime, int]]]:
+    out: Dict[str, Dict[str, Tuple[datetime, int]]] = {sid: {} for sid in ids}
     rows = db.execute(
-        text("SELECT number, reopens_json, created_at FROM governance_system_changes WHERE system_id = :id AND material ORDER BY number"),
-        {"id": system_id},
-    ).fetchall()
-    for number, reopens_json, created_at in rows:
+        text("SELECT system_id, number, reopens_json, created_at FROM governance_system_changes "
+             "WHERE system_id = ANY(:ids) AND material ORDER BY number"),
+        {"ids": ids},
+    )
+    for sid, number, reopens_json, created_at in rows:
         at = _parse(created_at)
         if at:
             for check in json.loads(reopens_json or "[]"):
-                out[check] = (at, number)
+                out[sid][check] = (at, number)
     return out
 
 
@@ -147,7 +152,7 @@ def record_change(
 ) -> Dict[str, Any]:
     from src.infrastructure.db.database.governance_models import _new_id
 
-    current = db.execute(text("SELECT version FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
+    current = db.execute(text("SELECT version FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id}).fetchone()
     number = (db.execute(text("SELECT COALESCE(MAX(number), 0) FROM governance_system_changes WHERE system_id = :id"), {"id": system_id}).scalar() or 0) + 1
     reopened = reopens(parts, include_environmental)
     values = {

@@ -54,88 +54,141 @@ _DISCOVERY_LOCK = 7_310_003
 _TASK_REMINDER_LOCK = 7_310_004
 
 
-async def _exclusively(key: int, work) -> bool:
-    """Run work() only if no other worker or replica is running the same sweep.
+async def _session_call(operation):
+    """A cancelled await must not close a pooled connection still in use by the driver."""
+    task = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
-    A session advisory lock on a dedicated connection, held for the sweep and
-    released after, so N workers do the work once instead of N times (duplicate
-    alert emails, duplicate autopilot runs). False when another holder has it.
-    """
-    from sqlalchemy import text as _sql
+
+async def _exclusively(key: int, work, *, interval: int = 0) -> bool:
+    """Check the persisted schedule under the same session lock as the work."""
+    from sqlalchemy import text
     from database.connection import db_manager as orm_db_manager
 
-    conn = await asyncio.to_thread(orm_db_manager.engine.connect)
-    try:
-        got = await asyncio.to_thread(lambda: conn.execute(_sql("SELECT pg_try_advisory_lock(:k)"), {"k": key}).scalar())
-        if not got:
-            return False
+    conn = None
+    locked = False
+    succeeded = False
+
+    def claim():
+        nonlocal conn, locked
+        conn = orm_db_manager.engine.connect()
         try:
-            await work()
+            locked = conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key}).scalar()
+            remaining = None
+            if locked and interval:
+                remaining = conn.execute(text(
+                    "SELECT EXTRACT(epoch FROM last_success_at - now()) + :interval "
+                    "FROM periodic_sweeps WHERE lock_key = :k"
+                ), {"k": key, "interval": interval}).scalar()
+            # The session lock survives COMMIT. Avoid an idle transaction during I/O.
+            conn.commit()
+        except BaseException:
+            # A driver error can leave it unclear whether Postgres granted the lock.
+            locked = False
+            conn.invalidate()
+            raise
+        if remaining is not None and remaining < -60:
+            logger.warning("Periodic sweep %s overdue by %d seconds", key, -remaining)
+        return locked and (remaining is None or remaining <= 0)
+
+    def finish():
+        try:
+            if succeeded and interval:
+                # Commit the timestamp before another worker can acquire the lock.
+                with conn.begin():
+                    conn.execute(text(
+                        "INSERT INTO periodic_sweeps (lock_key, last_success_at) VALUES (:k, now()) "
+                        "ON CONFLICT (lock_key) DO UPDATE SET last_success_at = EXCLUDED.last_success_at"
+                    ), {"k": key})
+            if locked:
+                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+        except BaseException:
+            conn.invalidate()  # never return a locked session to the pool
+            raise
         finally:
-            await asyncio.to_thread(lambda: conn.execute(_sql("SELECT pg_advisory_unlock(:k)"), {"k": key}))
+            conn.close()
+
+    try:
+        if not await _session_call(claim):
+            return False
+        await work()
+        succeeded = True
         return True
     finally:
-        await asyncio.to_thread(conn.close)
+        if conn is not None:
+            await _session_call(finish)
 
 
-async def _autopilot_loop(interval: int) -> None:
-    """Run the release autopilot for every system set to run, on a timer."""
+async def _pause_until_next_sweep(stop: asyncio.Event, interval: int) -> None:
+    try:
+        async with asyncio.timeout(interval):
+            await stop.wait()
+    except TimeoutError:
+        pass
+
+
+async def _periodic_loop(key: int, interval: int, stop: asyncio.Event, work) -> None:
+    while not stop.is_set():
+        try:
+            await _exclusively(key, work, interval=interval)
+        except Exception:
+            logger.exception("Periodic sweep %s failed", key)
+        # Check immediately on startup. Bound restart lag even for hourly tasks.
+        await _pause_until_next_sweep(stop, min(60, interval))
+
+
+async def _autopilot_loop(interval: int, stop: asyncio.Event) -> None:
     from database.connection import db_manager as orm_db_manager
     from api.routes.autopilot import sweep
 
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            await _exclusively(_AUTOPILOT_LOCK, lambda: sweep(orm_db_manager.SessionLocal))
-        except Exception as e:  # a failed sweep must not stop the next one
-            logger.warning(f"Autopilot sweep failed: {e}")
+    await _periodic_loop(_AUTOPILOT_LOCK, interval, stop, lambda: sweep(orm_db_manager.SessionLocal))
 
 
-async def _discovery_loop(interval: int) -> None:
-    """Re-read discovery connectors whose schedule is due, so the inventory keeps watching on its own."""
+async def _discovery_loop(interval: int, stop: asyncio.Event) -> None:
     from database.connection import db_manager as orm_db_manager
     from api.routes.integrations import sweep
 
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            await _exclusively(_DISCOVERY_LOCK, lambda: sweep(orm_db_manager.SessionLocal))
-        except Exception as e:  # a failed sweep must not stop the next one
-            logger.warning(f"Discovery sweep failed: {e}")
+    await _periodic_loop(_DISCOVERY_LOCK, interval, stop, lambda: sweep(orm_db_manager.SessionLocal))
 
 
-async def _policy_alert_loop(interval: int) -> None:
-    """Re-check published policy rules on a timer and email the owner when one starts failing."""
+async def _policy_alert_loop(interval: int, stop: asyncio.Event) -> None:
     from database.connection import db_manager as orm_db_manager
     from src.application.services.policy_service import sweep_policy_alerts
     from src.infrastructure.email.resend_service import email_service
 
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            await _exclusively(
-                _POLICY_ALERT_LOCK,
-                lambda: sweep_policy_alerts(orm_db_manager.SessionLocal, email_service.send_policy_alert, settings.frontend_url),
-            )
-        except Exception as e:  # a failed sweep must not stop the next one
-            logger.warning(f"Policy alert sweep failed: {e}")
+    await _periodic_loop(
+        _POLICY_ALERT_LOCK, interval, stop,
+        lambda: sweep_policy_alerts(orm_db_manager.SessionLocal, email_service.send_policy_alert, settings.frontend_url),
+    )
 
 
-async def _task_reminder_loop(interval: int) -> None:
-    """Email people about their tasks due tomorrow or past due, once per due date."""
+async def _task_reminder_loop(interval: int, stop: asyncio.Event) -> None:
     from database.connection import db_manager as orm_db_manager
     from api.routes.tasks import sweep_task_reminders
     from src.infrastructure.email.resend_service import email_service
 
-    while True:
-        await asyncio.sleep(interval)
+    await _periodic_loop(
+        _TASK_REMINDER_LOCK, interval, stop,
+        lambda: sweep_task_reminders(orm_db_manager.SessionLocal, email_service.send_task_reminder, settings.frontend_url),
+    )
+
+
+async def _job_recovery_loop(stop: asyncio.Event) -> None:
+    from api.routes.evaluation_runs import recover_abandoned_jobs
+    from database.connection import db_manager
+
+    while not stop.is_set():
         try:
-            await _exclusively(
-                _TASK_REMINDER_LOCK,
-                lambda: sweep_task_reminders(orm_db_manager.SessionLocal, email_service.send_task_reminder, settings.frontend_url),
-            )
-        except Exception as e:  # a failed sweep must not stop the next one
-            logger.warning(f"Task reminder sweep failed: {e}")
+            recovered = await asyncio.to_thread(recover_abandoned_jobs, db_manager.engine)
+            if recovered:
+                logger.warning("Reconciled %s evaluation jobs with expired leases", recovered)
+        except Exception:
+            logger.exception("Evaluation job recovery failed")
+        await _pause_until_next_sweep(stop, 60)
 
 
 async def _system_assurance_schedule_loop(interval: int, stop: asyncio.Event) -> None:
@@ -147,10 +200,7 @@ async def _system_assurance_schedule_loop(interval: int, stop: asyncio.Event) ->
             await asyncio.to_thread(run_due_schedules, orm_db_manager.SessionLocal)
         except Exception:
             logger.exception("System assurance schedule sweep failed")
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=interval)
-        except TimeoutError:
-            continue
+        await _pause_until_next_sweep(stop, interval)
 
 
 @asynccontextmanager
@@ -218,82 +268,62 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Failed to initialize cache: {e}")
         # Cache is optional, continue without it
     
-    # Ensure required directories exist
-    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
-    Path(settings.database_dir).mkdir(parents=True, exist_ok=True)
-    Path(settings.model_cache_dir).mkdir(parents=True, exist_ok=True)
+    stop = asyncio.Event()
+    tasks = []
+    scheduler = None
+    try:
+        Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+        Path(settings.database_dir).mkdir(parents=True, exist_ok=True)
+        Path(settings.model_cache_dir).mkdir(parents=True, exist_ok=True)
 
-    # Start lifecycle-managed background services.
-    try:
-        from domain.compliance.services.compliance_automation_service import compliance_automation_service
-        await compliance_automation_service.start_scheduler()
-    except Exception as e:
-        logger.warning(f"Compliance automation scheduler not started: {e}")
-    
-    policy_alerts = None
-    if settings.policy_alert_interval_seconds > 0:
-        policy_alerts = asyncio.create_task(_policy_alert_loop(settings.policy_alert_interval_seconds))
-    discovery = None
-    if settings.discovery_check_interval_seconds > 0:
-        discovery = asyncio.create_task(_discovery_loop(settings.discovery_check_interval_seconds))
-    task_reminders = None
-    if settings.task_reminder_interval_seconds > 0:
-        task_reminders = asyncio.create_task(_task_reminder_loop(settings.task_reminder_interval_seconds))
-    autopilot = None
-    if settings.autopilot_interval_seconds > 0:
-        autopilot = asyncio.create_task(_autopilot_loop(settings.autopilot_interval_seconds))
-    schedule_stop = asyncio.Event()
-    report_scheduling = None
-    if settings.system_assurance_schedule_interval_seconds > 0:
-        report_scheduling = asyncio.create_task(
-            _system_assurance_schedule_loop(settings.system_assurance_schedule_interval_seconds, schedule_stop)
-        )
+        try:
+            from src.domain.compliance.services.compliance_automation_service import compliance_automation_service
+            from api.routes.fairness_runs import _gate_payload
 
-    logger.info("Application startup complete")
-    
-    # Log all registered routes
-    for route in iter_route_contexts(app.routes):
-        if route.methods:
-            logger.info(f"Route: {route.path} Methods: {route.methods}")
-    
-    yield
-    
-    # Shutdown
-    logger.info("Starting application shutdown")
-    if policy_alerts:
-        policy_alerts.cancel()
-    if autopilot:
-        autopilot.cancel()
-    if discovery:
-        discovery.cancel()
-    if task_reminders:
-        task_reminders.cancel()
-    if report_scheduling:
-        schedule_stop.set()
-        await report_scheduling
-    
-    # Close database connections
-    try:
-        await close_database()
-        logger.info("Database connections closed")
-    except Exception as e:
-        logger.error(f"Error closing database: {e}")
-    
-    # Close cache connections
-    try:
-        await close_cache()
-        logger.info("Cache connections closed")
-    except Exception as e:
-        logger.error(f"Error closing cache: {e}")
+            # A nested TestClient lifespan must not stop the outer scheduler.
+            if not (compliance_automation_service.scheduler and compliance_automation_service.scheduler.running):
+                await compliance_automation_service.start_scheduler(_gate_payload)
+                scheduler = compliance_automation_service
+        except Exception as e:
+            logger.warning(f"Compliance automation scheduler not started: {e}")
 
-    # Stop lifecycle-managed background services.
-    try:
-        from domain.compliance.services.compliance_automation_service import compliance_automation_service
-        await compliance_automation_service.stop_scheduler()
-    except Exception as e:
-        logger.warning(f"Compliance automation scheduler shutdown warning: {e}")
-    
-    logger.info("Application shutdown complete")
+        tasks.append(asyncio.create_task(_job_recovery_loop(stop)))
+        for loop, interval in (
+            (_policy_alert_loop, settings.policy_alert_interval_seconds),
+            (_discovery_loop, settings.discovery_check_interval_seconds),
+            (_task_reminder_loop, settings.task_reminder_interval_seconds),
+            (_autopilot_loop, settings.autopilot_interval_seconds),
+            (_system_assurance_schedule_loop, settings.system_assurance_schedule_interval_seconds),
+        ):
+            if interval > 0:
+                tasks.append(asyncio.create_task(loop(interval, stop)))
+
+        logger.info("Application startup complete")
+        for route in iter_route_contexts(app.routes):
+            if route.methods:
+                logger.info(f"Route: {route.path} Methods: {route.methods}")
+        yield
+    finally:
+        logger.info("Starting application shutdown")
+        stop.set()
+        if scheduler:
+            try:
+                await scheduler.stop_scheduler()
+            except Exception:
+                logger.exception("Compliance automation scheduler shutdown failed")
+        if tasks:
+            # Wake sleepers immediately and allow active sweeps a short grace period.
+            _, pending = await asyncio.wait(tasks, timeout=2)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        for close in (close_database, close_cache):
+            try:
+                await close()
+            except Exception:
+                logger.exception("Error during application shutdown")
+        logger.info("Application shutdown complete")
 
 
 # Enhanced OpenAPI schema configuration

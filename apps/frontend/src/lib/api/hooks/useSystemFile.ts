@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { evaluationScopeKey, readEvaluationScopeState, writeEvaluationScopeState, type EvaluationScopeState } from '@/lib/evaluation-scope-state'
 import { apiClient, type ApiResponse } from '../api-client'
@@ -516,28 +516,47 @@ export function useSystemFile(systemId: string | undefined) {
   const awaitsOrg = systemFileAwaitsOrg(orgsLoading, selectedOrg?.id)
   const [state, setState] = useState<SystemFileState>(() => ({ scopeKey, value: PENDING }))
   const { file, loading, error } = viewSystemFile(state, scopeKey)
+  const lastRead = useRef<symbol | null>(null)
 
   const refresh = useCallback(async () => {
     if (!systemId || awaitsOrg) return
-    await loadSystemFile((path) => apiClient.get(path), systemId, scopeKey, setState, selectedOrg?.id)
+    const read = Symbol()
+    lastRead.current = read
+    await loadSystemFile((path) => apiClient.get(path), systemId, scopeKey, (next) => {
+      if (read === lastRead.current) setState(next)
+    }, selectedOrg?.id)
   }, [awaitsOrg, scopeKey, systemId, selectedOrg?.id])
 
   useEffect(() => {
     setState((s) => enterSystemFileScope(s, scopeKey))
     void refresh()
+    return () => { lastRead.current = null }
   }, [refresh, scopeKey])
 
   const requestDecision = async () => {
     if (!systemId) return
-    const res = await apiClient.post<ApprovalRequestRecord>(`${GOV}/approval/system/${systemId}/request`, {})
+    const res = await apiClient.post<ApprovalRequestRecord>(`${GOV}/approval/system/${encodeURIComponent(systemId)}/request`, {}, { enableRetry: false })
     if (!res.success) throw new Error(res.error || 'Could not request a decision')
     await refresh()
   }
 
   const recordDecision = async (requestId: string, decision: 'approved' | 'rejected', notes = '') => {
-    const res = await apiClient.post<ApprovalRequestRecord>(`${GOV}/approval-requests/${requestId}/decision`, { decision, notes })
-    if (!res.success) throw new Error(res.error || 'Could not record the decision')
+    // A reviewer can leave the form open while another reviewer closes or replaces the request.
+    if (!systemId || !selectedOrg) throw new Error('Select an organisation and system to review.')
+    const current = await apiClient.get<ApprovalStatus>(withOrg(`${GOV}/approval/system/${encodeURIComponent(systemId)}`, selectedOrg.id))
+    if (!current.success || current.data?.systemId !== systemId) throw new Error('Could not verify the current request. Please try again.')
+    if (current.data.request?.id !== requestId || current.data.request.status !== 'pending') {
+      await refresh()
+      return false
+    }
+    const res = await apiClient.post<ApprovalRequestRecord>(`${GOV}/approval-requests/${encodeURIComponent(requestId)}/decision`, { decision, notes }, { enableRetry: false })
+    if (!res.success) {
+      // The gate or the decision may have changed after the preflight read.
+      if (res.apiError?.status === 409) await refresh()
+      throw new Error(res.error || 'Could not record the decision')
+    }
     await refresh()
+    return true
   }
 
   const inspectCsv = async (file: File) => {

@@ -1,0 +1,13 @@
+[Unit]
+Description=Archive FairMind application volumes and verify the remote copy
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/fairmind/deploy/lightsail
+EnvironmentFile=/home/ubuntu/volume-backup.env
+ExecStart=/usr/bin/python3 volume_backup.py snapshot
+PrivateTmp=true
+TimeoutStartSec=1800

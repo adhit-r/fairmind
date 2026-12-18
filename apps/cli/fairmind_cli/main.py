@@ -80,11 +80,14 @@ def _call(client: httpx.Client, method: str, path: str, *, raw: bool = False, **
         raise CliError("Not signed in. Set FAIRMIND_API_KEY to a key from POST /api/v1/auth/api-keys.")
     if response.status_code == 404:
         raise CliError(f"Not found: {path}. Check the system id and that your key belongs to its organisation.")
-    if response.status_code >= 400:
+    if not response.is_success:
+        detail = response.text
         try:
-            detail = response.json().get("detail") or response.json().get("message") or response.text
+            body = response.json()
         except ValueError:
-            detail = response.text
+            body = None
+        if isinstance(body, dict):
+            detail = body.get("detail") or body.get("message") or detail
         raise CliError(f"{method} {path} failed with {response.status_code}: {detail}")
     if raw:
         return response.text
@@ -121,21 +124,59 @@ def render_gate(gate: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def cmd_gate(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
-    with _client(args, factory) as client:
-        gate = _call(client, "GET", f"{GOV}/systems/{args.system}/gate")
-    out(json.dumps(gate, indent=2) if args.json else render_gate(gate))
-    if args.require_approval and gate.get("approvalStatus") != "approved":
-        status = APPROVAL_WORD.get(gate.get("approvalStatus"), "not reported by this server")
+def _report_gate(args: argparse.Namespace, response: Dict[str, Any], out: Callable[[str], None]) -> int:
+    """Print, publish and decide from one response, including the gate returned by an upload."""
+    if not isinstance(response, dict):
+        raise CliError("Expected a FairMind response object")
+    uploaded = args.command == "test"
+    gate = response.get("gate") if uploaded else response
+    if not isinstance(gate, dict) or gate.get("systemId", args.system) != args.system:
+        raise CliError("Missing release gate or wrong system")
+    if uploaded:
+        evidence_id = response.get("evidenceId")
+        if response.get("systemId") != args.system or not isinstance(evidence_id, str) or not evidence_id.strip():
+            raise CliError("No evidence ID for the requested system")
+        result = response.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("all_checks_pass"), bool):
+            raise CliError("Missing fairness test result")
+        # Insufficient group sizes or another simultaneous run can leave a different
+        # measurement in the gate, even if the upload itself succeeded.
+        checks = gate.get("checks")
+        if not isinstance(checks, list) or not any(
+            isinstance(c, dict) and c.get("key") == "fairness"
+            and c.get("evidenceId") == evidence_id and not c.get("stale")
+            for c in checks
+        ):
+            raise CliError("The release gate did not use this upload's fairness evidence")
+
+    verdict = gate.get("verdict")
+    approval = gate.get("approvalStatus", "not_reported")
+    if verdict not in tuple(VERDICT_WORD) or approval not in (*APPROVAL_WORD, "not_reported"):
+        raise CliError("Invalid release verdict or approval status")
+    try:
+        text = json.dumps(response, indent=2) if args.json else (render_run(response) if uploaded else render_gate(gate))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise CliError("Incomplete release gate response") from exc
+    out(text)
+    if args.github_output:
+        with Path(args.github_output).open("a", encoding="utf-8") as output:
+            output.write(f"verdict={verdict}\napproval={approval}\n")
+    if args.require_approval and approval != "approved":
+        status = APPROVAL_WORD.get(approval, "not reported by this server")
         print(f"fairmind: --require-approval: the release decision is {status}", file=sys.stderr)
         return EXIT_NO_GO
-    verdict = gate.get("verdict")
     if verdict == "go":
         return EXIT_GO
     if verdict == "conditional_go":
         # Past --require-approval the decision is approved, and approving a conditional go records the accepted conditions.
         return EXIT_GO if args.allow_conditional or args.require_approval else EXIT_CONDITIONAL
     return EXIT_NO_GO
+
+
+def cmd_gate(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
+    with _client(args, factory) as client:
+        gate = _call(client, "GET", f"{GOV}/systems/{args.system}/gate")
+    return _report_gate(args, gate, out)
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +216,8 @@ def render_run(run: Dict[str, Any]) -> str:
 
 
 def cmd_test(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
+    if not args.gate and (args.require_approval or args.github_output):
+        raise CliError("--require-approval and --github-output require --gate on a fairness test")
     path = Path(args.file)
     if not path.is_file():
         raise CliError(f"No such file: {path}")
@@ -189,14 +232,9 @@ def cmd_test(args: argparse.Namespace, factory: ClientFactory, out: Callable[[st
         raise CliError("Give --prediction (a 0/1 column) or --score (a 0 to 1 column)")
     with _client(args, factory) as client, path.open("rb") as handle:
         run = _call(client, "POST", f"{GOV}/systems/{args.system}/fairness-runs", data=data, files={"file": (path.name, handle, "text/csv")})
-    out(json.dumps(run, indent=2) if args.json else render_run(run))
     if args.gate:
-        verdict = run["gate"]["verdict"]
-        if verdict == "go":
-            return EXIT_GO
-        if verdict == "conditional_go":
-            return EXIT_GO if args.allow_conditional else EXIT_CONDITIONAL
-        return EXIT_NO_GO
+        return _report_gate(args, run, out)
+    out(json.dumps(run, indent=2) if args.json else render_run(run))
     return EXIT_GO if run["result"]["all_checks_pass"] else EXIT_NO_GO
 
 
@@ -832,8 +870,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     gate = sub.add_parser("gate", parents=[common], help="read the release gate; exit 0 go, 2 conditional, 1 no go")
     gate.add_argument("--system", required=True, help="AI system id")
-    gate.add_argument("--allow-conditional", action="store_true", help="exit 0 on a conditional go")
-    gate.add_argument("--require-approval", action="store_true", help="exit 1 unless the release decision is approved (with or without conditions)")
     gate.set_defaults(func=cmd_gate)
 
     test = sub.add_parser("test", parents=[common], help="run a fairness test from a predictions CSV and store it as evidence")
@@ -845,8 +881,11 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--score", help="column with the model's score (0 to 1)")
     test.add_argument("--favorable-label", help="value that counts as the favourable outcome when columns are not 0/1")
     test.add_argument("--gate", action="store_true", help="exit by the release gate's verdict instead of the test's checks")
-    test.add_argument("--allow-conditional", action="store_true", help="with --gate: exit 0 on a conditional go")
     test.set_defaults(func=cmd_test)
+    for command in (gate, test):
+        command.add_argument("--allow-conditional", action="store_true", help="allow a conditional go when evaluating the gate")
+        command.add_argument("--require-approval", action="store_true", help="require an approved release decision (use --gate with test)")
+        command.add_argument("--github-output", metavar="PATH", help="append gate outputs to a GitHub Actions output file (use --gate with test)")
 
     monitor = sub.add_parser("monitor", parents=[common], help="record a monitoring snapshot from recent decisions; exit 1 on drift or disparity")
     monitor.add_argument("--system", required=True, help="AI system id")

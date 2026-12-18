@@ -5,12 +5,13 @@ Organization and principal come only from the verified service token. The lease
 token travels only in the ``X-FairMind-Lease-Token`` header, in both directions,
 and is never logged. Every rejection is the same opaque ``stop``, so a caller
 cannot tell a foreign, expired, or cancelled lease apart. Only a database outage
-answers ``retry``.
+or a deployment drain answers ``retry``.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -20,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config.auth import auth_manager
 from config.settings import settings
+from src.api.evaluation_admission import EvaluationAdmissionPaused, evaluation_admission
 from src.api.evaluation_permissions import require_evaluation_worker_principal
 from src.application.ports.evaluation_artifacts import ArtifactStoreError
 from src.application.ports.evaluation_worker_queue import (
@@ -111,7 +113,15 @@ async def claim(
 ):
     """Lease the next job. The request body is ignored; scope comes from the token."""
 
-    lease = await _run(lambda: queue.claim(principal))
+    def claim_if_open():
+        try:
+            with evaluation_admission():
+                return queue.claim(principal)
+        except EvaluationAdmissionPaused:
+            raise WorkerRetry from None
+
+    lease = await _run(claim_if_open)
+    request.app.state.last_worker_contact = time.monotonic()
     if lease is None:
         return Response(status_code=204)
     return JSONResponse(
@@ -160,6 +170,7 @@ async def heartbeat(
 
     credential = _credential(request, attempt_id)
     receipt = await _run(lambda: queue.heartbeat(principal, credential))
+    request.app.state.last_worker_contact = time.monotonic()
     return {
         "serverTime": _iso(receipt.heartbeat_at),
         "nextHeartbeatAt": _iso(receipt.next_heartbeat_at),

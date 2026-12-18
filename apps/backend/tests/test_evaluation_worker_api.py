@@ -1,4 +1,4 @@
-"""Worker API on the internal :8100 app, the recovery sweep, and the token CLI (PostgreSQL 14)."""
+"""Worker API on the internal :8100 app, the recovery sweep, and the token CLI (PostgreSQL 14 or 18)."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ __all__ = [
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("FAIRMIND_TEST_POSTGRES_URL"),
-    reason="requires FAIRMIND_TEST_POSTGRES_URL pointing to disposable PostgreSQL 14",
+    reason="requires FAIRMIND_TEST_POSTGRES_URL pointing to disposable PostgreSQL 14 or 18",
 )
 
 LEASE = "X-FairMind-Lease-Token"
@@ -146,6 +146,45 @@ def test_disabled_worker_api_answers_stop(worker_queue_session_factory) -> None:
     app = create_worker_app()
     app.state.evaluation_worker_queue = build_evaluation_worker_queue(worker_queue_session_factory)
     assert _answer(TestClient(app).post("/worker/v1/claim")) == STOP
+
+
+def test_worker_readiness_tracks_recent_successful_contact(worker, monkeypatch):
+    _, _, _, client, token = worker
+    assert client.get("/health/ready").status_code == 503
+    assert client.post("/worker/v1/claim").status_code == 409
+    assert client.get("/health/ready").status_code == 503
+    lease, raw = _claim(client, token)
+    assert _answer(client.get("/health/ready")) == (200, {"status": "ready"})
+    client.app.state.last_worker_contact -= 180
+    assert client.get("/health/ready").status_code == 503
+    started = client.post(
+        f"/worker/v1/attempts/{lease['attemptId']}/start", headers=_bearer(token, raw)
+    )
+    assert started.status_code == 200
+    beat = client.post(
+        f"/worker/v1/attempts/{lease['attemptId']}/heartbeat", headers=_bearer(token, raw)
+    )
+    assert beat.status_code == 200
+    assert client.get("/health/ready").status_code == 200
+    monkeypatch.setattr(settings, "evaluation_worker_api_enabled", False)
+    assert _answer(client.get("/health/ready")) == (200, {"status": "disabled"})
+
+
+def test_deploy_lock_blocks_new_claims_without_interrupting_leased_work(worker, monkeypatch, tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    _, _, _, client, token = worker
+    lock = tmp_path / "drain"
+    monkeypatch.setenv("FAIRMIND_DRAIN_LOCK", str(lock))
+    assert _answer(client.post("/worker/v1/claim", headers=_bearer(token))) == (503, {"code": "retry"})
+    with lock.open("w") as stream:
+        lease, raw = _claim(client, token)
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _answer(client.post("/worker/v1/claim", headers=_bearer(token))) == (503, {"code": "retry"})
+        assert client.post(
+            f"/worker/v1/attempts/{lease['attemptId']}/start", headers=_bearer(token, raw)
+        ).status_code == 200
+    next_lease, _ = _claim(client, token)
+    assert next_lease["attemptId"] != lease["attemptId"]
 
 
 # ----------------------------------------------------------- full lifecycle

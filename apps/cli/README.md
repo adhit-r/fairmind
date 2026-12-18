@@ -21,7 +21,9 @@ fairmind test --system <id> --file predictions.csv \
 fairmind test ... --gate                          # exit by the gate's verdict after the run
 ```
 
-`test` uploads the CSV, runs disparate impact, demographic parity, equal opportunity, equalized odds and calibration per attribute with bootstrap intervals, and stores the result as measured evidence on the system. `gate` reads the release gate: five checks, each proven, attested or open, a confidence, the verdict from the impact-by-confidence matrix, and the latest release decision (`approvalStatus`: not requested, pending, approved or rejected). A rejected decision makes the verdict no go until a reviewer approves a new request. With `--require-approval` an approval with conditions counts as approved: an approved conditional go exits 0.
+`test` uploads the CSV, runs disparate impact, demographic parity, equal opportunity, equalized odds and calibration per attribute with bootstrap intervals, and stores the result as measured evidence on the system. `gate` reads the release gate, including four checks plus environmental impact when enabled, confidence, the verdict and the latest release decision. A rejected decision makes the verdict no go until a reviewer approves a new request. With `--require-approval`, an approved conditional go exits 0.
+
+`test --gate` uses the gate returned with the test. The fairness check must reference the uploaded evidence for the requested system. If group sizes are insufficient or a concurrent run has displaced this evidence, the command exits 3. A completed test outside its thresholds follows the gate verdict and any `--allow-conditional` or `--require-approval` policy.
 
 Exit code 3 means the command itself failed: no network, no key, wrong system id, a column that is not in the file. Add `--json` to any command for the raw response.
 
@@ -75,3 +77,5 @@ A clause's state comes from the release gate's five checks (fairness, data gover
     attributes: gender,region
     require-approval: "true"                      # optional: fail unless the release decision is approved
 ```
+
+With `predictions`, a missing file, rejected submission or missing evidence fails the job. Without `predictions`, the Action reads the current system gate once. Both paths use the same response for the job log, decision and `verdict` and `approval` outputs. If you override `cli-source`, that CLI must support `--github-output` and the gate options above.

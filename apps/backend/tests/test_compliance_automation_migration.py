@@ -16,6 +16,9 @@ ACKNOWLEDGEMENT_COLUMNS = {"acknowledged_at", "acknowledged_by", "acknowledgemen
 def test_setup_provisions_compliance_automation():
     assert MIGRATION in setup_db.ALWAYS
     schema = inspect(db_manager.engine)
+    assert {"description", "updated_at"} <= {
+        column["name"] for column in schema.get_columns("compliance_schedules") if column["nullable"]
+    }
     assert ACKNOWLEDGEMENT_COLUMNS <= {
         column["name"] for column in schema.get_columns("compliance_violations") if column["nullable"]
     }

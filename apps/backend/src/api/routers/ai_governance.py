@@ -773,28 +773,57 @@ def _serialize_ai_system_row(row: Any) -> Dict[str, Any]:
 
 
 def _fetch_latest_system_approval(db: Session, system_id: str) -> Optional[Dict[str, Any]]:
-    row = db.execute(
+    """The current decision. Historical approvals remain available by request id and seal."""
+    return _latest_approvals(db, [system_id]).get(system_id)
+
+
+def _latest_approvals(db: Session, ids: list[str], reopened=None) -> dict[str, dict]:
+    from src.application.services.system_lifecycle_service import reopened_since
+    from src.application.services.fairness_run_service import _record_time
+
+    rows = db.execute(
         text(
-            "SELECT id, workflow_id, entity_type, entity_id, requested_by, status, current_step, decision_notes, created_at, updated_at "
-            "FROM governance_approval_requests WHERE entity_type = :entity_type AND entity_id = :entity_id "
-            "ORDER BY created_at DESC LIMIT 1"
-        ),
-        {"entity_type": "ai_system", "entity_id": system_id},
-    ).fetchone()
-    return _serialize_approval_request_row(row) if row else None
+            "SELECT DISTINCT ON (entity_id) id, workflow_id, entity_type, entity_id, requested_by, status, "
+            "current_step, decision_notes, created_at, updated_at, decided_at FROM governance_approval_requests "
+            "WHERE entity_type = 'ai_system' AND entity_id = ANY(:ids) "
+            "ORDER BY entity_id, created_at DESC, id DESC"
+        ), {"ids": ids},
+    )
+    current = {}
+    for row in rows:
+        sid = row.entity_id
+        if row.status == "approved":
+            changes = reopened[sid] if reopened is not None else reopened_since(db, sid)
+            decided_at = _record_time({"timestamp": row.decided_at or row.updated_at})
+            if changes and (not decided_at or any(at >= decided_at for at, _ in changes.values())):
+                continue
+        current[sid] = _serialize_approval_request_row(row)
+    return current
+
+
+def _lock_release_system(db: Session, system_id: str) -> None:
+    # Serialize request creation, review and material changes on the same system row.
+    db.execute(text("SELECT id FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id})
 
 
 def _fetch_remediation_tasks(db: Session, system_id: str) -> List[Dict[str, Any]]:
+    return _tasks_by_system(db, [system_id])[system_id]
+
+
+def _tasks_by_system(db: Session, ids: list[str]) -> dict:
     rows = db.execute(
         text(
             "SELECT id, system_id, title, description, source_type, source_id, linked_risk_ids_json, "
             "owner, priority, due_date, status, retest_required, retest_status, notes, created_at, updated_at "
-            "FROM governance_remediation_tasks WHERE system_id = :system_id "
+            "FROM governance_remediation_tasks WHERE system_id = ANY(:ids) "
             "ORDER BY created_at DESC"
         ),
-        {"system_id": system_id},
+        {"ids": ids},
     ).fetchall()
-    return [_serialize_remediation_task_row(row) for row in rows]
+    grouped = {sid: [] for sid in ids}
+    for row in rows:
+        grouped[row[1]].append(_serialize_remediation_task_row(row))
+    return grouped
 
 
 def _risk_dashboard(rows: List[Any], system_id: Optional[str]) -> Dict[str, Any]:
@@ -845,12 +874,23 @@ def _fetch_risk_dashboard_payload(db: Session, system_id: str) -> Dict[str, Any]
 
 
 def _fetch_stored_risk_summary(db: Session, system_id: str) -> Dict[str, Any]:
+    return _risks_by_system(db, [system_id])[system_id]
+
+
+def _risks_by_system(db: Session, ids: list[str]) -> dict:
     rows = db.execute(
         text(
-            "SELECT severity, status FROM governance_risks WHERE system_id = :system_id"
+            "SELECT system_id, severity, status FROM governance_risks WHERE system_id = ANY(:ids)"
         ),
-        {"system_id": system_id},
+        {"ids": ids},
     ).fetchall()
+    grouped = {sid: [] for sid in ids}
+    for sid, severity, status in rows:
+        grouped[sid].append((severity, status))
+    return {sid: _risk_summary(group) for sid, group in grouped.items()}
+
+
+def _risk_summary(rows) -> Dict[str, Any]:
     severity_counts = {"low": 0, "medium": 0, "high": 0, "critical": 0}
     open_count = 0
     open_high_or_critical = 0
@@ -879,13 +919,14 @@ def _derive_lifecycle_status(
     risk_summary: Dict[str, Any],
     evidence_summary: Dict[str, Any],
     remediation_summary: Dict[str, Any],
-    approval_request: Optional[Dict[str, Any]],
+    gate: Dict[str, Any],
 ) -> Dict[str, Any]:
+    approval = gate["approvalStatus"]
     stored_stage = system.get("lifecycleStage") or "onboard"
 
     if stored_stage == "retired":
         stage = "retired"  # set only by retirement; nothing derives a system back out of it
-    elif approval_request and approval_request.get("status") == "approved":
+    elif approval == "approved":
         stage = "operate"
     # SYSTEM_JOURNEY.md: Remediate lasts until no open high or critical risk and no active task.
     elif (
@@ -897,7 +938,7 @@ def _derive_lifecycle_status(
     elif (
         risk_summary.get("total", 0) > 0
         or evidence_summary.get("totalEvidence", 0) > 0
-        or approval_request is not None
+        or approval != "not_requested"
     ):
         stage = "govern"
     else:
@@ -918,7 +959,7 @@ def _derive_lifecycle_status(
         readiness = stage_base.get(stage, 18)
         readiness += min(int(evidence_summary.get("linkedEvidence", 0)) * 6, 18)
         readiness += 14 if evidence_summary.get("decisionReadiness") == "review_ready" else 0
-        readiness += 10 if approval_request and approval_request.get("status") == "approved" else 0
+        readiness += 10 if approval == "approved" else 0
         readiness -= int(risk_summary.get("bySeverity", {}).get("critical", 0)) * 18
         readiness -= int(risk_summary.get("bySeverity", {}).get("high", 0)) * 10
         readiness -= int(remediation_summary.get("activeTasks", 0)) * 8
@@ -933,22 +974,10 @@ def _derive_lifecycle_status(
     )
     critical_blockers = (
         int(risk_summary.get("bySeverity", {}).get("critical", 0))
-        + (1 if approval_request and approval_request.get("status") == "rejected" else 0)
+        + (1 if approval == "rejected" else 0)
         + (1 if evidence_summary.get("decisionReadiness") == "needs_evidence" else 0)
     )
-    recommendation = "Go"
-    if (
-        int(risk_summary.get("bySeverity", {}).get("critical", 0)) > 0
-        or evidence_summary.get("totalEvidence", 0) == 0
-        or evidence_summary.get("decisionReadiness") == "needs_evidence"
-    ):
-        recommendation = "No-Go"
-    elif (
-        int(risk_summary.get("open", 0)) > 0
-        or int(remediation_summary.get("activeTasks", 0)) > 0
-        or evidence_summary.get("decisionReadiness") != "review_ready"
-    ):
-        recommendation = "Conditional Go"
+    recommendation = {"go": "Go", "conditional_go": "Conditional Go", "no_go": "No-Go"}[gate["verdict"]]
 
     return {
         "stage": stage,
@@ -958,48 +987,36 @@ def _derive_lifecycle_status(
         "missingEvidence": len(evidence_summary.get("missingSignals", [])),
         "openRisks": int(risk_summary.get("open", 0)),
         "activeRemediation": int(remediation_summary.get("activeTasks", 0)),
-        "approvalStatus": approval_request.get("status") if approval_request else None,
+        "approvalStatus": None if approval == "not_requested" else approval,
         "releaseRecommendation": recommendation,
     }
 
 
-def _persist_lifecycle_stage_if_needed(db: Session, system_id: str, stored_stage: str, derived_stage: str) -> None:
-    if stored_stage == derived_stage:
-        return
-    db.execute(
-        text(
-            "UPDATE governance_ai_systems SET lifecycle_stage = :lifecycle_stage, updated_at = :updated_at "
-            "WHERE id = :id"
-        ),
-        {
-            "id": system_id,
-            "lifecycle_stage": derived_stage,
-            "updated_at": _utc_now_iso(),
-        },
-    )
-    db.commit()
-
-
 def _build_ai_system_payload(db: Session, row: Any) -> Dict[str, Any]:
-    system = _serialize_ai_system_row(row)
-    risk_summary = _fetch_stored_risk_summary(db, system["id"])
-    evidence_records = _fetch_evidence_records(db, system["id"])
-    evidence_summary = _summarize_evidence(evidence_records, system["id"], db)
-    remediation_tasks = _fetch_remediation_tasks(db, system["id"])
-    remediation_summary = _summarize_remediation_tasks(remediation_tasks, system["id"])
-    approval_request = _fetch_latest_system_approval(db, system["id"])
-    lifecycle_summary = _derive_lifecycle_status(
-        system,
-        risk_summary,
-        evidence_summary,
-        remediation_summary,
-        approval_request,
-    )
-    _persist_lifecycle_stage_if_needed(db, system["id"], system["lifecycleStage"], lifecycle_summary["stage"])
-    system["lifecycleStage"] = lifecycle_summary["stage"]
-    system["readiness"] = lifecycle_summary["readiness"]
-    system["lifecycleSummary"] = lifecycle_summary
-    return system
+    return _system_payloads(db, [row])[0]
+
+
+def _system_payloads(db: Session, rows) -> list[dict]:
+    from api.routes.fairness_runs import _gate_inputs, _gate_payload
+
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    inputs = _gate_inputs(db, ids)
+    risks = _risks_by_system(db, ids)
+    tasks = _tasks_by_system(db, ids)
+    result = []
+    for row in rows:
+        system = _serialize_ai_system_row(row)
+        data = inputs[row.id]
+        gate = _gate_payload(db, row.id, system["riskTier"], summary=True, inputs=data)
+        evidence = _summarize_evidence(data.records, row.id, reopened=data.reopened)
+        lifecycle = _derive_lifecycle_status(
+            system, risks[row.id], evidence, _summarize_remediation_tasks(tasks[row.id], row.id), gate,
+        )
+        system.update(lifecycleStage=lifecycle["stage"], readiness=lifecycle["readiness"], lifecycleSummary=lifecycle)
+        result.append(system)
+    return result
 
 
 def _fetch_approval_decisions(db: Session, request_id: str) -> List[Dict[str, Any]]:
@@ -1025,25 +1042,30 @@ def _fetch_approval_decisions(db: Session, request_id: str) -> List[Dict[str, An
 
 
 def _fetch_evidence_records(db: Session, system_id: str) -> List[Dict[str, Any]]:
+    return _evidence_by_system(db, [system_id])[system_id]
+
+
+def _evidence_by_system(db: Session, ids: list[str]) -> dict:
     rows = db.execute(
         text(
             "SELECT id, system_id, evidence_type, content_json, confidence, metadata_json, created_at "
-            "FROM governance_evidence WHERE system_id = :system_id ORDER BY created_at DESC"
+            "FROM governance_evidence WHERE system_id = ANY(:ids) ORDER BY created_at DESC"
         ),
-        {"system_id": system_id},
+        {"ids": ids},
     ).fetchall()
+    grouped = {sid: [] for sid in ids}
     if not rows:
-        return []
+        return grouped
 
     link_rows = db.execute(
         text(
             "SELECT ge.id, gel.entity_type, gel.entity_id "
             "FROM governance_evidence_links gel "
             "JOIN governance_evidence ge ON ge.id = gel.evidence_id "
-            "WHERE ge.system_id = :system_id "
+            "WHERE ge.system_id = ANY(:ids) "
             "ORDER BY gel.created_at DESC"
         ),
-        {"system_id": system_id},
+        {"ids": ids},
     ).fetchall()
     links_by_evidence_id: Dict[str, List[Dict[str, Any]]] = {}
     for link_row in link_rows:
@@ -1051,10 +1073,9 @@ def _fetch_evidence_records(db: Session, system_id: str) -> List[Dict[str, Any]]
             {"entityType": link_row[1], "entityId": link_row[2]}
         )
 
-    return [
-        _serialize_evidence_row(row, links_by_evidence_id.get(row[0], []))
-        for row in rows
-    ]
+    for row in rows:
+        grouped[row[1]].append(_serialize_evidence_row(row, links_by_evidence_id.get(row[0], [])))
+    return grouped
 
 
 # Decision records stored as evidence so seals hash them; they are not evidence of a control,
@@ -1079,7 +1100,7 @@ def _missing_gate_evidence(records: List[Dict[str, Any]]) -> List[str]:
     return [f"{key.replace('_', ' ')} evidence" for key, _, _ in gate_checks(include_environmental=False) if key not in covered]
 
 
-def _summarize_evidence(records: List[Dict[str, Any]], system_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
+def _summarize_evidence(records: List[Dict[str, Any]], system_id: str, db: Optional[Session] = None, *, reopened=None) -> Dict[str, Any]:
     """With ``db``, missing signals skip evidence a material change superseded, as the gate does."""
     records = [r for r in records if r.get("type") not in RECORD_ONLY_EVIDENCE_TYPES]
     if not records:
@@ -1122,10 +1143,13 @@ def _summarize_evidence(records: List[Dict[str, Any]], system_id: str, db: Optio
     workflow_state = "review_ready" if linked_evidence > 0 else "collecting"
     decision_readiness = "review_ready" if linked_evidence > 0 and total >= 1 else "needs_linking"
     counted = records
-    if db is not None:
+    if db is not None or reopened is not None:
         from src.application.services.system_lifecycle_service import drop_superseded, reopened_since
 
-        counted = drop_superseded(records, {k: at for k, (at, _) in reopened_since(db, system_id).items()})
+        if reopened is None:
+            reopened = reopened_since(db, system_id)
+
+        counted = drop_superseded(records, {k: at for k, (at, _) in reopened.items()})
     missing_signals = _missing_gate_evidence(counted)
     if linked_evidence == 0:
         missing_signals.append("link evidence to a risk, policy, or approval request")
@@ -1297,7 +1321,7 @@ def list_ai_systems(
             ),
             {"org_id": org_id},
         ).fetchall()
-    return [_build_ai_system_payload(db, row) for row in rows]
+    return _system_payloads(db, rows)
 
 
 @router.get("/systems/{system_id}")
@@ -1736,6 +1760,11 @@ def create_approval_request(
     if not workflow:
         raise HTTPException(status_code=404, detail="Active workflow not found")
 
+    _lock_release_system(db, request.entity_id)
+    current = _fetch_latest_system_approval(db, request.entity_id)
+    if current and current["status"] == "pending":
+        raise HTTPException(status_code=409, detail="This system already has a pending request.")
+
     request_id = str(uuid.uuid4())
     now = _utc_now_iso()
     db.execute(
@@ -1785,7 +1814,8 @@ def _gate_decision_block(gate: dict, notes: Optional[str]):
                 "openChecks": open_checks,
             },
         }
-    if verdict == "conditional_go" and not (notes or "").strip():
+    # Older dashboard clients sent this canned text without asking the reviewer.
+    if verdict == "conditional_go" and (notes or "").strip() in {"", "Approved after assurance review."}:
         return 422, {
             "message": "The release gate is conditional go. State the conditions you accept in the notes to approve.",
             "gate": {"verdict": verdict, "confidence": gate.get("confidence"), "reasons": gate.get("reasons") or []},
@@ -1830,27 +1860,20 @@ def make_approval_decision(
         mutate=True,
     )
     new_status = "approved" if request.decision == "approved" else "rejected"
+    _lock_release_system(db, approval_system_id)
+    existing = _fetch_latest_system_approval(db, approval_system_id)
+    if not existing or existing["id"] != request_id:
+        raise HTTPException(status_code=409, detail="This request is no longer current. Reload the system before deciding.")
     now = _utc_now_iso()
-    existing = db.execute(
-        text(
-            "SELECT id, entity_type, entity_id FROM governance_approval_requests WHERE id = :id"
-        ),
-        {"id": request_id},
-    ).fetchone()
-    if not existing:
-        raise HTTPException(status_code=404, detail="Approval request not found")
-    gate = None
-    if existing.entity_type == "ai_system" and approval_system_id:
-        from api.routes.fairness_runs import _gate_payload  # function-level: that router imports this one
+    from api.routes.fairness_runs import _gate_payload  # function-level: that router imports this one
 
-        system = db.execute(text("SELECT risk_tier FROM governance_ai_systems WHERE id = :id"), {"id": approval_system_id}).fetchone()
-        # The evidence alone: an earlier rejection must not stop the reviewer approving this request.
-        gate = _gate_payload(db, approval_system_id, system[0] if system else "medium", with_decision=False)
-        if new_status == "approved":
-            blocked = _gate_decision_block(gate, request.notes)
-            if blocked:
-                raise HTTPException(status_code=blocked[0], detail=blocked[1])
-    if new_status == "approved" and existing.entity_type == "ai_system":
+    system = db.execute(text("SELECT risk_tier FROM governance_ai_systems WHERE id = :id"), {"id": approval_system_id}).fetchone()
+    # The evidence alone: an earlier rejection must not stop the reviewer approving this request.
+    gate = _gate_payload(db, approval_system_id, system[0] if system else "medium", with_decision=False)
+    if new_status == "approved":
+        blocked = _gate_decision_block(gate, request.notes)
+        if blocked:
+            raise HTTPException(status_code=blocked[0], detail=blocked[1])
         from src.application.services.environmental_service import env_gate_status
 
         membership = _require_system_access(
@@ -1918,20 +1941,18 @@ def make_approval_decision(
             "created_at": now,
         },
     )
-    seal = None
-    if existing.entity_type == "ai_system" and approval_system_id:
-        from src.application.services.decision_seal_service import seal_decision
+    from src.application.services.decision_seal_service import seal_decision
 
-        seal = seal_decision(
-            db,
-            system_id=approval_system_id,
-            request_id=request_id,
-            decision_id=decision_id,
-            decision=new_status,
-            sealed_by=actor,
-            gate=gate,
-            actor_id=current_user.user_id,
-        )
+    seal = seal_decision(
+        db,
+        system_id=approval_system_id,
+        request_id=request_id,
+        decision_id=decision_id,
+        decision=new_status,
+        sealed_by=actor,
+        gate=gate,
+        actor_id=current_user.user_id,
+    )
 
     db.commit()
     return {
@@ -1967,41 +1988,36 @@ def get_approval_request(
 def list_approval_requests(
     entity_type: str = Query(min_length=1),
     entity_id: Optional[str] = Query(default=None),
-    current_user: TokenData = Depends(get_current_active_user),
+    status: Optional[Literal["pending", "approved", "rejected"]] = None,
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    member: OrgMembership = Depends(org_member),
     db: Session = Depends(get_db),
 ):
+    """Authorize once for the selected org. Legacy clients still receive all rows by default."""
     if entity_type != "ai_system":
         raise HTTPException(status_code=404, detail="Approval requests not found")
+    params = {"org": member.org_id, "limit": limit, "offset": offset}
+    filters = [
+        "s.org_id = :org", "r.entity_type = 'ai_system'",
+        "(r.ai_system_id IS NULL OR r.ai_system_id = '' OR r.ai_system_id = r.entity_id)",
+    ]
     if entity_id:
-        _require_system_access(db, entity_id, current_user)
-        rows = db.execute(
-            text(
-                "SELECT id, workflow_id, entity_type, entity_id, requested_by, status, current_step, decision_notes, created_at, updated_at "
-                "FROM governance_approval_requests WHERE entity_type = :entity_type AND entity_id = :entity_id "
-                "ORDER BY created_at DESC"
-            ),
-            {"entity_type": entity_type, "entity_id": entity_id},
-        ).fetchall()
-    else:
-        rows = db.execute(
-            text(
-                "SELECT id, workflow_id, entity_type, entity_id, requested_by, status, current_step, decision_notes, created_at, updated_at "
-                "FROM governance_approval_requests WHERE entity_type = :entity_type "
-                "ORDER BY created_at DESC"
-            ),
-            {"entity_type": entity_type},
-        ).fetchall()
-
-    visible = []
-    for row in rows:
-        try:
-            _require_approval_request_access(db, str(row[0]), current_user)
-        except HTTPException:
-            if entity_id:
-                raise
-            continue  # ponytail: one access check per row; a join on org membership if the list grows
-        visible.append(row)
-    return [_serialize_approval_request_row(row) for row in visible]
+        if not db.scalar(text("SELECT 1 FROM governance_ai_systems WHERE org_id=:org AND id=:id"),
+                         {"org": member.org_id, "id": entity_id}):
+            raise HTTPException(status_code=404, detail="AI system not found")
+        params["id"] = entity_id
+        filters.append("r.entity_id = :id")
+    if status:
+        params["status"] = status
+        filters.append("r.status = :status")
+    rows = db.execute(text(
+        "SELECT r.id, r.workflow_id, r.entity_type, r.entity_id, r.requested_by, r.status, r.current_step, "
+        "r.decision_notes, r.created_at, r.updated_at FROM governance_approval_requests r "
+        "JOIN governance_ai_systems s ON s.id = r.entity_id WHERE " + " AND ".join(filters)
+        + " ORDER BY r.created_at DESC, r.id DESC LIMIT :limit OFFSET :offset"
+    ), params)
+    return [_serialize_approval_request_row(row) for row in rows]
 
 
 @router.get("/approval-requests/{request_id}/decisions")
@@ -2021,24 +2037,10 @@ def get_system_approval_status(
     db: Session = Depends(get_db),
 ):
     _require_system_access(db, system_id, current_user)
-    row = db.execute(
-        text(
-            "SELECT id, workflow_id, entity_type, entity_id, requested_by, status, current_step, decision_notes, created_at, updated_at "
-            "FROM governance_approval_requests WHERE entity_type = :entity_type AND entity_id = :entity_id "
-            "ORDER BY created_at DESC LIMIT 1"
-        ),
-        {"entity_type": "ai_system", "entity_id": system_id},
-    ).fetchone()
-
-    if not row:
-        return {
-            "systemId": system_id,
-            "request": None,
-            "decisions": [],
-        }
-
-    _require_approval_request_access(db, str(row[0]), current_user)
-    request = _serialize_approval_request_row(row)
+    request = _fetch_latest_system_approval(db, system_id)
+    if not request:
+        return {"systemId": system_id, "request": None, "decisions": []}
+    _require_approval_request_access(db, request["id"], current_user)
     return {
         "systemId": system_id,
         "request": request,
@@ -2076,23 +2078,15 @@ def create_system_approval_request(
     db: Session = Depends(get_db),
 ):
     _require_system_access(db, system_id, current_user, mutate=True)
+    _lock_release_system(db, system_id)
     actor = _authenticated_actor(current_user)
-    existing_request = db.execute(
-        text(
-            "SELECT id, workflow_id, entity_type, entity_id, requested_by, status, current_step, decision_notes, created_at, updated_at "
-            "FROM governance_approval_requests WHERE entity_type = :entity_type AND entity_id = :entity_id AND status = :status "
-            "ORDER BY created_at DESC LIMIT 1"
-        ),
-        {"entity_type": "ai_system", "entity_id": system_id, "status": "pending"},
-    ).fetchone()
-    if existing_request:
-        # Asking again does not message the reviewers again.
-        _require_approval_request_access(db, str(existing_request[0]), current_user, mutate=True)
-        serialized = _serialize_approval_request_row(existing_request)
+    existing = _fetch_latest_system_approval(db, system_id)
+    if existing and existing["status"] == "pending":
+        _require_approval_request_access(db, existing["id"], current_user, mutate=True)
         return {
             "systemId": system_id,
-            "request": serialized,
-            "decisions": _fetch_approval_decisions(db, serialized["id"]),
+            "request": existing,
+            "decisions": _fetch_approval_decisions(db, existing["id"]),
         }
 
     now = _utc_now_iso()

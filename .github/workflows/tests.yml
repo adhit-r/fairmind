@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 45  # the full suite takes about 30 minutes on PostgreSQL
     services:
       postgres:
-        # The *_postgres.py suites assert server_version 14, the release authority.
+        # Retain full coverage of PostgreSQL 14 alongside the 18 integration job below.
         image: postgres:14
         env:
           POSTGRES_HOST_AUTH_METHOD: trust  # disposable container, no credentials
@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.9.20" # keep the production export reproducible
+      - name: Verify hashed Docker requirements against the tested lock
+        run: uv export --locked --no-dev --no-emit-project --no-header --no-annotate | diff -u requirements.txt -
       - name: Lint (bug-class rules, pyproject.toml [tool.ruff.lint])
         run: uvx ruff@0.17.4 check .
       - name: Unit and Postgres tests
@@ -51,6 +55,35 @@ jobs:
         # The paper's results run through the backend's environmental gate.
         working-directory: research/fairmind-e
         run: uv run --frozen --project ../../apps/backend python -m unittest discover -s tests
+
+  postgres18:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: apps/backend
+    env:
+      UV_PYTHON: "3.11"
+      FAIRMIND_TEST_POSTGRES_URL: postgresql://postgres@localhost:5432/postgres
+      ENVIRONMENT: development
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Fresh install, previous operator upgrade, reruns and release workflows
+        run: >-
+          uv run --frozen --extra test pytest -q tests/test_setup_db_operators.py
+          tests/test_system_lifecycle_routes.py tests/test_governance_assurance_routes.py
+          tests/test_fairness_runs.py tests/test_sweep_lock.py tests/test_compliance_schedule_execution.py
+          tests/test_estate_routes.py tests/test_evaluation_worker_api.py tests/test_behaviour_runs_api.py
+          tests/test_policy_center.py tests/test_gate_explain.py tests/test_verified_evidence_admission_postgres.py
 
   sandbox:
     # Builds apps/eval-runner and checks the launcher's confinement against it. Hosted runners give
@@ -138,6 +171,21 @@ jobs:
       # Every request is mocked in the specs, so no backend or database is started.
       - name: Browser specs (playwright.config.ts starts the dev server)
         run: npx playwright test --workers=2 --reporter=line
+      - name: Assurance enabled with run preview disabled
+        env:
+          NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED: "true"
+        run: npx playwright test tests/assurance-v2-run-child-gate.spec.ts --grep "disabled run child" --reporter=line
+      - name: Assurance run preview and evaluated inputs
+        env:
+          NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED: "true"
+          NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED: "true"
+        run: >-
+          npx playwright test tests/assurance-v2-run-child-gate.spec.ts tests/assured-inputs-panel.spec.ts
+          --grep-invert "disabled run child" --reporter=line
+      - name: Reviewed external evidence
+        env:
+          NEXT_PUBLIC_ASSURANCE_UNTRUSTED_EXTERNAL_EVIDENCE_LINKING_ENABLED: "true"
+        run: npx playwright test tests/governance-assurance.spec.ts --grep "offers the reviewed external URL" --reporter=line
 
   boundaries:
     runs-on: ubuntu-24.04

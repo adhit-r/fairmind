@@ -268,6 +268,49 @@ def test_release_gate_enforces_published_blocking_rules(assurance_client):
     assert not any(r.startswith("Policy rule") for r in gate["reasons"])
 
 
+def test_release_checks_batch_published_rules_and_assigned_controls(assurance_client):
+    from sqlalchemy import event
+    from src.application.services.governance_assurance_service import GovernanceAssuranceService
+    from src.application.services.policy_service import PolicyService
+
+    client, session_factory, _ = assurance_client
+    with session_factory() as session:
+        _seed_org(session, ORG_A, USER_A, role="admin")
+        system, other_org, version = _seed_catalog_and_system(session)
+        ids = [system] + [f"extra-{i}" for i in range(99)]
+        session.execute(GovernanceAISystem.__table__.insert(), [
+            {"id": sid, "workspace_id": "workspace-a", "org_id": ORG_A, "name": sid, "owner": "Review team"}
+            for sid in ids[1:]
+        ])
+        for sid in ids[:5]:
+            assert GovernanceAssuranceService(session).assign_framework(ORG_A, sid, version)[1]
+
+    rule = {"id": "evidence", "title": "No missing evidence", "enforcement": "block",
+            "check": {"fact": "controls.missing_evidence", "op": "eq", "value": 0}}
+    policy = client.post(BASE, json={"name": "Release", "rules": [
+        rule, {**OWNER_RULE, "enforcement": "warn"}, APPROVAL_RULE,
+    ]}).raise_for_status().json()
+    for action in ("submit", "approve", "publish"):
+        client.post(f"{BASE}/{policy['id']}/actions", json={"action": action}).raise_for_status()
+
+    with session_factory() as session:
+        service = PolicyService(session)
+        reads = []
+
+        @event.listens_for(session.connection(), "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().lower().startswith(("select", "with")):
+                reads.append(statement)
+
+        checks = service.release_checks(ORG_A, [*ids, other_org])
+        assert set(checks) == set(ids)
+        assert [sid for sid in ids if checks[sid]["blocking"]] == ids[:5]
+        assert [sid for sid in ids if checks[sid]["warnings"]] == [system]
+        assert len(reads) <= 12
+        for sid in (system, ids[1], ids[-1]):
+            assert checks[sid] == service.release_check(ORG_A, sid)
+
+
 def test_policy_results_are_evidence_for_assigned_framework_controls(assurance_client):
     client, session_factory, _ = assurance_client
     with session_factory() as session:

@@ -5,19 +5,21 @@ Endpoints for managing compliance schedules, violation tracking,
 remediation planning, and report management.
 """
 
-import asyncio
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, func
+from fastapi.responses import FileResponse
+from sqlalchemy import case, func, or_
 
 from config.auth import get_current_user
 from api.routes.org_scope import org_member, org_mutator
 from config.database import db_manager
 from src.application.services.governance_assurance_service import OrgMembership
+from src.application.services.compliance_schedule_service import next_occurrence
 from src.application.services.api_boundary_dependencies import (
     AuditLog,
     ComplianceReport,
@@ -37,7 +39,6 @@ from src.api.schemas.compliance_automation import (
     ComplianceReportResponse,
     ComplianceReportListResponse,
     AutomationStatusResponse,
-    FrameworkEnum,
     ViolationStatusEnum,
 )
 
@@ -57,79 +58,37 @@ def create_compliance_schedule(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ) -> ScheduleResponse:
-    """
-    Create a new compliance automation schedule.
-
-    Requires admin role. Schedule will automatically run at the specified
-    frequency (daily/weekly/monthly) and generate compliance reports.
-    """
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            schedule = ComplianceSchedule(
-                id=str(uuid.uuid4()),
-                framework=request.framework.value,
-                frequency=request.frequency.value,
-                recipients=request.recipients,
-                filters=request.filters or {},
-                is_active=request.is_active,
-                created_at=datetime.utcnow(),
-                org_id=m.org_id,
-            )
-
-            # Calculate next_run based on frequency
-            now = datetime.utcnow()
-            if request.frequency.value == "daily":
-                schedule.next_run = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-            elif request.frequency.value == "weekly":
-                # Monday at midnight
-                days_ahead = 0 - now.weekday()  # 0 = Monday
-                if days_ahead <= 0:
-                    days_ahead += 7
-                schedule.next_run = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
-            elif request.frequency.value == "monthly":
-                # 1st of next month at midnight
-                if now.month == 12:
-                    schedule.next_run = now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-                else:
-                    schedule.next_run = now.replace(month=now.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
-
-            session.add(schedule)
-            session.commit()
-
-            logger.info(f"Created compliance schedule: {schedule.id} for {request.framework.value}")
-
-            return ScheduleResponse(
-                id=schedule.id,
-                framework=FrameworkEnum(schedule.framework),
-                frequency=request.frequency,
-                recipients=schedule.recipients,
-                filters=schedule.filters,
-                is_active=schedule.is_active,
-                last_run=schedule.last_run,
-                next_run=schedule.next_run,
-                created_at=schedule.created_at,
-                updated_at=schedule.updated_at,
-            )
-
-        except Exception as e:
-            session.rollback()
-            logger.error(f"Error creating compliance schedule: {e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to create schedule: {str(e)}"
-            )
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error in create_compliance_schedule: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+    """Create an organisation-owned schedule, due at the next UTC calendar boundary."""
+    now = datetime.utcnow()
+    with db_manager.get_sync_session() as session:
+        schedule = ComplianceSchedule(
+            id=str(uuid.uuid4()), org_id=m.org_id, framework=request.framework.value,
+            frequency=request.frequency.value, recipients=request.recipients,
+            filters=request.filters or {}, description=request.description,
+            is_active=request.is_active, created_at=now, updated_at=now,
+            next_run=next_occurrence(request.frequency.value, now) if request.is_active else None,
         )
+        session.add(schedule)
+        response = _schedule_response(schedule)
+        session.commit()
+        return response
+
+
+def _schedule_response(row: ComplianceSchedule) -> ScheduleResponse:
+    return ScheduleResponse(
+        id=row.id, framework=row.framework, frequency=row.frequency, recipients=row.recipients,
+        filters=row.filters or {}, description=row.description, is_active=row.is_active,
+        last_run=row.last_run, next_run=row.next_run, created_at=row.created_at,
+        updated_at=row.updated_at or row.created_at,
+    )
+
+
+def _schedule(session, org_id: str, schedule_id: str, *, lock: bool = False) -> ComplianceSchedule:
+    query = session.query(ComplianceSchedule).filter_by(id=schedule_id, org_id=org_id)
+    row = (query.with_for_update() if lock else query).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    return row
 
 
 @router.get("/schedules", response_model=ScheduleListResponse)
@@ -141,57 +100,16 @@ def list_compliance_schedules(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> ScheduleListResponse:
-    """
-    List all compliance automation schedules.
-
-    Supports filtering by framework and active status.
-    """
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            query = session.query(ComplianceSchedule).filter(ComplianceSchedule.org_id == m.org_id)
-
-            # Apply filters
-            if framework:
-                query = query.filter(ComplianceSchedule.framework == framework)
-            if is_active is not None:
-                query = query.filter(ComplianceSchedule.is_active == is_active)
-
-            # Get total count
-            total = query.count()
-
-            # Apply pagination
-            schedules = query.offset(offset).limit(limit).all()
-
-            return ScheduleListResponse(
-                schedules=[
-                    ScheduleResponse(
-                        id=s.id,
-                        framework=FrameworkEnum(s.framework),
-                        frequency=s.frequency,
-                        recipients=s.recipients,
-                        filters=s.filters,
-                        is_active=s.is_active,
-                        last_run=s.last_run,
-                        next_run=s.next_run,
-                        created_at=s.created_at,
-                        updated_at=s.updated_at,
-                    )
-                    for s in schedules
-                ],
-                total=total,
-                offset=offset,
-                limit=limit,
-            )
-
-        finally:
-            session.close()
-
-    except Exception as e:
-        logger.error(f"Error listing compliance schedules: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list schedules"
+    with db_manager.get_sync_session() as session:
+        query = session.query(ComplianceSchedule).filter_by(org_id=m.org_id)
+        if framework:
+            query = query.filter_by(framework=framework)
+        if is_active is not None:
+            query = query.filter_by(is_active=is_active)
+        rows = query.order_by(ComplianceSchedule.id).offset(offset).limit(limit).all()
+        return ScheduleListResponse(
+            schedules=[_schedule_response(row) for row in rows],
+            total=query.count(), offset=offset, limit=limit,
         )
 
 
@@ -201,45 +119,8 @@ def get_compliance_schedule(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> ScheduleResponse:
-    """Get details of a specific compliance schedule."""
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            schedule = session.query(ComplianceSchedule).filter(
-                ComplianceSchedule.id == schedule_id,
-                ComplianceSchedule.org_id == m.org_id,
-            ).first()
-
-            if not schedule:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Schedule {schedule_id} not found"
-                )
-
-            return ScheduleResponse(
-                id=schedule.id,
-                framework=FrameworkEnum(schedule.framework),
-                frequency=schedule.frequency,
-                recipients=schedule.recipients,
-                filters=schedule.filters,
-                is_active=schedule.is_active,
-                last_run=schedule.last_run,
-                next_run=schedule.next_run,
-                created_at=schedule.created_at,
-                updated_at=schedule.updated_at,
-            )
-
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting compliance schedule: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get schedule"
-        )
+    with db_manager.get_sync_session() as session:
+        return _schedule_response(_schedule(session, m.org_id, schedule_id))
 
 
 @router.put("/schedules/{schedule_id}", response_model=ScheduleResponse)
@@ -249,67 +130,23 @@ def update_compliance_schedule(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ) -> ScheduleResponse:
-    """Update a compliance automation schedule."""
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            schedule = session.query(ComplianceSchedule).filter(
-                ComplianceSchedule.id == schedule_id,
-                ComplianceSchedule.org_id == m.org_id,
-            ).first()
-
-            if not schedule:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Schedule {schedule_id} not found"
-                )
-
-            # Update fields
-            if request.frequency:
-                schedule.frequency = request.frequency.value
-            if request.recipients:
-                schedule.recipients = request.recipients
-            if request.filters is not None:
-                schedule.filters = request.filters
-            if request.description is not None:
-                # Add description field if needed
-                pass
-            if request.is_active is not None:
-                schedule.is_active = request.is_active
-
-            schedule.updated_at = datetime.utcnow()
-            session.commit()
-
-            logger.info(f"Updated compliance schedule: {schedule_id}")
-
-            return ScheduleResponse(
-                id=schedule.id,
-                framework=FrameworkEnum(schedule.framework),
-                frequency=schedule.frequency,
-                recipients=schedule.recipients,
-                filters=schedule.filters,
-                is_active=schedule.is_active,
-                last_run=schedule.last_run,
-                next_run=schedule.next_run,
-                created_at=schedule.created_at,
-                updated_at=schedule.updated_at,
-            )
-
-        except HTTPException:
-            session.rollback()
-            raise
-        except Exception as e:
-            session.rollback()
-            logger.error(f"Error updating compliance schedule: {e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to update schedule"
-            )
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
+    with db_manager.get_sync_session() as session:
+        schedule = _schedule(session, m.org_id, schedule_id, lock=True)
+        previous = (schedule.frequency, schedule.is_active)
+        if request.frequency:
+            schedule.frequency = request.frequency.value
+        for field in ("recipients", "filters", "description", "is_active"):
+            value = getattr(request, field)
+            if value is not None:
+                setattr(schedule, field, value)
+        schedule.updated_at = datetime.utcnow()
+        if not schedule.is_active:
+            schedule.next_run = None
+        elif previous != (schedule.frequency, schedule.is_active):
+            schedule.next_run = next_occurrence(schedule.frequency, schedule.updated_at)
+        response = _schedule_response(schedule)
+        session.commit()
+        return response
 
 
 @router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -318,98 +155,27 @@ def delete_compliance_schedule(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ):
-    """Delete a compliance automation schedule."""
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            schedule = session.query(ComplianceSchedule).filter(
-                ComplianceSchedule.id == schedule_id,
-                ComplianceSchedule.org_id == m.org_id,
-            ).first()
-
-            if not schedule:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Schedule {schedule_id} not found"
-                )
-
-            session.delete(schedule)
-            session.commit()
-
-            logger.info(f"Deleted compliance schedule: {schedule_id}")
-
-        except HTTPException:
-            session.rollback()
-            raise
-        except Exception as e:
-            session.rollback()
-            logger.error(f"Error deleting compliance schedule: {e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete schedule"
-            )
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
+    with db_manager.get_sync_session() as session:
+        session.delete(_schedule(session, m.org_id, schedule_id, lock=True))
+        session.commit()
 
 
 @router.post("/schedules/{schedule_id}/run", response_model=dict)
-async def run_compliance_schedule_now(
+def run_compliance_schedule_now(
     schedule_id: str,
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ) -> dict:
-    """
-    Trigger immediate execution of a compliance schedule.
+    """Queue a durable run for the scheduler's next sweep."""
+    with db_manager.get_sync_session() as session:
+        schedule = _schedule(session, m.org_id, schedule_id, lock=True)
+        if not schedule.is_active:
+            raise HTTPException(status_code=409, detail="Resume this schedule before running it")
+        now = datetime.utcnow()
+        schedule.next_run = now
+        session.commit()
+        return {"message": "Schedule execution queued", "schedule_id": schedule_id, "triggered_at": now.isoformat()}
 
-    Runs the compliance check and report generation now,
-    regardless of schedule frequency.
-    """
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            schedule = session.query(ComplianceSchedule).filter(
-                ComplianceSchedule.id == schedule_id,
-                ComplianceSchedule.org_id == m.org_id,
-            ).first()
-
-            if not schedule:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Schedule {schedule_id} not found"
-                )
-
-            # Trigger immediate execution of the schedule
-            logger.info(f"Triggering immediate run of schedule: {schedule_id}")
-
-            # Run the report generation asynchronously
-            try:
-                # Create a task to run the report generation
-                asyncio.create_task(
-                    compliance_automation_service.generate_automated_report(schedule_id)
-                )
-            except Exception as e:
-                logger.warning(f"Could not trigger async report generation: {e}")
-
-            return {
-                "message": "Schedule execution triggered",
-                "schedule_id": schedule_id,
-                "triggered_at": datetime.utcnow().isoformat(),
-            }
-
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error running schedule: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to trigger schedule"
-        )
 
 
 # ============================================================================
@@ -570,7 +336,7 @@ def acknowledge_violation(
 
 
 @router.get("/status", response_model=AutomationStatusResponse)
-async def get_automation_status(
+def get_automation_status(
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> AutomationStatusResponse:
@@ -579,7 +345,7 @@ async def get_automation_status(
         session = db_manager.get_sync_session()
         try:
             # Use service method to get comprehensive status
-            status_data = await compliance_automation_service.get_automation_status(session, m.org_id)
+            status_data = compliance_automation_service.get_automation_status(session, m.org_id)
 
             return AutomationStatusResponse(**status_data)
 
@@ -604,13 +370,16 @@ def get_compliance_reports(
     limit: int = Query(20, ge=1, le=100),
     framework: Optional[str] = None,
     offset: int = Query(0, ge=0),
+    report_id: Optional[str] = None,
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
 ) -> ComplianceReportListResponse:
-    """List the organisation's certificates, newest first. The web client calls skip 'offset'."""
+    """List the organisation's evidence reviews, newest first. The web client calls skip 'offset'."""
     start = skip if skip is not None else offset
     with db_manager.get_sync_session() as session:
         query = session.query(ComplianceReport).filter(ComplianceReport.org_id == m.org_id)
+        if report_id:
+            query = query.filter_by(id=report_id)
         if framework:
             query = query.filter(ComplianceReport.framework == framework)
         total = query.count()
@@ -636,4 +405,23 @@ def get_compliance_reports(
             total=total,
             offset=start,
             limit=limit,
+        )
+
+
+@router.get("/reports/{report_id}/download", response_class=FileResponse)
+def download_compliance_report(report_id: str, m: OrgMembership = Depends(org_member)) -> FileResponse:
+    """Serve the organisation's stored PDF only from the report generator's output directory."""
+    with db_manager.get_sync_session() as session:
+        report = session.query(ComplianceReport).filter_by(
+            id=report_id, org_id=m.org_id, report_type="pdf",
+        ).filter(or_(ComplianceReport.expires_at.is_(None), ComplianceReport.expires_at > func.now())).first()
+        if not report:
+            raise HTTPException(status_code=404, detail="Report unavailable")
+        root = compliance_automation_service.report_generator.output_dir.resolve()
+        path = Path(report.file_path).resolve()
+        if path.parent != root or path.suffix != ".pdf" or not path.is_file():
+            raise HTTPException(status_code=404, detail="Report unavailable")
+        return FileResponse(
+            path, media_type="application/pdf", filename=f"compliance-{report.id}.pdf",
+            headers={"Cache-Control": "private, no-store"},
         )

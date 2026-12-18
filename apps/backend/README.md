@@ -12,20 +12,24 @@
 
 ##  **Quick Start**
 
-### **Local Development**
-```bash
-# Install dependencies
-uv sync
+### Local development
 
-# Start the backend
-uv run python -m uvicorn api.main:app --reload --port 8000
+Follow the [repository quickstart](../../README.md#quickstart) for database setup, environment variables and the frontend proxy.
+
+### Updating dependencies
+
+CI and the backend image share `uv.lock`. After reviewing a dependency update, regenerate the hashed installation file from this directory with uv 0.9.20.
+
+```bash
+uv lock
+uv export --locked --no-dev --no-emit-project --no-header --no-annotate -o requirements.txt
 ```
 
-### **Production Deployment**
-```bash
-# Deploy to Netlify (Frontend)
-# Backend deployment instructions coming soon
-```
+### Production deployment
+
+The [Lightsail guide](../../deploy/lightsail/README.md) covers the backend, worker API,
+frontend, deployment checks, backups and recovery. The Next.js frontend serves API
+requests under `/api/proxy` on the application host.
 
 ##  **Clean File Structure**
 ```
@@ -73,37 +77,20 @@ The `/api/v1/modern-bias/*` and `/api/v1/multimodal-bias/*` routers are not moun
 - `POST /api/v1/datasets/upload` - Upload dataset
 - `POST /api/v1/bias/detect` - Traditional bias detection
 
-##  **Testing**
+## Testing
+
+Set `FAIRMIND_TEST_POSTGRES_URL` to a disposable local PostgreSQL 14 server on which
+the test role can create and drop databases. The integration job also runs the
+migration, worker and release tests on PostgreSQL 18. Keep this separate from
+application data.
+
 ```bash
-# Test modern bias detection
-python test_modern_bias_simple.py
-
-# Test multimodal bias detection
-python test_multimodal_bias_detection.py
-
-# Test all traditional components
-python test_phase2.py
-
-# Test specific simulation
-python -c "
-import asyncio
-from test_phase2 import test_sample_simulation
-asyncio.run(test_sample_simulation())
-"
+ENVIRONMENT=development uv run --frozen --extra test pytest -q -rfEs tests --ignore=tests/e2e -m "not quarantine"
 ```
 
-### **Test Results**
--  **Modern Bias Detection**: 7/7 tests passed
--  **Multimodal Bias Detection**: 10/10 tests passed
--  **Traditional Features**: All tests passed
--  **API Endpoints**: 45+ endpoints validated
--  **Integration**: All services working correctly
-
-##  **Deployment Status**
--  **Frontend**: Live at https://app-demo.fairmind.xyz
--  **Frontend**: Live at https://app-demo.fairmind.xyz
--  **Backend**: Phase 2 deployment pending
--  **API**: served by the app at https://app.fairmind.xyz/api/proxy (no separate API host)
+See the [test workflow](../../.github/workflows/tests.yml) for the PostgreSQL 18 subset
+and the separate Docker sandbox job. Run `bash tooling/smoke_release_images.sh BACKEND_IMAGE FRONTEND_IMAGE`
+from the repository root to check a pair of locally available images through the proxy.
 
 ##  **Documentation**
 

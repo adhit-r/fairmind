@@ -24,6 +24,7 @@ import html
 import json
 import re
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -49,7 +50,7 @@ from database.governance_models import (
 )
 from database.models import OrganizationMember, User
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, GovernanceAssuranceService
-from src.application.services.system_kinds import kind_of, system_kind
+from src.application.services.system_kinds import kind_of
 
 SEVERITIES = ("low", "medium", "high", "critical")
 ENFORCEMENTS = ("block", "warn")
@@ -734,48 +735,75 @@ class PolicyService:
     # -- enforcement --------------------------------------------------------
 
     def system_facts(self, org_id: str, system: dict) -> dict:
-        system_id = system["id"]
+        if "metadata_json" not in system:
+            s = GovernanceAISystem.__table__.c
+            metadata = self.db.execute(
+                select(s.metadata_json).where(s.org_id == org_id, s.id == system["id"])
+            ).scalar_one_or_none()
+            system = {**system, "metadata_json": metadata}
+        return self._facts_by_system(org_id, [system])[system["id"]]
+
+    def _facts_by_system(self, org_id: str, systems: list[dict]) -> dict[str, dict]:
+        """Load policy inputs once per relation, keeping each system's evidence and controls separate."""
+        ids = [s["id"] for s in systems]
+        if not ids:
+            return {}
+        target = GovernanceAISystemTarget.__table__.c
+        targets = dict(self.db.execute(
+            select(target.system_id, target.kind).where(target.org_id == org_id, target.system_id.in_(ids))
+        ).all())
         ar = GovernanceApprovalRequest.__table__.c
-        approval = self.db.execute(
-            select(ar.status)
-            .where(ar.entity_type == "ai_system", ar.entity_id == system_id)
-            .order_by(ar.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        approvals = dict(self.db.execute(
+            select(ar.entity_id, ar.status)
+            .where(ar.entity_type == "ai_system", ar.entity_id.in_(ids))
+            .distinct(ar.entity_id).order_by(ar.entity_id, ar.created_at.desc(), ar.id.desc())
+        ).all())
         r = GovernanceRisk.__table__.c
-        open_risks = [
-            s
-            for s, status in self.db.execute(select(r.severity, r.status).where(r.system_id == system_id))
-            if (status or "").lower() not in _CLOSED
-        ]
+        risks = defaultdict(list)
+        for sid, severity, status in self.db.execute(select(r.system_id, r.severity, r.status).where(r.system_id.in_(ids))):
+            if (status or "").lower() not in _CLOSED:
+                risks[sid].append(severity)
         rt = GovernanceRemediationTask.__table__.c
-        open_tasks = sum(
-            1 for (status,) in self.db.execute(select(rt.status).where(rt.system_id == system_id)) if (status or "").lower() not in _CLOSED
-        )
+        tasks = defaultdict(int)
+        for sid, status in self.db.execute(select(rt.system_id, rt.status).where(rt.system_id.in_(ids))):
+            if (status or "").lower() not in _CLOSED:
+                tasks[sid] += 1
         ev = GovernanceEvidenceRun.__table__.c
-        runs = list(
-            self.db.execute(
-                # Catalogue runs are append-only reruns; the evidence.* facts keep their Passport-only meaning.
-                select(ev.result, ev.source_type, ev.expires_at).where(
-                    ev.org_id == org_id, ev.system_id == system_id, ev.schema_version != CATALOGUE_RUN_SCHEMA
-                )
-            ).mappings()
-        )
-        now = _now()
+        runs = defaultdict(list)
+        for run in self.db.execute(
+            # The evidence.* facts describe Passports only, excluding append-only catalogue reruns.
+            select(ev.system_id, ev.result, ev.source_type, ev.expires_at).where(
+                ev.org_id == org_id, ev.system_id.in_(ids), ev.schema_version != CATALOGUE_RUN_SCHEMA
+            )
+        ).mappings():
+            runs[run["system_id"]].append(run)
         fa, fv = GovernanceFrameworkAssignment.__table__.c, GovernanceFrameworkVersion.__table__.c
-        assignments = list(
-            self.db.execute(
-                select(fa.id, fv.framework_key)
-                .join(GovernanceFrameworkVersion.__table__, fv.id == fa.framework_version_id)
-                .where(fa.org_id == org_id, fa.system_id == system_id)
-            ).mappings()
-        )
-        totals = {"applicable": 0, "accepted": 0, "missingEvidence": 0, "staleEvidence": 0, "blockingFindings": 0}
-        assurance = GovernanceAssuranceService(self.db)
-        for assignment in assignments:
-            counts = assurance.readiness(org_id, assignment["id"], include_policy=False) or {}
-            for key in totals:
-                totals[key] += counts.get(key, 0)
+        assignments = {}
+        frameworks = defaultdict(set)
+        for aid, sid, key in self.db.execute(
+            select(fa.id, fa.system_id, fv.framework_key)
+            .join(GovernanceFrameworkVersion.__table__, fv.id == fa.framework_version_id)
+            .where(fa.org_id == org_id, fa.system_id.in_(ids))
+        ):
+            assignments[aid] = sid
+            frameworks[sid].add(key)
+        # Policy rules cannot use their own outcomes as evidence.
+        totals = defaultdict(lambda: defaultdict(int))
+        for aid, counts in GovernanceAssuranceService(self.db).assignment_counts(org_id, assignments).items():
+            for key, count in counts.items():
+                totals[assignments[aid]][key] += count
+        now = _now()
+        facts = {}
+        for system in systems:
+            sid = system["id"]
+            facts[sid] = self._facts(
+                system, targets.get(sid), approvals.get(sid), risks[sid], tasks[sid],
+                runs[sid], frameworks[sid], totals[sid], now,
+            )
+        return facts
+
+    @staticmethod
+    def _facts(system, target, approval, open_risks, open_tasks, runs, frameworks, totals, now) -> dict:
         try:
             metadata = json.loads(system.get("metadata_json") or "{}")
         except ValueError:
@@ -785,7 +813,7 @@ class PolicyService:
             "system.lifecycle_stage": system.get("lifecycle_stage"),
             "system.status": system.get("status"),
             "system.owner": system.get("owner"),
-            "system.system_type": system_kind(self.db, system_id),  # the fact keeps its name so saved rules still read it
+            "system.system_type": kind_of(system.get("metadata_json"), target),  # the fact keeps its name so saved rules still read it
             "system.metadata": metadata if isinstance(metadata, dict) else {},
             "approval.status": approval or "none",
             "risks.open": len(open_risks),
@@ -797,7 +825,7 @@ class PolicyService:
             "evidence.failed": sum(1 for x in runs if x["result"] == "failed"),
             "evidence.expired": sum(1 for x in runs if x["expires_at"] and x["expires_at"] < now),
             "evidence.sources_passed": sorted({x["source_type"] for x in runs if x["result"] == "passed"}),
-            "frameworks.assigned": sorted({a["framework_key"] for a in assignments}),
+            "frameworks.assigned": sorted(frameworks),
             "controls.applicable": totals["applicable"],
             "controls.accepted": totals["accepted"],
             "controls.accepted_ratio": round(totals["accepted"] / totals["applicable"], 4) if totals["applicable"] else 0.0,
@@ -818,7 +846,8 @@ class PolicyService:
         return [dict(r) for r in self.db.execute(query).mappings()]
 
     def _evaluate(
-        self, org_id: str, policy_id: str | None = None, system_id: str | None = None, assume: dict | None = None
+        self, org_id: str, policy_id: str | None = None, system_id: str | None = None, assume: dict | None = None,
+        *, system_ids: list[str] | None = None,
     ) -> tuple[list[dict], list[dict], list[dict]] | None:
         """Evaluate published policies against the org's systems now, recording nothing.
 
@@ -828,13 +857,18 @@ class PolicyService:
         query = select(s).where(s.c.org_id == org_id)
         if system_id:
             query = query.where(s.c.id == system_id)
+        if system_ids is not None:
+            query = query.where(s.c.id.in_(system_ids))
         systems = [dict(r) for r in self.db.execute(query).mappings()]
         if system_id and not systems:
             return None
         policies = self._enforced(org_id, policy_id)
         results = []
-        for system in systems if policies else []:
-            facts = {**self.system_facts(org_id, system), **(assume or {})}
+        if not policies:
+            return systems, policies, results
+        by_system = self._facts_by_system(org_id, systems)
+        for system in systems:
+            facts = {**by_system[system["id"]], **(assume or {})}
             for policy in policies:
                 for rule in json.loads(policy["rules_json"]):
                     outcome, detail = evaluate_rule(rule, facts)
@@ -865,14 +899,21 @@ class PolicyService:
 
     def release_check(self, org_id: str, system_id: str) -> dict | None:
         """Published rules that fail for a system once its release is approved: blocking and warnings."""
-        evaluated = self._evaluate(org_id, system_id=system_id, assume={"approval.status": "approved"})
+        return self.release_checks(org_id, [system_id]).get(system_id)
+
+    def release_checks(self, org_id: str, ids: list[str]) -> dict[str, dict]:
+        """Read published rules once, considering only the requested systems in this organization."""
+        evaluated = self._evaluate(org_id, system_ids=ids, assume={"approval.status": "approved"})
         if evaluated is None:
-            return None
-        failed = [r for r in evaluated[2] if r["outcome"] == "fail"]
-        return {
-            "blocking": [r for r in failed if r["enforcement"] == "block"],
-            "warnings": [r for r in failed if r["enforcement"] == "warn"],
-        }
+            return {}
+        systems, _, results = evaluated
+        checks = {s["id"]: {"blocking": [], "warnings": []} for s in systems}
+        categories = {"block": "blocking", "warn": "warnings"}
+        for result in results:
+            category = categories.get(result["enforcement"])
+            if category and result["outcome"] == "fail":
+                checks[result["systemId"]][category].append(result)
+        return checks
 
     def enforce(self, org_id: str, policy_id: str | None = None, system_id: str | None = None) -> dict | None:
         """Evaluate published policies against the org's systems and record each result."""

@@ -58,3 +58,66 @@ def test_an_empty_ledger_or_a_gap_stops(keys) -> None:
         keys = [_key(n) for n in operators[:3] + operators[4:]]
     with pytest.raises(SystemExit, match="upgrade by hand"):
         setup_db.pending_operators(_Cursor(keys))
+
+
+@pytest.mark.parametrize(
+    ("major", "enabled", "schema", "reason"),
+    [(16, False, None, "server major 16"), (17, True, "public", "server major 17"),
+     (18, True, None, "ASSURANCE_MIGRATION_SCHEMA"), (18, True, "other", "ASSURANCE_MIGRATION_SCHEMA")],
+)
+def test_setup_rejects_unsupported_target_before_writes(monkeypatch, major, enabled, schema, reason):
+    from config import migration_integrity
+    from config.settings import settings
+
+    monkeypatch.setattr(sys, "argv", ["setup_db.py"])
+    monkeypatch.setattr(migration_integrity, "postgresql_server_major", lambda conn: major)
+    monkeypatch.setattr(settings, "assurance_v2_enabled", enabled)
+    monkeypatch.setattr(settings, "assurance_migration_schema", schema)
+    monkeypatch.setattr(setup_db, "apply_chain", lambda *_: pytest.fail("migration already started"))
+    with pytest.raises(SystemExit, match=reason):
+        setup_db.main()
+
+
+@pytest.mark.parametrize("upgrade", [False, True], ids=["fresh", "previous-operator"])
+def test_assurance_setup_upgrade_and_rerun(monkeypatch, upgrade):
+    import uuid
+    from config.migration_integrity import FROZEN_POSTGRESQL_ASSURANCE_CATALOGS
+    from config.settings import settings
+    from tests import pg
+
+    url = pg._create(f"{pg._PREFIX}_{uuid.uuid4().hex[:12]}")
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setattr(settings, "assurance_v2_enabled", True)
+    monkeypatch.setattr(settings, "assurance_migration_schema", "public")
+    if upgrade:
+        with monkeypatch.context() as previous:
+            previous.setattr(setup_db, "OPERATORS", setup_db.OPERATORS[:-1])
+            setup_db.apply_chain(url, "public")
+        with setup_db.psycopg2.connect(url) as conn, conn.cursor() as cur:
+            assert setup_db.pending_operators(cur) == [setup_db.OPERATORS[-1]]
+
+    checked = []
+    verify = setup_db.verify_postgresql_assurance_catalog
+
+    def record(*args, **kwargs):
+        checked.append(kwargs["frozen_by_major"])
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(setup_db, "verify_postgresql_assurance_catalog", record)
+    for command in ("setup", "setup", "verify"):
+        checked.clear()
+        monkeypatch.setattr(sys, "argv", ["setup_db.py", command])
+        with pytest.raises(SystemExit) as status:
+            setup_db.main()
+        assert status.value.code == 0
+        assert FROZEN_POSTGRESQL_ASSURANCE_CATALOGS in checked
+
+    status = Path(__file__).resolve().parents[3] / "deploy/lightsail/operations.sql"
+    with setup_db.psycopg2.connect(url) as conn, conn.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+        cur.execute(status.read_text())
+        metrics = cur.fetchone()[0]
+        assert metrics["ready_suites"] == metrics["expired_attempts"] == 0
+        assert metrics["oldest_ready_seconds"] is None
+        assert metrics["pending_deliveries"] == metrics["overdue_reports"] == 0
+        assert metrics["active_jobs"] == 0

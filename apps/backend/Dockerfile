@@ -1,5 +1,5 @@
 # Multi-stage production-ready Dockerfile
-FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 as builder
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS builder
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
@@ -23,7 +23,7 @@ COPY requirements.txt pyproject.toml ./
 RUN pip install --require-hashes -r requirements.txt
 
 # Production stage
-FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 as production
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS production
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
@@ -66,8 +66,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # Expose port
 EXPOSE 8000
 
-# Start command. One worker on purpose: the policy-alert and autopilot loops in
-# api/main.py run once per worker and would send duplicate alerts and runs. Sync
-# handlers already run in the threadpool, so one slow request no longer stalls
-# the rest. ponytail: add workers after those loops take a Postgres advisory lock.
+# Keep a single process until pool capacity and memory have been measured on the host.
+# Timed sweeps coordinate across replicas, but every process still opens its own pools.
 CMD ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

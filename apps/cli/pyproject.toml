@@ -9,7 +9,7 @@ authors = [{ name = "Adhithya Rajasekaran", email = "adhithya@axonome.xyz" }]
 dependencies = ["httpx>=0.27"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4"]
+dev = ["pytest>=7.4", "pyyaml>=6"]
 
 [project.scripts]
 fairmind = "fairmind_cli.main:main"
@@ -23,3 +23,9 @@ include = ["fairmind_cli*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4",
+    "pyyaml>=6",
+]

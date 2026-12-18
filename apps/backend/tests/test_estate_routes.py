@@ -183,3 +183,47 @@ def test_failed_runs_by_week_count_only_failures_in_my_org():
     assert sum(r["failed"] for r in rows) == 3  # this week's two and the monitoring run three weeks back
     assert rows[-1]["failed"] >= 1 and rows[-4]["failed"] >= 1
     assert sum(r["failed"] for r in theirs.get(f"{AIG}/estate/failed-runs").json()) == 1
+
+
+@pytest.mark.parametrize("size", [10, 100, 1000])
+def test_estate_and_system_lists_batch_queries_and_agree_with_detail(size):
+    from sqlalchemy import event
+    from database.connection import db_manager
+
+    client = _client()
+    sid = _system(client, "Reviewed", "high")
+    assert client.post(f"{AIG}/systems/{sid}/attestations", json={
+        "check": "human_oversight", "statement": "An operator reviews all flagged cases.",
+    }).is_success
+    assert client.post(f"{AIG}/systems/{sid}/changes", json={"parts": ["tools"]}).is_success
+    with db_manager.engine.begin() as db:
+        db.execute(sql(
+            "INSERT INTO governance_ai_systems (id, workspace_id, org_id, name, owner, risk_tier, lifecycle_stage, created_at, updated_at) "
+            "SELECT id || '-' || i, workspace_id, org_id, name, owner, risk_tier, lifecycle_stage, created_at, updated_at "
+            "FROM governance_ai_systems CROSS JOIN generate_series(1, :additional) AS i WHERE id = :id"
+        ), {"additional": size - 1, "id": sid})
+
+    detail = client.get(f"{AIG}/systems/{sid}").raise_for_status().json()
+    gate = client.get(f"{AIG}/systems/{sid}/gate").raise_for_status().json()
+    queries = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().lower().startswith(("select", "with")):
+            queries.append(statement)
+
+    event.listen(db_manager.engine, "before_cursor_execute", record)
+    try:
+        estate = client.get(f"{AIG}/estate/gates").raise_for_status().json()
+        assert len(estate) == size
+        assert len(queries) <= 16
+        row = next(r for r in estate if r["systemId"] == sid)
+        for key in ("verdict", "confidence", "band", "approvalStatus"):
+            assert row[key] == gate[key]
+        assert row["checks"] == [{k: v for k, v in c.items() if k != "detail"} for c in gate["checks"]]
+        queries.clear()
+        systems = client.get(f"{AIG}/systems").raise_for_status().json()
+        assert len(systems) == size
+        assert len(queries) <= 18
+        assert next(r for r in systems if r["id"] == sid) == detail
+    finally:
+        event.remove(db_manager.engine, "before_cursor_execute", record)

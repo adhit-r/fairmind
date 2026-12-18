@@ -3,7 +3,7 @@ title: Decisions
 description: See every release approval request for your systems and the sealed record of what was decided.
 ---
 
-<Access where="Release and operate › Decisions" address="/decisions" />
+<Access where="Release and operate › Decisions" address="/decisions" change="Organisation owners, admins or members with model write access" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/release/decisions" /></Tab>
@@ -12,20 +12,18 @@ description: See every release approval request for your systems and the sealed 
 
 ## What it is for
 
-This page is the register of release decisions. It lists approval requests, who asked, their status, and the sealed record behind each decision. It is a place to read and audit. It is not where you decide.
-
-Waiting requests are decided on the system file, beside the release gate they rest on. The page sends you there.
+Use this register to request a first review or inspect an earlier decision. The drawer shows the history and sealed records for the selected request. Reviewers record their decision on the system file alongside its release gate.
 
 ## How to use it
 
 1. Open **Decisions**. The list starts on **Pending**.
-2. Use **Filter by status** to switch between **Pending**, **Approved** and **Rejected**. Each option shows its count.
-3. Click a row to open the drawer. Rows show System, Requested by, Status and Updated. Only requests for systems you can see are listed.
-4. For a pending request, press **Review and decide**. This opens the system file with the decision panel.
-5. Read **Decisions** and **Sealed records for this system** in the drawer.
-6. Press **Open the system file** to go to the system.
+2. Select **Not requested** to find active systems with no request history. If you have write access, choose **Request release decision** to put a system forward.
+3. Switch between **Pending**, **Approved** and **Rejected** to see requests for the systems you can access. Open a row to see who asked and when.
+4. On a pending request, **Review and decide** opens that request on the system file. Check the request ID and release gate. A conditional approval requires written **Conditions**. A no-go blocks approval and still allows rejection.
+5. Choose **Approve release** or **Reject**. If another reviewer has already decided or replaced the request, return to **Decisions** and open the current row.
+6. To ask again after a rejection, choose **Open the system file**, then **Request a new decision**. After a material change invalidates an approval, use **Request release decision** on the file. Earlier records remain in this register.
 
-If the list is empty, the page says that approval requests appear once a system asks for one from its file.
+If the system or request list fails to load, use **Try again**. The counts and request actions appear once both lists are available.
 
 ## Step by step
 
@@ -37,9 +35,9 @@ The recording above, one screen at a time.
 
 In the drawer, **Decisions** lists each recorded decision with the decider, the date and any notes. If none exists yet, it says so.
 
-**Sealed records for this system** shows, for each seal: the decision, whether the seal is **Intact** or **Broken**, the gate verdict and confidence stored at the time, the number of evidence items, who sealed it and when, and the first 12 characters of the chain head. A seal is made when a decision is recorded. "Nothing sealed yet" means no decision has been recorded.
+**Sealed records for this request** shows the decision, whether each seal is **Intact** or **Broken**, the stored verdict and confidence, the number of evidence items, who sealed it and when, and the first 12 characters of the chain head. A seal is made when a decision is recorded.
 
-A **Broken** seal means the stored record no longer matches its hash. Treat that as an integrity problem, not a display glitch.
+A **Broken** seal means the stored record no longer matches its hash. Investigate before relying on it.
 
 Approval is refused while the linked system has open critical remediation tasks. See [Findings](./findings.mdx).
 
