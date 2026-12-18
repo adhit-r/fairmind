@@ -127,7 +127,7 @@ test('workflow drafts remain editable until an explicit acceptance records the s
   }
   const writes: unknown[] = []
   await page.route('**/packs/runs**', (route) => {
-    const path = new URL(route.request().url()).pathname
+    const path = new URL(route.request().url()).pathname.replace(/^\/api\/proxy/, '')
     if (path.endsWith('/steps/collect/draft')) return route.fulfill({ json: { summary: 'Proposed input', mode: 'rules', route: null } })
     if (route.request().method() === 'POST') writes.push({ path, payload: route.request().postDataJSON() })
     return route.fulfill({ json: path.endsWith('/runs') ? [run] : run })
