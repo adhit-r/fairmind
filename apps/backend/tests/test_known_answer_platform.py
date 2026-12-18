@@ -502,17 +502,17 @@ def auth(snap, live=False):
 
 
 HELD = ("mcp_oauth", "https://mcp.ok.com/mcp", {})
+NONE1 = ("failed", "none: 1 of 1 sessions and deployments of the agent attach no vault that holds it (s1)")  # the one session of Alpha, s1, lacks it
 
 
 @known_answer("EV-SEC-19", path="platform")
 def test_mcp_auth_a_vault_binds_to_an_agent_only_through_its_own_runs():
     # v1 holds the credential for Alpha's server. Nothing binds v1 to Alpha until a session or deployment of Alpha attaches it:
-    # no run, another agent's run, a run whose vault list was not read (absent or null) or a run that attaches none give no
-    # verdict, where the check used to pass on any vault that held it.
+    # no run, another agent's run or a run whose vault list was not read (absent or null) give no verdict, where the check used
+    # to pass on any vault that held it. A run that attaches no vault connects unauthenticated.
     base = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(HELD)]}
     for runs in ({}, {"sessions": [], "deployments": []}, {"sessions": [bound("a2")], "deployments": []},
-                 {"sessions": [{"id": "s1", "agent": {"id": "a1"}}], "deployments": []}, {"sessions": [bound() | {"vault_ids": None}], "deployments": []},
-                 {"sessions": [bound(vaults=[])], "deployments": []}):
+                 {"sessions": [{"id": "s1", "agent": {"id": "a1"}}], "deployments": []}, {"sessions": [bound() | {"vault_ids": None}], "deployments": []}):
         out = run("EV-SEC-19", {**base, **runs})
         assert out["status"] == "insufficient" and (out["metrics"]["unread"], out["metrics"]["unauthenticated"]) == (1, 0), runs
         assert out["detail"][0]["auth"].startswith("not read:") and out["detail"][0]["unknown"] is True
@@ -521,10 +521,14 @@ def test_mcp_auth_a_vault_binds_to_an_agent_only_through_its_own_runs():
     assert "(sessions cut)" in auth({**base, "sessions": [bound("a2")], "deployments": [], "sessions_capped": True}, live=True)[1]
     assert "attaches a vault" in auth({**base, "sessions": [], "deployments": []})[1]  # both lists read whole: this one is true
     assert "the first, s of Alpha, was not read: no session" in run("EV-SEC-19", {**base, "sessions": [], "deployments": []})["summary"]
-    # one session or deployment of Alpha that attaches v1 binds it; a credential that was found needs no other list
+    assert auth({**base, "sessions": [bound(vaults=[])], "deployments": []}) == NONE1
+    # every session and deployment of Alpha attaches v1: it passes. A run list left out may hold a run without it: not read.
     assert auth({**base, "sessions": [bound()], "deployments": []}) == ("passed", "mcp_oauth")
-    assert auth({**base, "sessions": [bound()]}) == ("passed", "mcp_oauth")
-    assert auth({**base, "deployments": [{"id": "d1", "name": "nightly", "agent": "a1", "vault_ids": ["v1"]}]}) == ("passed", "mcp_oauth")
+    d1 = {"id": "d1", "name": "nightly", "agent": "a1", "vault_ids": ["v1"]}
+    assert auth({**base, "sessions": [bound()], "deployments": [d1]}) == ("passed", "mcp_oauth")
+    for runs in ({"sessions": [bound()]}, {"deployments": [d1]}):
+        status, text = auth({**base, **runs})
+        assert status == "insufficient" and "not in the configuration" in text, runs
     # the verdict comes from the binding, not from the text shown: a credential type that reads like a finding is still a credential
     for kind in ("none: x", "not read: x"):
         assert auth({**base, "vaults": [vault((kind, "https://mcp.ok.com/mcp", {}))], "sessions": [bound()], "deployments": []}) == ("passed", kind)
@@ -535,28 +539,31 @@ def test_mcp_auth_a_vault_binds_to_an_agent_only_through_its_own_runs():
 
 @known_answer("EV-SEC-19", path="platform")
 def test_mcp_auth_a_missing_credential_is_a_finding_only_where_the_vaults_and_runs_were_read_whole():
-    # v1 holds the credential, v2 is empty. The session attaches v2 only: every run of Alpha was read, the vault they attach was
-    # read whole and does not hold it, so the server is unauthenticated, as before. Take away any part of that reading and
-    # "not found" is no longer a finding.
+    # v1 holds the credential, v2 is empty. A session that attaches v2 only, read whole, connects unauthenticated: that is a
+    # finding whatever the other runs, or runs beyond what was read, attach. Without such a run, a run or vault not read whole
+    # leaves it not read.
     base = {"agents": [agent(mcp=[srv("s", URL)])], "vaults": [vault(HELD), vault(i="v2")]}
-    assert auth({**base, "sessions": [bound(vaults=["v2"])], "deployments": []}) == ("failed", "none: connects unauthenticated")
-    status, text = auth({**base, "sessions": [bound(vaults=["v2"])]})  # the deployments were not exported: one may attach v1
-    assert status == "insufficient" and text.startswith("not read:") and "(deployments " in text
+    assert auth({**base, "sessions": [bound(vaults=["v2"])], "deployments": []}) == NONE1
+    assert auth({**base, "sessions": [bound(vaults=["v2"])]}) == NONE1  # the deployments were not exported: s1 still lacks it
     for unread in ({}, {"vault_ids": None}):  # the second run's vault list left out (an upload) or null (what the live reader hands on)
-        status, text = auth({**base, "sessions": [bound(vaults=["v2"]), {"id": "s2", "agent": {"id": "a1"}, **unread}], "deployments": []})
+        status, text = auth({**base, "sessions": [bound(), {"id": "s2", "agent": {"id": "a1"}, **unread}], "deployments": []})
         assert status == "insufficient" and "1 of 2" in text and "s2" in text and "s1" not in text, unread
+        status, text = auth({**base, "sessions": [bound(vaults=["v2"]), {"id": "s2", "agent": {"id": "a1"}, **unread}], "deployments": []})
+        assert status == "failed" and "1 of 2" in text and "(s1)" in text, unread
     archived = bound(i="s0") | {"archived_at": "2026-01-01"}  # an archived run binds nothing: v1 is not attached
-    assert auth({**base, "sessions": [archived, bound(vaults=["v2"])], "deployments": []}) == ("failed", "none: connects unauthenticated")
+    assert auth({**base, "sessions": [archived, bound(vaults=["v2"])], "deployments": []}) == NONE1
     # a vault the run attaches but the export does not hold (with the credential elsewhere, or nowhere), an archived one, one
     # listed without its credentials and one whose credentials the reader cut were not read whole
     for vaults in ([vault(HELD)], [vault(i="v2")], [vault(HELD), vault(HELD, i="v9") | {"archived_at": "2026-01-01"}], [vault(HELD), {"id": "v9"}],
                    [vault(HELD), vault(i="v9") | {"credentials_capped": True}]):
         status, text = auth({"agents": base["agents"], "vaults": vaults, "sessions": [bound(vaults=["v9"])], "deployments": []})
         assert status == "insufficient" and text.startswith("not read:") and "listed without its credentials or cut: v9" in text, vaults
-    # found in the part of a cut vault that was read, in one of two attached vaults, or through one of two runs: it counts
+    # found in the part of a cut vault that was read, or in one of two attached vaults: it counts
     assert auth({**base, "vaults": [vault(HELD) | {"credentials_capped": True}], "sessions": [bound()], "deployments": []}) == ("passed", "mcp_oauth")
     assert auth({**base, "sessions": [bound(vaults=["v1", "v9"])], "deployments": []}) == ("passed", "mcp_oauth")
-    assert auth({**base, "sessions": [bound(), bound(vaults=[], i="s2")], "deployments": []}) == ("passed", "mcp_oauth")
+    # held by one of two runs is not enough: the other connects unauthenticated
+    assert auth({**base, "sessions": [bound(), bound(vaults=[], i="s2")], "deployments": []}) == (
+        "failed", "none: 1 of 2 sessions and deployments of the agent attach no vault that holds it (s2)")
 
 
 @known_answer("EV-SEC-19", path="platform")
@@ -570,14 +577,15 @@ def test_mcp_auth_no_credential_in_any_vault_is_a_finding_only_when_every_vault_
     # a run that names no agent binds nothing, but the vault it attaches is one the export does not hold: it may be there
     assert auth({"agents": [a], "vaults": [vault()], "sessions": [{"id": "s1", "vault_ids": ["v9"]}], "deployments": []})[0] == "insufficient"
     assert auth({"agents": [a], "vaults": [vault()], "sessions": [], "deployments": [], "vaults_capped": True}, live=True)[0] == "insufficient"
-    # the flags come only from the live read. A credential found through a run that was read stands when a list was cut; one
-    # not found does not, because a run beyond the cut may attach the vault that holds it.
+    # the flags come only from the live read. Every run read holding it passes only when the run lists were read whole: a run
+    # beyond the cut may lack it. A cut vault list does not matter once each run's own vaults hold it. A run read whole that
+    # lacks it fails, cut or not.
     covered = {"agents": [a], "vaults": [vault(HELD), vault(i="v2")], "sessions": [bound()], "deployments": []}
-    for flag in ("sessions_capped", "deployments_capped", "vaults_capped"):
-        assert auth({**covered, flag: True}, live=True) == ("passed", "mcp_oauth"), flag
+    assert auth({**covered, "vaults_capped": True}, live=True) == ("passed", "mcp_oauth")
     for flag in ("sessions_capped", "deployments_capped"):
-        status, text = auth({**covered, "sessions": [bound(vaults=["v2"])], flag: True}, live=True)
-        assert status == "insufficient" and text.startswith("not read:") and f"({flag.split('_')[0]} " in text, flag  # the row names the cut list
+        status, text = auth({**covered, flag: True}, live=True)
+        assert status == "insufficient" and text.startswith("not read:") and f"({flag.split('_')[0]} cut)" in text, flag  # the row names the cut list
+        assert auth({**covered, "sessions": [bound(vaults=["v2"])], flag: True}, live=True) == NONE1, flag
 
 
 @known_answer("EV-SEC-19", path="platform")
@@ -587,7 +595,7 @@ def test_mcp_auth_reads_every_vault_listed_whatever_its_shape():
     # two credentials for one URL in the attached vault, one with no type: the typed one authenticates, in either order
     for creds in ((held, untyped), (untyped, held)):
         assert auth({"agents": [a], "vaults": [vault(*creds)], **runs}) == ("passed", "mcp_oauth"), creds
-    assert auth({"agents": [a], "vaults": [vault(untyped)], **runs}) == ("failed", "none: connects unauthenticated")
+    assert auth({"agents": [a], "vaults": [vault(untyped)], **runs}) == NONE1
     # vaults listed without an id cannot be attached, and must not hide each other: the first holds it, so "no vault holds it"
     # is false in either order, and nothing binds it to Alpha
     prod, scratch = {"name": "prod", "credentials": vault(held)["credentials"]}, {"name": "scratch", "credentials": []}
