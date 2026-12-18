@@ -73,6 +73,13 @@ def _export_snapshot(doc: Any) -> Dict[str, Any]:
         snap = {k: doc[k] for k in COLLECTIONS if k in doc}
         if not all(isinstance(v, list) for v in snap.values()):
             raise EngineError(f"{', '.join(snap)} must each be a JSON list")
+        # An export that says it holds only part of a list is read as the live reader's cut: a pass over it becomes insufficient.
+        for k in list(snap):
+            flag = doc.get(f"{k}_capped")
+            if flag is not None and not isinstance(flag, bool):
+                raise EngineError(f"{k}_capped must be true or false")
+            if flag:
+                snap[f"{k}_capped"] = True
         return snap
     if isinstance(doc, dict) and isinstance(doc.get("mcpServers") or doc.get("servers"), dict):
         servers = doc.get("mcpServers") or doc.get("servers")
