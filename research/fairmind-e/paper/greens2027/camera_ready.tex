@@ -12,6 +12,21 @@
 %    factor_after_best_rescale)
 %  - Fig. 2 caption matches the figure (physical reruns only)
 %  - four authors, as on HotCRP; unit-test count updated to 59
+%
+% Changes after acceptance (2026-12-18), answering reviews 43A-C:
+%  - paper category stated (position paper); abstract made less dense (A, C)
+%  - Section I split into Position and Background and related work (C);
+%    NUSAP spelled out (B)
+%  - Mechanism opens with a roadmap; classes, ranges and bands stated as our
+%    policy choices with their rationale (B, C); matrix moved to Table I so
+%    Fig. 1 is read (a) then (b) (B); ENV-1..6 listed in the text (B)
+%  - implementation setting and fit into release practice (A, C)
+%  - workloads, codecarbon, FLOP model, MAPE, choice of reruns, choice of
+%    hosts and energy-versus-carbon explained (B, C); Fig. 1 caption says
+%    both panels are estimates of the same runs (B)
+%  - references: URLs for standards and law, HuggingCarbon at ICML 2026,
+%    the token-based method in Sustainable Production and Consumption,
+%    codecarbon and Green Algorithms added (B)
 % Figures come from ../ccai2026/figures (analysis/make_figures.py).
 
 \documentclass[10pt,conference]{IEEEtran}
@@ -39,25 +54,20 @@ Corresponding author: adhi.r@axonome.xyz (ORCID 0009-0004-1682-7958)}}
 \maketitle
 
 \begin{abstract}
-Green software practice increasingly puts a carbon number in front of a release
-decision: a carbon budget, a readiness level, or a risk rating. None of these
-gates asks whether the number itself can be trusted. We argue that the
-\emph{provenance} of an environmental claim should be a first-class release
-criterion, and we report on \sysname, an environmental release gate shipped
-inside FairMind, an open-source AI governance platform. A confidence score
-fixed by provenance class, crossed with an impact tier, resolves to \emph{go},
-\emph{conditional\_go}, or \emph{no\_go} and blocks the platform's
-deployment-approval workflow. In a measurement study over four workloads, a
-software power tracker and an analytic FLOP model disagreed by a ratio that
-varied 22-fold across workloads, so no choice of the FLOP model's free constant
-brings them closer than a factor of 4.7 on every workload. The study also caught our own
-gate passing a weak number: the tracker had fallen back to a CPU-load model,
-yet the gate, which keyed provenance on tool identity, gave it high confidence
-and an unconditional \emph{go} on every run. Finally, casting a fine-tune to
-\texttt{bfloat16} made it 46 times slower, and 44 times on a second host
-that has hardware \texttt{bfloat16}, so a gate that accepts declared mitigations would have logged a reduction that
-never happened. Both failures argue for deriving provenance from how a number
-was produced, and for re-measuring mitigations before crediting them.
+Release gates for green software decide on a carbon number: a budget, a
+readiness level, or a risk rating. None asks where the number came from. In
+this position paper we argue that the \emph{provenance} of an environmental
+claim, meaning how the number was produced, should itself gate a release.
+We describe \sysname, a release gate in the open-source FairMind governance
+platform that grades each claim by its source and combines that grade with the
+claim's impact to allow, condition, or block a release. A small measurement
+study on four AI workloads supports the position in three ways. Two common
+estimation methods disagreed by a factor that changed from workload to
+workload. Our own gate trusted a power tracker that had silently fallen back
+to a rough model. And a declared energy saving, a reduced-precision cast,
+instead made a fine-tune 46 times slower. We conclude that pipelines should
+observe provenance rather than accept it as declared, and should re-measure a
+mitigation before crediting it.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -68,7 +78,21 @@ evidence quality, AI governance
 \section{Position}
 
 Software teams are being asked to account for the energy and carbon of the AI
-systems they ship. Standards bodies are building the measurement layer:
+systems they ship, and some now put that figure in front of a release decision.
+This position paper argues one point: \textbf{for green software engineering,
+evidence quality, not only impact magnitude, should gate a release.} A figure
+read from a hardware counter and a figure guessed from a datasheet should not
+pass a gate on equal terms, even when both sit under budget.
+
+We support the position with a working gate, \sysname{}, and with a small
+exploratory study in which the gate is applied to real runs. Section~II places
+the position in related work. Section~III defines the gate's mechanism and
+Section~IV its implementation. Section~V reports the study, and Section~VI
+draws implications and open questions for the workshop.
+
+\section{Background and related work}
+
+Standards bodies are building the measurement layer:
 quantification-methods inventories~\cite{cen18145}, sustainability
 overviews~\cite{iso20226}, and a G7-commissioned inventory of thirteen
 measurement and reporting initiatives~\cite{g7}. The EU AI Act anticipates
@@ -94,59 +118,110 @@ predictions~\cite{trustpems}. None acts on \emph{where the number came from}, so
 a precise-looking figure from a weak source passes each of these gates while
 sitting comfortably under budget.
 
-Our position is narrow: \textbf{for green software engineering, evidence
-quality, not only impact magnitude, should gate a release.} The idea is old in
-life-cycle assessment, where pedigree matrices grade the provenance of an
-inventory figure~\cite{weidema} and the NUSAP pedigree qualifies
-uncertainty~\cite{nusap}; recent work recommends indicator-style disclosure for
+Grading a number by its source is old in life-cycle assessment. Pedigree
+matrices score an inventory figure on criteria such as reliability and
+completeness of its source~\cite{weidema}. The NUSAP notation (Numeral, Unit,
+Spread, Assessment, Pedigree) qualifies a quantitative claim with its spread
+and, separately, with a pedigree describing how it was
+obtained~\cite{nusap}. Recent work recommends indicator-style disclosure for
 AI-assisted footprinting but proposes no score, threshold, or
-gate~\cite{credible}. We bring it into the release pipeline, where software
-engineers already make go or no-go decisions.
+gate~\cite{credible}. We bring the pedigree idea into the release pipeline,
+where software engineers already make go or no-go decisions.
 
 \section{Mechanism}
 
-\paragraph{Provenance classes and confidence} Every assessment declares its
-measurement source, normalised to one of five provenance classes with bounded
-confidence: \emph{measured} (hardware telemetry; 0.85--1.00),
-\emph{tool\_estimated} (software power trackers reading hardware counters;
-0.60--0.85), \emph{vendor\_reported} (cloud-provider figures; 0.40--0.60),
-\emph{manual} (analytic estimates, including a tracker that has fallen back to
-a load-times-TDP model; 0.20--0.40), and \emph{unknown} (0.0). Confidence is
-fixed at the class midpoint: a caller-supplied score is recorded for audit but
-never enters the gate. Provenance is reported separately from quantified
-uncertainty, so a narrow interval cannot launder a weak source.
+The gate takes an environmental assessment of a release and returns one of
+three decisions: \emph{go}, \emph{conditional\_go} (release only with a
+mitigation or an owned exception), or \emph{no\_go}. It does so in three
+steps: it grades the evidence by its source, places the claimed impact in a
+tier, and looks the pair up in a fixed matrix.
 
-\paragraph{Tiers and the decision matrix} Metrics map to low, medium, or high
-impact per lifecycle phase, using location-based carbon where it is reported, so market instruments do not lower a gate outcome. Confidence bands (\emph{high} $\geq 0.70$;
-\emph{moderate} $0.35 \leq c < 0.70$; \emph{low} $0 < c < 0.35$;
-\emph{undisclosed} $c = 0$)\footnote{The engine names these bands
+\paragraph{Provenance classes and confidence} Every assessment records where
+its energy figure came from, normalised to one of five provenance classes.
+Each class has a confidence range: \emph{measured} (hardware telemetry, such as
+a power meter or an energy counter; 0.85--1.00), \emph{tool\_estimated}
+(software power trackers that read hardware energy counters; 0.60--0.85),
+\emph{vendor\_reported} (cloud-provider figures; 0.40--0.60), \emph{manual}
+(analytic estimates, including a tracker that has fallen back to multiplying
+machine load by rated power; 0.20--0.40), and \emph{unknown} (0.0).
+
+The classes, ranges, and thresholds below are our own policy choices, not
+values taken from the literature. The ordering follows the pedigree idea:
+the more directly a figure observes the hardware, the higher it ranks, and a
+figure the team cannot inspect ranks below one it can. The ranges are
+stacked, each starting where the next one down ends, so a class can never
+outrank the class above it. Confidence is fixed
+at the class midpoint; a score supplied by the caller is recorded for audit but
+never enters the gate. Provenance is reported separately from statistical
+uncertainty, so a narrow interval cannot hide a weak source. Calibrating these
+numbers against reference measurements is open (Section~VI).
+
+\paragraph{Tiers and the decision matrix} Each impact metric is placed in a
+low, medium, or high tier per lifecycle phase, using location-based carbon
+where it is reported, so purchased market instruments cannot lower a gate
+outcome. Confidence falls into four bands: \emph{high} ($c \geq 0.70$),
+\emph{moderate} ($0.35 \leq c < 0.70$), \emph{low} ($0 < c < 0.35$), and
+\emph{undisclosed} ($c = 0$).\footnote{The engine names these bands
 \texttt{measured}, \texttt{estimated}, and \texttt{unknown}; we rename them
-here so they do not collide with the provenance classes.} cross with impact
-tiers into the matrix in Fig.~\ref{fig:main}(b). Confidence 0.0 short-circuits
-to \emph{no\_go}: an undisclosed claim never passes. The matrix is deliberately
-asymmetric: no evidence earns a medium- or high-impact release more than
-\emph{conditional\_go}, and at high impact only \emph{high}-band evidence earns
-even that, so a high-impact workload assessed only from provider figures
-(\emph{vendor\_reported}, \emph{moderate}) is \emph{no\_go}. A \emph{conditional\_go} cannot be approved until it
-carries a dated, owned mitigation or an explicit exception with owner, expiry,
-and rationale, so reviewer overrides are auditable rather than informal. Six
-controls (ENV-1 to ENV-6: boundary, energy accounting, dual location and market
-carbon, per-functional-unit efficiency, evidence confidence with disclosed
-uncertainty, and mitigation or exception) define coverage. Disclosed offsets
-are recorded but never subtracted and never improve a gate outcome.
+here so they do not collide with the provenance classes.} The cut-offs are
+set so that the midpoints of \emph{measured} and \emph{tool\_estimated} fall
+in \emph{high}, \emph{vendor\_reported} in \emph{moderate}, and \emph{manual}
+in \emph{low}. Table~\ref{tab:matrix} crosses bands with tiers. An undisclosed
+claim is always \emph{no\_go}. The matrix is deliberately strict: no evidence
+earns a medium- or high-impact release more than \emph{conditional\_go}, and at
+high impact only \emph{high}-band evidence earns even that, so a high-impact
+workload assessed only from provider figures is \emph{no\_go}.
+
+\begin{table}[t]
+\centering
+\caption{Decision matrix: impact tier by confidence band. An undisclosed claim
+($c = 0$) is \emph{no\_go} at every tier.}
+\label{tab:matrix}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Impact & \emph{high} band & \emph{moderate} band & \emph{low} band \\
+\midrule
+low & go & go & conditional\_go \\
+medium & conditional\_go & conditional\_go & no\_go \\
+high & conditional\_go & no\_go & no\_go \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Controls} The assessment is checked against six controls, which
+define what a complete claim must cover. ENV-1 fixes the system boundary.
+ENV-2 accounts for energy. ENV-3 reports carbon both location-based and
+market-based. ENV-4 states efficiency per functional unit, such as energy per
+1{,}000 queries. ENV-5 states evidence confidence with any disclosed
+uncertainty. ENV-6 records a mitigation or an exception. A
+\emph{conditional\_go} cannot be approved until it carries a mitigation or an
+explicit exception with owner, expiry, and rationale, so reviewer overrides
+are auditable rather than informal. Disclosed offsets are recorded but never
+subtracted, and never improve a gate outcome.
 
 \section{Implementation in a release pipeline}
 
-\sysname{} ships inside FairMind rather than as a standalone proposal. The
-decision engine is a framework-agnostic Python package with 59 unit tests
-covering every matrix cell, band boundary, provenance class, and the
-undisclosed-evidence short-circuit. Assessments persist as versioned governance
-evidence. A release gate hooks the platform's deployment-approval workflow and
-returns HTTP 409 with the blocking reason when the latest assessment is
-\emph{no\_go} or an unmitigated \emph{conditional\_go}, the same way a failing
-test blocks a merge. Reviewers see the matrix position, control coverage,
-mitigations, and version trail; disclosures export in a shape aligned with the
-European climate reporting standard~\cite{csrd}.
+\sysname{} ships inside FairMind, an open-source AI governance platform, rather
+than as a standalone proposal. FairMind is a Python web service with a
+relational database and a browser dashboard. Teams register an AI system,
+attach evidence to it, and pass it through an approval workflow before it is
+deployed. The decision engine is a framework-agnostic Python package with 59
+unit tests covering every matrix cell, band boundary, provenance class, and the
+undisclosed-evidence rule. Assessments persist as versioned governance
+evidence attached to the system.
+
+\paragraph{Fit with release practice} The gate is one check in the
+deployment-approval workflow, so it sits where a team already reviews a
+release. A measurement harness, or the team, files an assessment for the
+candidate build. When an approver tries to deploy, the gate reads the latest
+assessment and answers through the platform's API: HTTP 409 with the blocking
+reason when it is \emph{no\_go} or an unmitigated \emph{conditional\_go}, the
+same way a failing test blocks a merge. Because it is an API call, the same
+check can run as a step in a continuous-integration pipeline. Reviewers see
+the matrix position, control coverage, mitigations, and version trail;
+disclosures export in a shape aligned with the European climate reporting
+standard~\cite{csrd}.
 
 A 14-case hand-labelled fixture set covering seven of the nine matrix cells, mitigation
 states, exception paths, and offset disclosures serves as a conformance test:
@@ -159,30 +234,56 @@ stated policy, not that the policy decides correctly.
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{fig1_provenance_decides.pdf}
-  \caption{Four workloads, five iterations each, every run assessed twice.
-  (a) Energy per run by method; points are iterations, bars their means. The
-  ratio between methods runs from $0.18\times$ to $3.97\times$ by workload.
-  (b) Where the runs landed under the policy in force when they were gated,
+  \caption{Four workloads, five iterations each, every run estimated by two
+  methods. (a) Energy per run as estimated by the codecarbon tracker and by
+  the FLOP model. Both are estimates of the \emph{same} runs, not two
+  different quantities, and neither is a ground truth; points are iterations,
+  bars their means. The FLOP-to-tracker ratio runs from $0.18\times$ to
+  $3.97\times$ by workload. (b) Where those runs landed in the decision matrix
+  (Table~\ref{tab:matrix}) under the policy in force when they were gated,
   which keyed provenance on tool identity: the degraded tracker was classed
-  \emph{tool\_estimated} and passed unconditionally (Section~IV).
+  \emph{tool\_estimated} and passed unconditionally (Section~V).
   Under the corrected policy both methods land in the \emph{low} column.}
   \label{fig:main}
 \end{figure}
 
-Four workloads (classical ML training, transformer fine-tune, RAG inference,
-batch embeddings) ran five iterations each on one host (Apple M1 Pro; seed
-1337; all five iterations analysed). Every run was assessed by the codecarbon software
-power tracker and a documented analytic FLOP model; cloud billing was also
-requested but lags execution, so its 20 records are explicit ``unavailable''
-entries rather than invented figures. All runs were replayed through the
-production engine, not a reimplementation.
+The study is exploratory: it asks whether the failure modes the gate is meant
+to catch occur on ordinary AI workloads, not how often.
 
-\paragraph{The methods disagree, and not by a constant} The FLOP model reports
+\paragraph{Workloads and hosts} Four workloads cover common AI activity:
+classical machine-learning training (a cross-validated logistic regression,
+i.e.\ a model without neural networks), a small transformer fine-tune,
+retrieval-augmented generation (RAG) inference (embedding queries and a
+top-$k$ search), and batch text embeddings. Each ran five iterations with the
+same seed (1337) on an Apple M1 Pro laptop, and all iterations are analysed.
+We used the Apple laptops the team works on, because the position concerns
+the hardware developers actually have, and most developer laptops expose no
+energy counter that a tracker can read without administrator rights. A follow-up on a bare-metal Linux
+server with Intel RAPL energy counters is under way.
+
+\paragraph{Methods} Every run was estimated by two methods a practitioner might
+reasonably choose. The first is codecarbon, an open-source software power
+tracker~\cite{codecarbon}, with default settings. On these Macs it could not
+read a hardware counter, so it fell back to its load model: rated processor
+power scaled by processor load, times elapsed time. The second is an analytic
+FLOP model, a calculator of the kind of Green Algorithms~\cite{greenalgo}: it
+counts the floating-point operations (FLOP) each workload performs and divides
+by an assumed hardware efficiency of 4.0 billion FLOP per second per watt, with
+no data-centre overhead. Both its code and constants are in the repository.
+Codecarbon also reports carbon, but it obtains carbon by multiplying energy by
+a grid carbon-intensity factor, which is the same for both methods on one
+host; we therefore compare energy, where the methods differ. Cloud billing was
+also requested but lags execution, so its 20 records are explicit
+``unavailable'' entries rather than invented figures. All runs were replayed
+through the production engine, not a reimplementation.
+
+\paragraph{The methods disagree, and not by a constant} Fig.~\ref{fig:main}(a)
+shows the two estimates per run. The FLOP model reports
 $0.18\times$ the tracker's energy on classical ML, $0.47\times$ on RAG,
 $1.58\times$ on batch embeddings, and $3.97\times$ on the fine-tune
 (geometric means over iterations). The FLOP model contains a placeholder
-efficiency constant (4.0~GFLOP/s per watt), so its absolute level, and any MAPE
-computed from it (123--169 percent here, depending on reference), is partly an
+efficiency constant (4.0~GFLOP/s per watt), so its absolute level, and any mean absolute
+percentage error (MAPE) computed from it (123--169 percent here, depending on reference), is partly an
 artifact of that choice. The \emph{spread} is not: rescaling either method by
 the best possible constant still leaves them a factor of 4.7 apart at the
 extremes. The reason is visible in the tracker's own output. With no hardware
@@ -224,9 +325,14 @@ self-reported number.
   \label{fig:mitigations}
 \end{figure}
 
-\paragraph{Mitigations} Only three mitigations were physical reruns
-(Fig.~\ref{fig:mitigations}), each a single execution here; we repeated them
-five times on a second host (Apple M4). A reduced-precision cast on RAG cut
+\paragraph{Mitigations} A mitigation claims that a change lowers energy, so
+the only way to check one is to rerun the workload with the change. We reran
+the three that change the computation itself, one per workload where it is the
+usual efficiency lever: a reduced-precision cast for RAG, batching for
+embeddings, and \texttt{bfloat16} for the fine-tune (Fig.~\ref{fig:mitigations}).
+Region and time shifting change only the emission factor, so they cannot be
+re-measured. Each rerun was a single execution on the M1; because one run can
+mislead, we repeated all three five times on a second host (Apple M4). A reduced-precision cast on RAG cut
 energy 17.5 percent (15.2--18.2 on the M4). Batching cut 22.8 percent, but only
 $-2.7$ to $+0.3$ on the M4, so that single-run saving did not reproduce on a
 second host. The
@@ -270,8 +376,8 @@ provider's figure (\emph{vendor\_reported}) outrank a locally run tracker in
 fallback, as it does now? And how should the upper classes be calibrated, when a
 quiet laptop-class host can only exercise the lowest?
 
-\paragraph{Limitations} The host exposes no accessible hardware energy
-counters, so the study compares an estimate with an estimate and never claims
+\paragraph{Limitations} The host exposes no hardware energy counter the
+tracker could read, so the study compares an estimate with an estimate and never claims
 the \emph{measured} class. Benchmark workloads exercise only the low-impact
 row, and the FLOP model uses placeholder constants. A first calibration
 against \texttt{powermetrics} was discarded because background load
@@ -290,8 +396,8 @@ one excluded run, whose reference energy matched its siblings, makes it 22 and
 caveats bound this. The reference is Apple's SoC power model, which omits
 memory and power-supply losses, so both methods' absolute levels partly
 reflect scope; and both methods are \emph{manual} on this hardware, so this is
-evidence within the lowest class, and the upper classes remain uncalibrated. A host with hardware
-counters and a 15-reviewer expert panel already designed are the next steps. Code, run data, and analysis scripts are public in the FairMind
+evidence within the lowest class, and the upper classes remain uncalibrated. A bare-metal host with RAPL counters (under way) and a 15-reviewer expert
+panel already designed are the next steps. Code, run data, and analysis scripts are public in the FairMind
 repository (\url{https://github.com/adhit-r/fairmind}); the study runs are
 archived as release v0.3.0-alpha (doi:10.5281/zenodo.24043235), the
 corrected policy as release v0.4.1-alpha (doi:10.5281/zenodo.24274724), and
@@ -306,14 +412,18 @@ the content.
 \begin{thebibliography}{99}
 \footnotesize
 \bibitem{cen18145} CEN/CLC/TR 18145:2025, \emph{Environmentally sustainable
-artificial intelligence}. CEN-CENELEC, 2025.
+artificial intelligence}. CEN-CENELEC, 2025. [Online]. Available:
+\url{https://www.evs.ee/en/cen-clc-tr-18145-2025}
 \bibitem{iso20226} ISO/IEC TR 20226:2025, \emph{Information technology:
 artificial intelligence: environmental sustainability aspects of AI systems}.
-ISO/IEC, 2025.
+ISO/IEC, 2025. [Online]. Available: \url{https://www.iso.org/standard/86177.html}
 \bibitem{g7} G7 French Presidency, \emph{Overview of initiatives for the
 measurement and monitoring of energy and resource use of AI models}, May 2026.
+[Online]. Available:
+\url{https://www.entreprises.gouv.fr/files/files/Actualites/2026/g7/overview-measurement-monitoring-energy-resource-ai-models.pdf}
 \bibitem{aiact} Regulation (EU) 2024/1689 (Artificial Intelligence Act),
-Article 40 and Annex XI, Section 1, point 2(e), 2024.
+Article 40 and Annex XI, Section 1, point 2(e), 2024. [Online]. Available:
+\url{https://eur-lex.europa.eu/eli/reg/2024/1689/oj}
 \bibitem{ebert} K. Ebert, B. Gamazaychikov, P. Hacker, and S. Luccioni, ``The
 global landscape of environmental AI regulation: from the cost of reasoning to
 a right to green AI,'' arXiv:2603.00068, 2026.
@@ -329,10 +439,12 @@ management frameworks: strategies and tools for sustainable compliance in
 banking sector,'' arXiv:2410.01818, 2024.
 \bibitem{huggingcarbon} X. Wang, R. Ming, J. Qiu, J. Zhao, and J. Gu,
 ``Hugging Carbon: quantifying the training carbon emissions of AI models at
-scale,'' arXiv:2605.01549, 2026.
+scale,'' in \emph{Proc. 43rd Int. Conf. Machine Learning (ICML)}, 2026.
+[Online]. Available: \url{https://arxiv.org/abs/2605.01549}
 \bibitem{scope3} G. Llopis-Garcia, ``Accounting for purchased artificial
 intelligence inference in corporate greenhouse gas inventories: a token-based
-method,'' arXiv:2606.10660, 2026.
+method,'' \emph{Sustainable Production and Consumption}, vol.~70,
+pp.~320--347, 2026, doi:10.1016/j.spc.2026.11.003.
 \bibitem{greensarc} G. Besanson, ``Green SARC: predictive cost and carbon
 governance for agentic AI systems,'' arXiv:2606.15954, 2026.
 \bibitem{trustpems} R. Potts, A. Durrant, R. Hackney, and G. Leontidis,
@@ -347,7 +459,15 @@ in Science for Policy}. Dordrecht: Kluwer, 1990.
 S. Suh, ``Criteria for credible AI-assisted carbon footprinting systems: the
 cases of mapping and lifecycle modeling,'' arXiv:2509.00240, 2025.
 \bibitem{csrd} Directive (EU) 2022/2464 (Corporate Sustainability Reporting
-Directive) and ESRS E1, Climate change, 2023.
+Directive) and ESRS E1, Climate change, 2023. [Online]. Available:
+\url{https://eur-lex.europa.eu/eli/dir/2022/2464/oj}
+\bibitem{codecarbon} B. Courty, A. Saboni, I. Imaz Chac\'on, \emph{et al.},
+``CodeCarbon: estimate and track carbon emissions from computing,'' software,
+Zenodo, doi:10.5281/zenodo.4658424. [Online]. Available:
+\url{https://codecarbon.io}
+\bibitem{greenalgo} L. Lannelongue, J. Grealey, and M. Inouye, ``Green
+Algorithms: quantifying the carbon footprint of computation,'' \emph{Advanced
+Science}, vol.~8, no.~12, Art.~2100707, 2021.
 \end{thebibliography}
 
 \end{document}
