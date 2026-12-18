@@ -30,7 +30,7 @@ for _id, (_check, _method, _judged) in platform.EXTENDS.items():
 
 
 # Stored with every run beside the catalogue version; raise it when an engine's verdict on the same inputs can change.
-ENGINE_VERSION = "2026.12.18.2"
+ENGINE_VERSION = "2026.12.18.3"
 
 # Evaluations whose verdict a judge model reads (behaviour tests and judged platform checks). No labelled agreement
 # set measures any judge yet, so the API labels each of them "judge not validated".
