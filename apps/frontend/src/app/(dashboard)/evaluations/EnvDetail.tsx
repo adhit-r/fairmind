@@ -36,7 +36,8 @@ export function EnvDetail({ latest }: { latest: EnvAssessment }) {
     ['Functional unit', words(latest.functionalUnit)],
   ].filter((r): r is [string, string] => r[1] !== null)
   const missing = (latest.controls ?? []).filter((c) => !c.optional && c.status === 'missing')
-  const blockers = latest.blockers ?? []
+  // Historical snapshots can contain obsolete wording for the live conditional check.
+  const blockers = (latest.blockers ?? []).filter((item) => item.code !== 'environmental_mitigation_missing')
   const refs = latest.evidenceRefs ?? []
 
   return (

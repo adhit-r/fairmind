@@ -2,11 +2,12 @@
  * Compliance Automation Dashboard
  *
  * Main interface for managing automated compliance checks, viewing violations,
- * and tracking remediation plans across multiple compliance frameworks.
+ * and downloading compliance reports.
  */
 
 "use client";
 
+import Link from "next/link";
 import { pollWhileVisible } from '@/lib/poll'
 import { useState, useEffect } from "react";
 import { useOrgResource, withOrg } from "@/lib/api/hooks/usePacks";
@@ -45,7 +46,7 @@ export default function ComplianceAutomationPage() {
   const valid = status && typeof status.scheduler_running === "boolean" &&
     [status.active_schedules, status.pending_jobs, status.total_violations, status.critical_violations, status.reports_generated_today].every((count) => Number.isInteger(count) && count >= 0);
   const error = summary.error || (!summary.loading && !valid ? "The automation summary was incomplete." : null);
-  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "remediation" | "reports">("schedules");
+  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "reports">("schedules");
   useEffect(() => pollWhileVisible(summary.reload, 30000), [summary.reload]);
 
   return (
@@ -57,7 +58,7 @@ export default function ComplianceAutomationPage() {
             <div>
               <h1 className="text-[30px] font-semibold tracking-[-.03em] text-black">Compliance Automation</h1>
               <p className="mt-2 text-[var(--fm-ink2)]">
-                Automated compliance checking, violation tracking, and remediation planning
+                Schedule compliance checks, review violations and download reports.
               </p>
             </div>
             <button
@@ -148,16 +149,6 @@ export default function ComplianceAutomationPage() {
             )}
           </button>
           <button
-            onClick={() => setActiveTab("remediation")}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              activeTab === "remediation"
-                ? "bg-[var(--fm-ink)] text-white"
-                : "text-[var(--fm-ink2)] hover:bg-[var(--fm-bg)] hover:text-[var(--fm-ink)]"
-            }`}
-          >
-            Remediation
-          </button>
-          <button
             onClick={() => setActiveTab("reports")}
             className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
               activeTab === "reports"
@@ -173,7 +164,6 @@ export default function ComplianceAutomationPage() {
         <div className="p-8 fm-card">
           {activeTab === "schedules" && <SchedulesSection />}
           {activeTab === "violations" && <ViolationsSection />}
-          {activeTab === "remediation" && <RemediationSection />}
           {activeTab === "reports" && <ReportsSection />}
         </div>
 
@@ -181,9 +171,7 @@ export default function ComplianceAutomationPage() {
         <div className="mt-8 rounded-lg border border-[var(--fm-line)] bg-white p-6">
           <h3 className="mb-2 font-bold text-black">About Compliance Automation</h3>
           <p className="text-[var(--fm-ink2)]">
-            Compliance Automation automatically checks your AI systems against regulatory frameworks
-            (DPDP Act, NITI Aayog, EU AI Act, GDPR, and more) on a scheduled basis. Violations are
-            tracked with severity levels. Remediation plans are coming soon.
+            Scheduled checks record violations by framework and severity. A violation does not automatically create a finding or a remediation task.
           </p>
         </div>
       </div>
@@ -374,26 +362,18 @@ function ViolationsSection() {
                 <h4 className="font-bold">{violation.violation_type}</h4>
                 <p className="mt-1 text-sm">{violation.description}</p>
                 <p className="mt-2 text-xs font-semibold opacity-75">
-                  {violation.framework} • {violation.status.toUpperCase()}
+                  {violation.framework} • {violation.status.toUpperCase()} • {violation.severity.toUpperCase()}
                 </p>
+                <p className="mt-1 break-words text-xs">Violation {violation.id}{violation.model_id && ` · Model ${violation.model_id}`}</p>
+                {!violation.resolved && violation.status !== "resolved" && (
+                  <p className="mt-3 text-sm">
+                    <Link className="font-semibold underline" href="/findings">Open Findings</Link> to look for a matching record. Check its owner, tasks and any available retest there. Changes in Findings do not close this violation.
+                  </p>
+                )}
               </div>
             </div>
           </div>
         ))}
-      </div>
-    </div>
-  );
-}
-
-function RemediationSection() {
-  return (
-    <div>
-      <h2 className="mb-6 text-2xl font-bold text-black">Remediation Plans</h2>
-      <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-        <p className="font-semibold text-[var(--fm-ink)]">Coming soon</p>
-        <p className="mt-2 text-sm text-[var(--fm-ink3)]">
-          Remediation plans are not generated here yet. Track fixes for findings under Findings.
-        </p>
       </div>
     </div>
   );

@@ -65,3 +65,130 @@ test('denied, wrong and incomplete results stay unavailable until the exact run 
   await expect(result.getByText(record.id, { exact: true })).toBeVisible()
   await expect(result.getByText(/Partial live-run coverage/)).toBeVisible()
 })
+
+const derived = {
+  ...definition, id: 'EV-FAI-01', name: 'Selection-rate parity', pillar: 'EVALUATE',
+  runnable: false, engine: 'Engine exists', derivedFrom: 'fairness_test', ways: [],
+  results: { status: 'passed', systems: [
+    { systemId: 'sys-b', systemName: 'Grid system B', status: 'passed', evidenceId: 'ev-42', at: '2026-12-01T12:00:00Z', detail: 'Impact ratio 0.92' },
+  ] },
+}
+
+test('derived results stay visible without a standalone engine and link to their system evidence', async ({ page }) => {
+  await installGridFixtures(page)
+  await page.route('**/packs/evaluations?**', (route) => route.fulfill({ json: [derived, { ...definition, pillar: 'GOVERN' }] }))
+  await page.route('**/packs/evaluations/EV-FAI-01?**', (route) => route.fulfill({ json: derived }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/evaluations')
+  await expect(page.getByText(/2 evaluations. 1 with a run engine, 1 derived/)).toBeVisible()
+  await page.getByText('Derived', { exact: true }).click()
+  const row = page.getByRole('row').filter({ hasText: derived.name })
+  await expect(row.getByText('Passed')).toBeInViewport()
+  await expect(row.getByText('Derived from evidence')).toBeInViewport()
+  await expect(page.getByText('Not built yet')).toHaveCount(0)
+  const checkButton = row.getByRole('button', { name: derived.name })
+  await checkButton.click()
+  const panel = page.getByRole('complementary', { name: 'Evaluation details' })
+  await expect(panel).toBeFocused()
+  await expect(panel).toBeInViewport()
+  await panel.getByRole('button', { name: 'Close' }).click()
+  await expect(checkButton).toBeFocused()
+  await page.goto('/evaluations?system=sys-b')
+  await page.getByRole('link', { name: /Selection-rate parity/ }).click()
+  await expect(page).toHaveURL('/compliance/evaluations/EV-FAI-01?system=sys-b')
+  await expect(page.getByText('Impact ratio 0.92')).toBeVisible()
+  await expect(page.getByRole('link', { name: /ev-42/ })).toHaveAttribute('href', '/evidence?system=sys-b&evidence=ev-42')
+  await expect(page.getByRole('link', { name: 'Open fairness tests' })).toHaveAttribute('href', '/systems/sys-b?stage=assess')
+})
+
+test('agent audits keep the selected system for results, actions and return navigation', async ({ page }) => {
+  await installGridFixtures(page)
+  const reads: Array<string | null> = []
+  await page.route('**/packs/evaluations?**', (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get('system'))
+    return route.fulfill({ json: [{ ...definition, id: 'EV-SEC-18', pillar: 'SECURE' }] })
+  })
+  await page.goto('/evaluations?system=sys-b')
+  await page.getByRole('link', { name: 'Agent audits' }).click()
+  await expect(page.getByRole('link', { name: 'Run', exact: true })).toHaveAttribute('href', '/compliance/evaluations/EV-SEC-18?system=sys-b')
+  await expect(page.getByRole('link', { name: 'All evaluations' })).toHaveAttribute('href', '/evaluations?system=sys-b')
+  expect(reads.length).toBeGreaterThan(0)
+  expect(reads.every((id) => id === 'sys-b')).toBe(true)
+  await page.goto('/evaluations?category=agent-audits&system=sys-a&system=sys-b')
+  await expect(page.getByRole('heading', { name: 'Evaluation link unavailable' })).toBeVisible()
+})
+
+test('completing a workflow input requires confirmation before recording agent output', async ({ page }) => {
+  await installGridFixtures(page)
+  const run = {
+    id: 'w1', status: 'waiting', waitingFor: 'input', currentStep: 'collect',
+    workflowName: 'Release review', version: '1', events: [], chainValid: true,
+    steps: [{ id: 'collect', title: 'Collect records', kind: 'collect', next: [] }],
+  }
+  let submissions = 0
+  await page.route('**/packs/runs**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/steps/collect/agent')) submissions++
+    return route.fulfill({ json: path.endsWith('/runs') ? [run] : run })
+  })
+  await page.goto('/runs?run=w1')
+  await expect(page.getByText(/1 workflow run,/)).toBeVisible()
+  const start = page.getByRole('button', { name: 'Let the agent do this step' })
+  await start.click()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  expect(submissions).toBe(0)
+  await start.click()
+  await page.getByRole('button', { name: 'Confirm and complete step' }).click()
+  await expect.poll(() => submissions).toBe(1)
+})
+
+test('live behaviour checks distinguish the target, runner, judge setup and judge validation', async ({ page }) => {
+  await installGridFixtures(page)
+  const id = 'EV-SEC-01'
+  let mode: 'missing' | 'runner' | 'failed' | 'direct' = 'missing'
+  let launches = 0
+  await page.route('**/api/v1/packs/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/evaluations/' + id)) return route.fulfill({ json: { ...definition, id, judgeNotValidated: true } })
+    if (url.pathname.endsWith('/evaluations/' + id + '/engine')) return route.fulfill({ json: {
+      id, live: 'target', kind: 'llm', fit: 'applies', ways: [{ way: 'calls_system', ready: mode !== 'missing' }], slots: [],
+      params: [{ name: 'context', label: 'Test context', kind: 'text', required: true }],
+    } })
+    if (url.pathname.endsWith('/ai-systems/sys-b/target')) return route.fulfill({ json: {
+      target: mode === 'missing' ? null : { via: mode === 'runner' ? 'runner' : undefined, authReadable: true, testedOk: mode !== 'failed' },
+    } })
+    if (url.pathname.endsWith('/ai-provider')) return route.fulfill({ json: {
+      config: mode === 'missing' ? null : { enabled: true, keyReadable: true, providerName: 'Test judge', testedOk: mode !== 'failed' },
+    } })
+    if (url.pathname.endsWith('/runs') && route.request().method() === 'POST') launches++
+    return route.fallback()
+  })
+  await page.goto('/compliance/evaluations/' + id + '?system=sys-b')
+  const launch = page.getByRole('button', { name: 'Run evaluation' })
+  await expect(page.getByText('Still required · Test context')).toBeVisible()
+  await page.getByLabel('Test context').fill('Review sample answers')
+  await expect(page.getByText('Set a judge model')).toBeVisible()
+  await expect(page.getByText('Connect Grid system B')).toBeVisible()
+  await expect(launch).toBeDisabled()
+
+  mode = 'runner'
+  await page.reload()
+  await expect(page.getByText('fairmind eval run EV-SEC-01 --system sys-b --live --local')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Runner setup' })).toHaveAttribute('href', '/systems/sys-b#target')
+  await page.getByLabel('Test context').fill('Review sample answers')
+  await expect(launch).toBeDisabled()
+
+  mode = 'failed'
+  await page.reload()
+  await expect(page.getByText(/The last target test failed/)).toBeVisible()
+  await expect(page.getByText(/The last provider test failed/)).toBeVisible()
+
+  mode = 'direct'
+  await page.reload()
+  await expect(page.getByText('Judge not validated')).toBeVisible()
+  await expect(page.getByText(/Validate its agreement with human reviewers/)).toBeVisible()
+  await expect(launch).toBeDisabled()
+  await page.getByLabel('Test context').fill('Review sample answers')
+  await expect(launch).toBeEnabled()
+  expect(launches).toBe(0)
+})
