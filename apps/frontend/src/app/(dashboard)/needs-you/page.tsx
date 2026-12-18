@@ -134,7 +134,11 @@ export default function NeedsYouPage() {
                   <div className="fm-inbox-what"><b>{item.title}</b><span>{item.detail}</span></div>
                   <span className="fm-inbox-who">{item.who}</span>
                   <div className="fm-inbox-act">
-                    <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
+                    {item.kind === 'audit' && item.href ? (
+                      <Button label={item.cta ?? 'Open area'} size="sm" variant="primary" href={item.href} />
+                    ) : (
+                      <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
+                    )}
                   </div>
                 </div>
               ))}
