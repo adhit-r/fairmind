@@ -34,6 +34,15 @@ from sqlalchemy.sql import func
 from .connection import Base
 
 
+class PeriodicSweep(Base):
+    """Last successful completion per advisory lock, shared by all replicas."""
+
+    __tablename__ = "periodic_sweeps"
+
+    lock_key = Column(BigInteger, primary_key=True, autoincrement=False)
+    last_success_at = Column(DateTime(timezone=True), nullable=False)
+
+
 def _new_id() -> str:
     return str(uuid.uuid4())
 
@@ -4681,6 +4690,8 @@ class GovernanceEvaluationJob(Base):
     total = Column(Integer, nullable=False, default=0)
     error = Column(Text, nullable=True)
     evidence_id = Column(String, nullable=True)
+    # Nullable for legacy jobs whose executor never promised heartbeats.
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(String, nullable=True)
     created_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
     updated_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())

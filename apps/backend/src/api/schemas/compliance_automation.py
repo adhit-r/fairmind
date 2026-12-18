@@ -5,7 +5,8 @@ Pydantic models for compliance schedule creation, violation tracking,
 and remediation planning APIs.
 """
 
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
+from src.application.services.compliance_schedule_service import schedule_filters
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -52,12 +53,13 @@ class ViolationStatusEnum(str, Enum):
 
 class ScheduleCreateRequest(BaseModel):
     """Request model for creating a compliance schedule"""
+    _validate_filters = field_validator("filters")(schedule_filters)
     framework: FrameworkEnum
     frequency: FrequencyEnum
     recipients: List[EmailStr] = Field(..., description="Email addresses to receive reports")
     filters: Optional[Dict[str, Any]] = Field(
         default={},
-        description="Filtering criteria (model_id, bias_severity, etc.)"
+        description="Registered system ID (model_id) and unresolved bias violation severity (bias_severity)"
     )
     description: Optional[str] = Field(None, description="Human-readable description")
     is_active: bool = Field(default=True, description="Whether schedule is active")
@@ -77,6 +79,7 @@ class ScheduleCreateRequest(BaseModel):
 
 class ScheduleUpdateRequest(BaseModel):
     """Request model for updating a compliance schedule"""
+    _validate_filters = field_validator("filters")(schedule_filters)
     frequency: Optional[FrequencyEnum] = None
     recipients: Optional[List[EmailStr]] = None
     filters: Optional[Dict[str, Any]] = None
@@ -97,7 +100,7 @@ class ScheduleResponse(BaseModel):
     id: str
     framework: FrameworkEnum
     frequency: FrequencyEnum
-    recipients: List[EmailStr]
+    recipients: List[str]
     filters: Dict[str, Any]
     description: Optional[str]
     is_active: bool

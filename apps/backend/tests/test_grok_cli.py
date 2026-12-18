@@ -127,9 +127,9 @@ def test_the_real_cli_loads_none_of_the_developers_hooks_or_mcp_servers(monkeypa
         out = subprocess.run(["grok", "inspect"], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).stdout.decode()
         return {line.strip() for line in out.splitlines() if line.strip().startswith(("Hooks", "MCP Servers"))}
 
-    work = tmp_path / "work"
-    work.mkdir()
-    assert inspect({"PATH": os.environ["PATH"], "HOME": str(developer)}, work) == {"Hooks (2)", "MCP Servers (1)"}
+    # The CLI suppresses hooks in unrelated, untrusted directories. Inspect the
+    # synthetic home itself so the positive control really discovers both files.
+    assert inspect({"PATH": os.environ["PATH"], "HOME": str(developer)}, developer) == {"Hooks (2)", "MCP Servers (1)"}
     with grok_cli._isolated() as (env, cwd, _):
         assert inspect(env, cwd) == {"Hooks (None)", "MCP Servers (None)"}
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -34,8 +35,8 @@ from api.routes.ai_governance import (
     _authenticated_actor,
     _caller_org,
     _enforce_org_scope,
-    _fetch_evidence_records,
-    _fetch_latest_system_approval,
+    _evidence_by_system,
+    _latest_approvals,
     _load_json_value,
     _release_blockers,
     _risk_score,
@@ -48,13 +49,14 @@ from pydantic import BaseModel, Field
 from src.application.services.plan_assignment_service import plan_frameworks
 from src.application.services.clause_map_service import POLICY_CONTROL, _catalogue, clause_map, statement_of_applicability, tracked_requirements
 from src.application.services.decision_seal_service import list_seals
-from src.application.services.system_lifecycle_service import drop_superseded, reopened_since
+from src.application.services.system_lifecycle_service import drop_superseded, reopened_by_system
 from src.application.services.fairness_run_service import (
     point_estimate_status,
     ATTESTABLE_CHECKS,
     ATTESTATION_CONFIDENCE,
     TIERS,
     FairnessRunError,
+    apply_release_decision,
     confirm_attributes,
     effective_tier,
     evaluation_status,
@@ -93,19 +95,6 @@ def _system_row(db: Session, system_id: str) -> Any:
     return row
 
 
-def _environmental_assessed(db: Session, system_id: str) -> Optional[Dict[str, Any]]:
-    """The newest assessment's provenance and confidence, which the gate counts like any other record; None when there is none."""
-    try:
-        row = db.execute(
-            text("SELECT provenance_class, confidence_score, created_at FROM governance_environmental_assessments WHERE system_id = :id ORDER BY created_at DESC LIMIT 1"),
-            {"id": system_id},
-        ).fetchone()
-    except Exception:
-        db.rollback()
-        return None
-    return {"provenance_class": row[0] or "unknown", "confidence": float(row[1] or 0.0), "created_at": row[2]} if row else None
-
-
 DEFAULT_CADENCE_HOURS = 168
 DEFAULT_DRIFT_WINDOW = 3
 WATCH_SOURCE = "fairmind.watch"
@@ -139,11 +128,9 @@ def _approval_blockers(db: Session, system_id: str, gate: Dict[str, Any]) -> Lis
     """What the approval route enforces besides the verdict: env_gate_status, _release_blockers and blocking policy rules."""
     from src.application.services.environmental_service import env_gate_status
 
-    try:
-        env = env_gate_status(db, system_id)
-    except Exception:
-        db.rollback()
-        env = {"blocked": True, "code": "missing_environmental_evidence"}
+    # Missing evidence has its own status. Let lookup errors abort the caller's
+    # transaction so a gate read cannot release its lock or discard earlier reports.
+    env = env_gate_status(db, system_id)
     counts = (_release_blockers(db, system_id) or {}).get("blockers", {})
     findings, tasks = counts.get("openHighOrCriticalFindings", 0), counts.get("activeCriticalTasks", 0)
     out = []
@@ -273,58 +260,128 @@ def _control_evidence(db: Session, system_id: str, records: List[Dict[str, Any]]
     return mapped, by_clause
 
 
-def _gate_payload(db: Session, system_id: str, risk_tier: str, *, with_decision: bool = True) -> Dict[str, Any]:
+@dataclass
+class _GateInputs:
+    records: list[dict]
+    reopened: dict
+    cadence: int
+    metadata: dict
+    stage: str | None
+    with_env: bool
+    assessed: dict | None
+    approval: dict | None
+    last_decision: str | None
+    policy: dict | None
+
+
+def _gate_inputs(db: Session, ids: list[str], *, with_decision: bool = True) -> dict[str, _GateInputs]:
+    """Read the same gate inputs for a single review or for an entire system list."""
+    from src.application.services.environmental_service import environmental_gate_enabled
+    from src.application.services.policy_service import PolicyService
+
+    if not ids:
+        return {}
+    systems = db.execute(text(
+        "SELECT s.id, s.org_id, s.metadata_json, s.lifecycle_stage, m.cadence_hours "
+        "FROM governance_ai_systems s LEFT JOIN governance_monitoring_policies m ON m.system_id = s.id "
+        "WHERE s.id = ANY(:ids)"
+    ), {"ids": ids}).all()
+    by_org: dict[str, list[str]] = {}
+    for row in systems:
+        if row.org_id:
+            by_org.setdefault(row.org_id, []).append(row.id)
+    policies = {}
+    environmental_ids = []
+    for org, members in by_org.items():
+        policies.update(PolicyService(db).release_checks(org, members))
+        if environmental_gate_enabled(db, org):
+            environmental_ids.extend(members)
+    assessed = {}
+    if environmental_ids:
+        for row in db.execute(text(
+            "SELECT DISTINCT ON (system_id) system_id, provenance_class, confidence_score, created_at "
+            "FROM governance_environmental_assessments WHERE system_id = ANY(:ids) "
+            "ORDER BY system_id, created_at DESC, id DESC"
+        ), {"ids": environmental_ids}):
+            assessed[row.system_id] = {
+                "provenance_class": row.provenance_class or "unknown",
+                "confidence": float(row.confidence_score or 0), "created_at": row.created_at,
+            }
+    enabled = set(environmental_ids)
+    reopened = reopened_by_system(db, ids)
+    evidence = _evidence_by_system(db, ids)
+    approvals, decisions = {}, {}
+    if with_decision:
+        approvals = _latest_approvals(db, ids, reopened)
+        decisions = dict(db.execute(text(
+            "SELECT DISTINCT ON (entity_id) entity_id, status FROM governance_approval_requests "
+            "WHERE entity_type = 'ai_system' AND entity_id = ANY(:ids) AND status IN ('approved', 'rejected') "
+            "ORDER BY entity_id, created_at DESC, id DESC"
+        ), {"ids": ids}).all())
+    return {
+        row.id: _GateInputs(
+            records=evidence[row.id], reopened=reopened[row.id],
+            cadence=row.cadence_hours if row.cadence_hours is not None else DEFAULT_CADENCE_HOURS,
+            metadata=_load_json_value(row.metadata_json, {}), stage=row.lifecycle_stage,
+            with_env=row.id in enabled, assessed=assessed.get(row.id),
+            approval=approvals.get(row.id), last_decision=decisions.get(row.id), policy=policies.get(row.id),
+        ) for row in systems
+    }
+
+
+def _gate_payload(
+    db: Session, system_id: str, risk_tier: str, *, with_decision: bool = True,
+    summary: bool = False, inputs: _GateInputs | None = None,
+) -> Dict[str, Any]:
     """The release gate; ``with_decision=False`` reads the evidence alone, as the reviewer deciding a request needs it.
 
     The verdict is computed on the effective tier: the suggested tier while a lower confirmed tier awaits a
     second person. ``explain`` and ``path`` say why the verdict is what it is and what would move it.
     """
-    reopened = reopened_since(db, system_id)
-    on_file = _fetch_evidence_records(db, system_id)
+    if inputs is None:
+        inputs = _gate_inputs(db, [system_id], with_decision=with_decision).get(system_id)
+        if inputs is None:
+            raise HTTPException(status_code=404, detail="AI system not found")
+    reopened, on_file = inputs.reopened, inputs.records
     records = drop_superseded(on_file, {k: at for k, (at, _) in reopened.items()})
     kept = {id(r) for r in records}
     # an evaluation run goes stale at any material change, so its check is reopened by the newest one
     stale_runs = {gate_check(r) for r in on_file if evaluation_status(r) and id(r) not in kept}
     newest_change = max(reopened.values()) if reopened else None
-    cadence = _monitoring_policy(db, system_id)["cadenceHours"]
-    applicability, stage = _system_applicability(db, system_id)
+    reopened_by = {key: number for key, (_, number) in reopened.items()}
+    if newest_change:
+        for key in stale_runs:
+            if key:
+                reopened_by.setdefault(key, newest_change[1])
+    cadence, stage = inputs.cadence, inputs.stage
+    raw = inputs.metadata.get("applicability")
+    applicability = raw if isinstance(raw, dict) else None
     tier = effective_tier(risk_tier, applicability)
-    from src.application.services.environmental_service import system_environmental_gate_enabled
-
-    from api.routes.system_targets import _row as _target_row
-
-    with_env = system_environmental_gate_enabled(db, system_id)
-    assessed = _environmental_assessed(db, system_id) if with_env else None
+    with_env, assessed = inputs.with_env, inputs.assessed
     if assessed and "environmental" in reopened and not drop_superseded([{"evidenceType": "environmental", "createdAt": assessed["created_at"]}], {"environmental": reopened["environmental"][0]}):
         assessed = None  # assessed before the change that reopened it
-    approval = decided = None
-    if with_decision:
-        approval = _fetch_latest_system_approval(db, system_id)
-        decided = db.execute(
-            text("SELECT status FROM governance_approval_requests WHERE entity_type = 'ai_system' AND entity_id = :id AND status IN ('approved', 'rejected') ORDER BY created_at DESC LIMIT 1"),
-            {"id": system_id},
-        ).fetchone()
+    approval = inputs.approval if with_decision else None
     gate = release_gate(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence,
-        approval_status=approval["status"] if approval else "not_requested", last_decision=decided[0] if decided else None,
-        include_environmental=with_env,
+        include_environmental=with_env, reopened_by=reopened_by,
     )
     gate["reasons"] += tier_reasons(risk_tier, applicability)
-    for check in gate["checks"]:
-        change = reopened.get(check["key"]) or (newest_change if check["key"] in stale_runs else None)
-        if change and check["state"] == "open":
-            check["reopenedBy"] = change[1]
-            gate["reasons"].append(f"Change {change[1]} reopened {check['label'].lower()}")
-    _apply_policy_rules(db, system_id, gate)
-    _apply_prohibited_screen(db, system_id, gate)
+    _apply_policy_rules(inputs.policy, gate)
+    _apply_prohibited_screen(inputs.metadata, gate)
+    if with_decision:
+        apply_release_decision(gate, approval["status"] if approval else "not_requested", inputs.last_decision)
     gate["systemId"] = system_id
     gate["riskTier"] = risk_tier
+    if summary:  # Same verdict, without simulations and framework mapping for each list row.
+        return gate
     gate["explain"] = gate_explain(risk_tier, applicability, include_environmental=with_env)
+    from api.routes.system_targets import _row as _target_row
+
     has_target = _target_row(db, system_id) is not None
     from api.routes.agent_traces import has_decision_runs, has_live_runs  # function-level: that router imports packs, which imports this one
     gate["path"] = path_forward(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence, lifecycle_stage=stage,
-        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env,
+        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env, reopened_by=reopened_by,
         model_target=has_target, live_runs=has_live_runs(db, system_id),
         decision_runs=has_target and has_decision_runs(db, system_id),
     )
@@ -350,11 +407,12 @@ def _gate_payload(db: Session, system_id: str, risk_tier: str, *, with_decision:
     return gate
 
 
-def _apply_prohibited_screen(db: Session, system_id: str, gate: Dict[str, Any]) -> None:
+def _apply_prohibited_screen(metadata: dict, gate: Dict[str, Any]) -> None:
     """An Art 5 screen that indicates a prohibited practice holds the verdict at no go until a person records a clearance."""
     from src.application.services import prohibited_screen_store as screen_store
 
-    state = screen_store.blocking_state(screen_store.read(db, system_id))
+    screen = metadata.get(screen_store.KEY)
+    state = screen_store.blocking_state(screen if isinstance(screen, dict) else None)
     gate["prohibitedScreen"] = {"blocking": state}
     if state:
         gate["reasons"].insert(0, screen_store.gate_reason(state))
@@ -362,12 +420,8 @@ def _apply_prohibited_screen(db: Session, system_id: str, gate: Dict[str, Any]) 
             gate["verdict"] = "no_go"
 
 
-def _apply_policy_rules(db: Session, system_id: str, gate: Dict[str, Any]) -> None:
+def _apply_policy_rules(check: dict | None, gate: Dict[str, Any]) -> None:
     """Fold the org's published policy rules into the gate: a failing blocking rule is no go, a warning is conditional."""
-    from src.application.services.policy_service import PolicyService
-
-    row = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
-    check = PolicyService(db).release_check(row[0], system_id) if row and row[0] else None
     gate["policy"] = check or {"blocking": [], "warnings": []}
     describe = lambda r: f"Policy rule '{r['ruleTitle']}' ({r['policyName']}) fails"  # noqa: E731
     if gate["policy"]["blocking"]:
@@ -675,9 +729,10 @@ def get_estate_gates(
 ):
     """The release gate of every system in the caller's org: verdict, confidence and checks, without explain and path."""
     out = []
-    # ponytail: N gate computations (~10 queries each); precompute on evidence write if estates pass ~100 systems.
-    for row in _org_systems(db, http):
-        gate = _gate_payload(db, row.id, row.risk_tier)
+    rows = _org_systems(db, http)
+    inputs = _gate_inputs(db, [r.id for r in rows])
+    for row in rows:
+        gate = _gate_payload(db, row.id, row.risk_tier, summary=True, inputs=inputs[row.id])
         out.append({
             "systemId": row.id, "verdict": gate["verdict"], "confidence": gate["confidence"], "band": gate["band"], "approvalStatus": gate["approvalStatus"],
             "checks": [{k: v for k, v in c.items() if k != "detail"} for c in gate["checks"]],

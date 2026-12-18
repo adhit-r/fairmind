@@ -1,0 +1,27 @@
+name: Notifier
+
+# The desktop notifier builds on a macOS runner, which can sit queued until GitHub cancels it. It lives outside
+# Tests so a queued macOS job cannot hold back a server release (publish-release.sh waits for Tests to pass).
+on:
+  pull_request:
+    paths: [ "apps/notifier/**", ".github/workflows/notifier.yml" ]
+  push:
+    branches: [ main ]
+    paths: [ "apps/notifier/**", ".github/workflows/notifier.yml" ]
+
+permissions:
+  contents: read
+
+jobs:
+  notifier:
+    # macOS: the tray-icon crate needs GTK headers on Linux, and macOS runners ship cargo.
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/notifier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tests
+        run: cargo test --locked
+

@@ -1,4 +1,4 @@
-"""Native PostgreSQL 14 adversarial contracts for verified Passport V2 admission.
+"""Native PostgreSQL 14 or 18 adversarial contracts for verified Passport V2 admission.
 
 The suite provisions one isolated schema from the production migration chain
 and gives every test its own UUID-scoped organization graph.  It intentionally
@@ -57,7 +57,7 @@ from tests.pg import ORM_COLUMNS_AFTER_PARTIAL_CHAIN
 POSTGRES_URL = os.getenv("FAIRMIND_TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(
     not POSTGRES_URL,
-    reason="requires FAIRMIND_TEST_POSTGRES_URL pointing to disposable PostgreSQL 14",
+    reason="requires FAIRMIND_TEST_POSTGRES_URL pointing to disposable PostgreSQL 14 or 18",
 )
 
 MIGRATIONS = Path(__file__).parents[1] / "migrations"
@@ -181,9 +181,9 @@ def postgres_session_factory():
     schema_name = f"fairmind_verified_admission_{uuid.uuid4().hex}"
     migration_connection = psycopg2.connect(POSTGRES_URL)
     try:
-        if migration_connection.server_version // 10000 != 14:
+        if migration_connection.server_version // 10000 not in (14, 18):
             pytest.fail(
-                "verified admission native suite requires PostgreSQL 14; "
+                "verified admission native suite requires PostgreSQL 14 or 18; "
                 f"server_version={migration_connection.server_version}"
             )
         with migration_connection.cursor() as cursor:

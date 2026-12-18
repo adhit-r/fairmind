@@ -158,6 +158,8 @@ class ComplianceSchedule(Base):
     frequency = Column(String, nullable=False) # "daily", "weekly", "monthly"
     recipients = Column(JSON, nullable=False)  # List of email strings
     filters = Column(JSON, default=dict)       # Filtering criteria for the report
+    description = Column(Text, nullable=True)
+    updated_at = Column(DateTime, nullable=True)
     last_run = Column(DateTime, nullable=True)
     next_run = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)

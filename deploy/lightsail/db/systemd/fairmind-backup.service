@@ -1,5 +1,5 @@
 [Unit]
-Description=Dump the FairMind Postgres
+Description=Dump FairMind PostgreSQL and verify the remote copy
 Wants=network-online.target
 After=network-online.target docker.service
 

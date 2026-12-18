@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore and verify FairMind application files on an isolated host
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/restore-drill
+EnvironmentFile=/home/ubuntu/volume-backup.env
+ExecStart=/usr/bin/python3 volume_backup.py verify
+PrivateTmp=true
+TimeoutStartSec=1800

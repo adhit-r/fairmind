@@ -185,6 +185,8 @@ type MockOptions = {
   savedReports?: Array<Record<string, unknown>>
   secondSavedReports?: Array<Record<string, unknown>>
   initialApprovalRequest?: Record<string, unknown>
+  approvalVerdict?: 'conditional_go' | 'go' | 'no_go'
+  pastApprovalRequests?: Record<string, unknown>[]
   firstApprovalDelayMs?: number
   refreshApprovalDelayMs?: number
   secondApprovalDelayMs?: number
@@ -549,9 +551,8 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
       return fulfillJson(route, { systemId: system.id, request: approvalRequest, decisions: approvalDecisions })
     }
     if (path === '/api/v1/ai-governance/approval-requests') {
-      return fulfillJson(route, approvalRequest
-        ? [{ ...approvalRequest, entity_type: 'ai_system', entity_id: system.id, updatedAt: approvalRequest.createdAt }]
-        : [])
+      const requests = [...(approvalRequest ? [approvalRequest] : []), ...(options.pastApprovalRequests ?? [])]
+      return fulfillJson(route, requests.map((r) => ({ ...r, entity_type: 'ai_system', entity_id: system.id, updatedAt: r.createdAt })))
     }
     if (path === '/api/v1/ai-governance/approval/system/system-2') {
       if (options.secondApprovalDelayMs) {
@@ -571,6 +572,7 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
     if (path === '/api/v1/ai-governance/approval-requests/approval-1/decision' && request.method() === 'POST') {
       const decision = request.postDataJSON()
       approvalDecisions = [...approvalDecisions, {
+        id: 'decision-1',
         decision: decision.decision,
         notes: decision.notes,
         decidedBy: decision.decided_by,
@@ -624,6 +626,16 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
     }
 
     // The system file: the record itself; every other part of the file is absent, as for a system with nothing recorded.
+    if ((options.initialApprovalRequest || options.approvalVerdict) && path === '/api/v1/ai-governance/systems/system-1/gate') {
+      const priorRejection = approvalRequest?.status === 'pending' && options.pastApprovalRequests?.[0]?.status === 'rejected'
+      const verdict = options.approvalVerdict ?? 'conditional_go'
+      return fulfillJson(route, {
+        systemId: system.id, verdict: priorRejection ? 'no_go' : verdict, reviewVerdict: priorRejection ? verdict : undefined,
+        confidence: 0.76, band: 'measured',
+        approvalStatus: approvalRequest?.status ?? 'not_requested', reasons: ['Review monitoring cadence'], checks: [],
+        proven: 3, attested: 1, open: 0, failing: 0,
+      })
+    }
     if (path === `/api/v1/ai-governance/systems/${system.id}`) return fulfillJson(route, system)
     if (path.startsWith(`/api/v1/ai-governance/systems/${system.id}/`)) return fulfillJson(route, { detail: 'Not found' }, 404)
     if (path === `/api/v1/packs/ai-systems/${system.id}/traces/summary`) return fulfillJson(route, null)
@@ -1100,47 +1112,245 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await expect(page).toHaveURL(/\/findings$/)
 })
 
-test('decides a release approval request from the Decisions page', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    initialApprovalRequest: { id: 'approval-1', status: 'pending', requested_by: 'model-owner@acme.test', createdAt: '2026-07-17T13:00:00Z' },
-  })
+const pending = { id: 'approval-1', status: 'pending', requested_by: 'model-owner@acme.test', createdAt: '2026-07-17T13:00:00Z' }
+const rejected = { ...pending, id: 'approval-0', status: 'rejected', createdAt: '2026-07-16T13:00:00Z' }
+const decisionUrl = '/systems/system-1?decide=approval-1'
 
+test('keeps a rejected request read-only even when another request is pending for that system', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [rejected] })
+  await page.route('**/approval-requests/approval-0/decisions**', (route) => fulfillJson(route, [
+    { id: 'd-1', request_id: rejected.id, decision: 'rejected', notes: 'Earlier review', createdAt: rejected.createdAt },
+  ]))
   await page.goto('/decisions')
+  await page.getByRole('radio', { name: /Rejected 1/ }).click()
   await page.getByRole('button', { name: /Claims Review Agent/ }).click()
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await expect(approval).toContainText('Pending')
-  await expect(approval.getByRole('button', { name: 'Approve request' })).toBeVisible()
-  await expect(approval.getByRole('button', { name: 'Reject request' })).toBeVisible()
-  await approval.getByRole('button', { name: 'Approve request' }).click()
-  await expect(approval).toContainText('Approved')
+  const drawer = page.getByRole('dialog', { name: /Decision for/ })
+  await expect(drawer).toContainText('Earlier review')
+  await expect(drawer.getByRole('region', { name: 'Approval decision' })).toHaveCount(0)
+  await expect(drawer.getByRole('link', { name: 'Review and decide' })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: /Approve request|Reject request|Request a new decision/ })).toHaveCount(0)
 })
 
-test('submits a new approval request from the Decisions page and keeps it read-only for viewers', async ({ page }) => {
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    initialApprovalRequest: { id: 'approval-0', status: 'rejected', requested_by: 'model-owner@acme.test', createdAt: '2026-07-16T13:00:00Z' },
+test('reviews the selected pending request on the system file and records the reviewer’s conditions', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.goto('/decisions')
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  const link = page.getByRole('link', { name: 'Review and decide' })
+  await expect(link).toHaveAttribute('href', decisionUrl)
+  await link.click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  const approve = form.getByRole('button', { name: 'Approve release' })
+  await expect(approve).toBeDisabled()
+  await form.getByRole('textbox', { name: /Conditions/ }).fill('   ')
+  await expect(approve).toBeDisabled()
+  await form.getByRole('textbox', { name: /Conditions/ }).fill('Monitor outcomes weekly.')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/approval-requests/'))
+  await approve.click()
+  const request = await sent
+  expect(new URL(request.url()).pathname).toMatch(/approval-requests\/approval-1\/decision$/)
+  expect(request.postDataJSON()).toEqual({ decision: 'approved', notes: 'Monitor outcomes weekly.' })
+  await expect(form).toBeHidden()
+  await page.goBack()
+  await expect(page.getByRole('radio', { name: 'Pending 0' })).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'Approved 1' })).toBeVisible()
+})
+
+test('requires conditions for a resubmission while the previous rejection holds the release at no go', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [rejected], approvalVerdict: 'conditional_go' })
+  await page.goto('/systems/system-1')
+  const overview = page.getByRole('region', { name: 'Release overview' })
+  await expect(overview).toContainText('No go')
+  await page.getByRole('button', { name: 'Decide', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form).toContainText('Request approval-1 · Conditional go')
+  await expect(form).toContainText('The previous rejection keeps the release at no go')
+  const approve = form.getByRole('button', { name: 'Approve release' })
+  const conditions = form.getByRole('textbox', { name: /Conditions/ })
+  await conditions.fill('   ')
+  await expect(approve).toBeDisabled()
+  await conditions.fill('Repeat the audit monthly.')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/approval-requests/approval-1/decision'))
+  await approve.click()
+  expect((await sent).postDataJSON()).toEqual({ decision: 'approved', notes: 'Repeat the audit monthly.' })
+  await expect(form).toBeHidden()
+  await expect(overview).toContainText('Conditional go')
+})
+
+test('lets a built-in editor review a pending request without explicit permissions', async ({ page }) => {
+  await mockWorkbench(page, { role: 'editor', permissions: [], initialApprovalRequest: pending, approvalVerdict: 'go' })
+  await page.goto('/decisions')
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  await page.getByRole('link', { name: 'Review and decide' }).click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form.getByRole('button', { name: 'Approve release' })).toBeEnabled()
+})
+
+test('does not open the newer pending request from an obsolete review link', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.goto('/systems/system-1?decide=approval-0')
+  await expect(page.getByText('This request is no longer pending.')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Release decision' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Decide', exact: true })).toHaveCount(0)
+})
+
+test('blocks a replaced request before sending a decision and keeps the new request separate', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  const decisions: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/approval-requests/')) decisions.push(r.url())
+  })
+  await page.goto(decisionUrl)
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form).toBeVisible()
+  await page.route('**/approval/system/system-1**', (route) => fulfillJson(route, {
+    systemId: system.id, request: { ...pending, id: 'approval-2' }, decisions: [],
+  }))
+  await form.getByRole('button', { name: 'Reject' }).click()
+  await expect(page.getByText('This request is no longer pending.')).toBeVisible()
+  expect(decisions).toEqual([])
+  await expect(page.getByRole('button', { name: 'Approve release' })).toHaveCount(0)
+})
+
+test('keeps the register and direct decision links read-only for viewers', async ({ page }) => {
+  await mockWorkbench(page, { role: 'viewer', permissions: ['model:read'], initialApprovalRequest: pending })
+  await page.goto('/decisions')
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  const drawer = page.getByRole('dialog', { name: /Decision for/ })
+  await expect(drawer).toContainText('Pending')
+  await expect(drawer.getByRole('link', { name: 'Review and decide' })).toHaveCount(0)
+  await page.goto(decisionUrl)
+  await expect(page.getByRole('heading', { level: 1, name: system.name })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Release decision' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Decide', exact: true })).toHaveCount(0)
+})
+
+test('keeps a no-go approval blocked but allows a rejection with the reviewer’s notes', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, approvalVerdict: 'no_go' })
+  await page.goto(decisionUrl)
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form.getByRole('button', { name: 'Approve release' })).toBeDisabled()
+  await form.getByRole('textbox', { name: /Notes/ }).fill('  Resolve missing evidence.  ')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/approval-requests/'))
+  await form.getByRole('button', { name: 'Reject' }).click()
+  expect((await sent).postDataJSON()).toEqual({ decision: 'rejected', notes: 'Resolve missing evidence.' })
+  await expect(form).toBeHidden()
+  await expect(page).toHaveURL(/\/systems\/system-1$/)
+  await expect(page.getByRole('button', { name: 'Request a new decision' })).toBeVisible()
+})
+
+test('allows a fresh release request on the system after a material change', async ({ page }) => {
+  await mockWorkbench(page, { approvalVerdict: 'go', pastApprovalRequests: [{ ...rejected, status: 'approved' }] })
+  await page.goto('/systems/system-1')
+  await page.getByRole('button', { name: 'Request release decision' }).click()
+  await page.getByRole('button', { name: 'Decide', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Release decision' })).toContainText('approval-1')
+})
+
+test('retains conditions after a failed preflight without posting a decision', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.goto(decisionUrl)
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  const notes = form.getByRole('textbox', { name: /Conditions/ })
+  await notes.fill('Run daily checks.')
+  const posts: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/approval-requests/')) posts.push(r.url())
+  })
+  await page.route('**/approval/system/system-1**', (route) => fulfillJson(route, { detail: 'Unavailable' }, 400))
+  await form.getByRole('button', { name: 'Approve release' }).click()
+  await expect(form).toContainText('Could not verify the current request')
+  await expect(notes).toHaveValue('Run daily checks.')
+  expect(posts).toEqual([])
+})
+
+test('refreshes the selected request when the server reports a concurrent decision', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.route('**/approval-requests/approval-1/decision**', async (route) => {
+    await page.route('**/approval/system/system-1**', (route) => fulfillJson(route, {
+      systemId: system.id, request: { ...pending, status: 'rejected' }, decisions: [],
+    }))
+    await fulfillJson(route, { detail: 'Already decided' }, 409)
+  })
+  await page.goto(decisionUrl)
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await form.getByRole('button', { name: 'Reject' }).click()
+  await expect(page.getByText('This request is no longer pending.')).toBeVisible()
+  await expect(form).toBeHidden()
+})
+
+test('withholds review when the gate and the current request disagree', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.route('**/systems/system-1/gate**', (route) => fulfillJson(route, {
+    systemId: system.id, verdict: 'go', approvalStatus: 'rejected', reasons: [], checks: [],
+  }))
+  await page.goto(decisionUrl)
+  await expect(page.getByText('Could not verify this request')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Release decision' })).toHaveCount(0)
+})
+
+for (const source of ['approval-requests', 'systems']) {
+  test(`Decisions withholds counts and actions until ${source} recovers`, async ({ page }) => {
+    await mockWorkbench(page, { initialApprovalRequest: pending })
+    const path = new RegExp(`/ai-governance/${source}([?].*)?$`)
+    await page.route(path, (route) => fulfillJson(route, { detail: 'Read failed' }, 400))
+    await page.goto('/decisions')
+    await expect(page.getByText('Decisions could not load')).toBeVisible()
+    await expect(page.getByRole('radio', { name: /Not requested/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Request release decision/ })).toHaveCount(0)
+    await page.unroute(path)
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByRole('radio', { name: 'Not requested 1' })).toBeVisible()
+    await expect(page.getByRole('radio', { name: 'Pending 1' })).toBeVisible()
+  })
+}
+
+test('does not show another request’s history or seals while its own history loads', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [rejected] })
+  await page.route('**/approval-requests/approval-0/decisions**', (route) => fulfillJson(route, [
+    { id: 'd-1', request_id: rejected.id, decision: 'rejected', notes: 'Earlier review', createdAt: rejected.createdAt },
+  ]))
+  await page.route('**/systems/system-1/seals**', (route) => fulfillJson(route, [
+    { id: 'seal', requestId: rejected.id, decision: 'rejected', chainHead: 'abc123', createdAt: rejected.createdAt, verification: { status: 'intact' }, evidenceCount: 3 },
+  ]))
+  let release!: () => void
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/approval-requests/approval-1/decisions**', async (route) => {
+    await wait
+    return fulfillJson(route, [])
   })
   await page.goto('/decisions')
-  await page.getByRole('radio', { name: /Rejected/ }).click()
-  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
-  const approval = page.getByRole('region', { name: 'Approval decision' })
-  await approval.getByRole('button', { name: 'Request a new decision' }).click()
-  await expect(approval).toContainText('Pending')
-  await expect(page.getByRole('radio', { name: /Pending/ })).toBeChecked()
+  await page.getByRole('radio', { name: /Rejected 1/ }).click()
+  const row = page.getByRole('button', { name: /Claims Review Agent/ })
+  await row.click()
+  const drawer = page.getByRole('dialog', { name: /Decision for/ })
+  await expect(drawer).toContainText('Earlier review')
+  await expect(drawer).toContainText('abc123')
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await page.getByRole('radio', { name: /Pending 1/ }).click()
+  await row.click()
+  try {
+    await expect(drawer).toContainText('Pending')
+    await expect(drawer).not.toContainText('Earlier review')
+    await expect(drawer).not.toContainText('abc123')
+  } finally {
+    release()
+  }
+  await expect(drawer).toContainText('No decision has been recorded')
+})
 
-  await page.unroute('**/api/proxy/**')
-  await mockWorkbench(page, {
-    initiallyAssigned: true,
-    role: 'viewer',
-    permissions: ['model:read'],
-    initialApprovalRequest: { id: 'approval-1', status: 'pending', requested_by: 'model-owner@acme.test', createdAt: '2026-07-17T13:00:00Z' },
+test('shares system and approval reads between the register and the dashboard queue', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  const reads: string[] = []
+  page.on('request', (r) => {
+    const pathname = new URL(r.url()).pathname
+    if (pathname.endsWith('/ai-governance/systems') || pathname.endsWith('/ai-governance/approval-requests')) {
+      reads.push(pathname.split('/').at(-1)!)
+    }
   })
-  await page.reload()
-  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
-  const readOnly = page.getByRole('region', { name: 'Approval decision' })
-  await expect(readOnly).toContainText('Read-only access')
-  await expect(readOnly.getByRole('button', { name: 'Approve request' })).toHaveCount(0)
+  await page.goto('/decisions')
+  await expect(page.getByRole('button', { name: /Claims Review Agent/ })).toBeVisible()
+  expect(reads.sort()).toEqual(['approval-requests', 'systems'])
 })
 
 test('lists systems with no release decision and requests one from Decisions', async ({ page }) => {

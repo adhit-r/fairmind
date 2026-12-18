@@ -211,10 +211,9 @@ test('disabled run child gate renders no preview data and makes no v2 request', 
 
   await expect(page.getByRole('heading', { name: 'Assurance run preview disabled' })).toBeVisible()
   await systemResponseCompleted
-  // The lifecycle shell names the active system in its breadcrumb.
-  await expect(page.getByRole('link', { name: 'System file' })).toHaveAttribute('href', '/systems/system-1')
-  await expect(page.getByText('Decisioning Agent', { exact: true }).first()).toBeVisible()
-  await page.waitForTimeout(250)
+  // The run header names the active system even when the preview is disabled.
+  await expect(page.getByRole('link', { name: 'System: Decisioning Agent' })).toHaveAttribute('href', '/systems/system-1')
+  await expect(page.getByRole('region', { name: 'Evidence trust state' })).toHaveCount(0)
   expect(v2Requests).toEqual([])
 })
 

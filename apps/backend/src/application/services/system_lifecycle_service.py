@@ -15,7 +15,7 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import Row, text
 from sqlalchemy.orm import Session
 
 from src.application.services.fairness_run_service import GATE_CHECKS, _record_time, evaluation_status, gate_check
@@ -33,6 +33,11 @@ PART_KEYS = tuple(p[0] for p in PARTS)
 _CHECK_ORDER = [c[0] for c in GATE_CHECKS]
 
 REASONS = ("replaced", "not_needed", "failed_review", "rule_changed")
+
+ACTIVE_REMEDIATION_STATUSES = ("open", "in_progress", "blocked", "ready_for_retest")
+CLOSED_RISK_STATUSES = ("accepted", "closed", "resolved", "mitigated")
+# Seals include these decisions, but they are not evidence of a control and do not advance the lifecycle.
+RECORD_ONLY_EVIDENCE_TYPES = {"applicability_decision", "applicability_override_accepted", "risk_acceptance", "scope_decision"}
 
 # key, label, who checks it, column on the retire screen. "fairmind" tasks are worked out from records; the
 # rest a named person confirms. Nothing here is ticked unless a record or a person says so.
@@ -102,17 +107,63 @@ def list_changes(db: Session, system_id: str) -> List[Any]:
 
 def reopened_since(db: Session, system_id: str) -> Dict[str, Tuple[datetime, int]]:
     """Per check, the time and number of the newest change that reopened it."""
-    out: Dict[str, Tuple[datetime, int]] = {}
+    return reopened_by_system(db, [system_id])[system_id]
+
+
+def reopened_by_system(db: Session, ids: List[str]) -> Dict[str, Dict[str, Tuple[datetime, int]]]:
+    out: Dict[str, Dict[str, Tuple[datetime, int]]] = {sid: {} for sid in ids}
     rows = db.execute(
-        text("SELECT number, reopens_json, created_at FROM governance_system_changes WHERE system_id = :id AND material ORDER BY number"),
-        {"id": system_id},
-    ).fetchall()
-    for number, reopens_json, created_at in rows:
+        text("SELECT system_id, number, reopens_json, created_at FROM governance_system_changes "
+             "WHERE system_id = ANY(:ids) AND material ORDER BY number"),
+        {"ids": ids},
+    )
+    for sid, number, reopens_json, created_at in rows:
         at = _parse(created_at)
         if at:
             for check in json.loads(reopens_json or "[]"):
-                out[check] = (at, number)
+                out[sid][check] = (at, number)
     return out
+
+
+def current_approval_rows(
+    db: Session, ids: list[str], reopened: dict[str, dict[str, tuple[datetime, int]]] | None = None,
+) -> dict[str, Row]:
+    """Only the newest request can be acted on. A material change invalidates an earlier approval."""
+    rows = db.execute(
+        text(
+            "SELECT DISTINCT ON (entity_id) id, workflow_id, entity_type, entity_id, requested_by, status, "
+            "current_step, decision_notes, created_at, updated_at, decided_at FROM governance_approval_requests "
+            "WHERE entity_type = 'ai_system' AND entity_id = ANY(:ids) "
+            "ORDER BY entity_id, created_at DESC, id DESC"
+        ), {"ids": ids},
+    ).all()
+    if reopened is None:
+        approved = [row.entity_id for row in rows if row.status == "approved"]
+        reopened = reopened_by_system(db, approved) if approved else {}
+    current = {}
+    for row in rows:
+        if row.status == "approved":
+            changes = reopened[row.entity_id]
+            decided_at = _parse(row.decided_at or row.updated_at)
+            if changes and (not decided_at or any(at >= decided_at for at, _ in changes.values())):
+                continue
+        current[row.entity_id] = row
+    return current
+
+
+def lifecycle_stage(
+    stored: str | None, approval: str | None, *, needs_remediation: bool, has_risk_or_evidence: bool,
+) -> str:
+    """Derive the stage from live facts, independently of the policy verdict."""
+    if stored == "retired":
+        return "retired"
+    if approval == "approved":
+        return "operate"
+    if needs_remediation:
+        return "remediate"
+    if has_risk_or_evidence or approval in ("pending", "rejected"):
+        return "govern"
+    return stored or "onboard"
 
 
 def drop_superseded(records: List[Dict[str, Any]], since: Dict[str, datetime]) -> List[Dict[str, Any]]:
@@ -147,7 +198,7 @@ def record_change(
 ) -> Dict[str, Any]:
     from src.infrastructure.db.database.governance_models import _new_id
 
-    current = db.execute(text("SELECT version FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
+    current = db.execute(text("SELECT version FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id}).fetchone()
     number = (db.execute(text("SELECT COALESCE(MAX(number), 0) FROM governance_system_changes WHERE system_id = :id"), {"id": system_id}).scalar() or 0) + 1
     reopened = reopens(parts, include_environmental)
     values = {
@@ -195,17 +246,14 @@ def get_retirement(db: Session, system_id: str) -> Optional[Any]:
 
 def computed_tasks(db: Session, system_id: str, org_id: Optional[str], reason: Optional[str], replaced_by: Optional[str]) -> Dict[str, Optional[bool]]:
     """The tasks FairMind works out from records. None means the task does not apply."""
-    pending = db.execute(
-        text("SELECT 1 FROM governance_approval_requests WHERE entity_type = 'ai_system' AND entity_id = :id AND status = 'pending' LIMIT 1"),
-        {"id": system_id},
-    ).fetchone()
+    current = current_approval_rows(db, [system_id]).get(system_id)
     replacement: Optional[bool] = None
     if reason == "replaced":
         replacement = bool(replaced_by) and replaced_by != system_id and bool(db.execute(
             text("SELECT 1 FROM governance_ai_systems WHERE id = :r AND org_id = :org AND COALESCE(lifecycle_stage, '') <> 'retired'"),
             {"r": replaced_by, "org": org_id},
         ).fetchone())
-    return {"no_pending": pending is None, "replacement": replacement}
+    return {"no_pending": current is None or current.status != "pending", "replacement": replacement}
 
 
 def verify_chain(db: Session, system_id: str) -> Dict[str, Any]:

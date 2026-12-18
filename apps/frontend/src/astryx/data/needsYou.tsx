@@ -7,7 +7,8 @@ import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
-import { useApprovalRequests, useSystemRecords } from '@/astryx/data/approvals'
+import { useSystemContext } from '@/components/workflow/SystemContext'
+import { reviewHref, useApprovalRequests } from '@/astryx/data/approvals'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
 import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
@@ -39,6 +40,7 @@ export interface Item {
 }
 
 interface NeedsYou {
+  approvals: ReturnType<typeof useApprovalRequests>
   items: Item[]
   reportAssignments: Resource<ReviewAssignment[]>
   total: number | undefined
@@ -86,7 +88,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const { selectedOrg } = useOrg()
   const orgId = selectedOrg?.id ?? null
   const approvals = useApprovalRequests()
-  const records = useSystemRecords()
+  const { records, loading: systemsLoading, error: systemsError, refreshSystems } = useSystemContext()
   const waiting = useWaitingRuns()
   const plan = usePlan()
   const policies = usePolicyResource<Policy[]>(orgId, '')
@@ -101,15 +103,14 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       if (error || (!loading && !Array.isArray(data))) errors.push(`${name}: ${error || 'Incomplete response'}`)
       return !error && Array.isArray(data) ? data : []
     }
-    const systemRows = itemsFrom('System register', records.data, records.error, records.loading)
+    const systemRows = itemsFrom('System register', records, systemsError, systemsLoading)
     const names = new Map(systemRows.map((s) => [s.id, s.name]))
     const planLoading = !plan.data && !plan.error
     const tasks = plan.data?.status === 'discovery' ? [] : plan.data?.tasks
     const out: Item[] = []
     for (const r of itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)) {
-      // Approval requests are not org-scoped yet; keep only this estate's systems.
       if (r.status !== 'pending' || !names.has(r.entity_id)) continue
-      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: `/systems/${encodeURIComponent(r.entity_id)}?decide` })
+      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: reviewHref(r.entity_id, r.id) })
     }
     for (const run of itemsFrom('Workflow runs', waiting.data, waiting.error, waiting.loading)) {
       const approval = run.waitingFor === 'approval'
@@ -148,8 +149,9 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const reportRows = Array.isArray(assignments.data) && !assignments.error
       ? [...new Map(assignments.data.filter((row) => assignedReport(row, userId)).map((row) => [row.run.id, row])).values()] : null
     const reportAssignments = { ...assignments, data: reportRows }
-    const loading = [approvals, records, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
+    const loading = systemsLoading || [approvals, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
+      approvals,
       items: out,
       reportAssignments,
       total: loading || errors.length || assignments.loading || reportRows === null ? undefined : out.length + reportRows.length,
@@ -157,7 +159,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       errors,
       reload: () => {
         approvals.reload()
-        records.reload()
+        void refreshSystems()
         waiting.reload()
         policies.reload()
         alerts.reload()
@@ -166,9 +168,9 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
         myTasks.reload()
         void plan.reload()
       },
-      records: records.data,
+      records,
     }
-  }, [approvals, records, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
+  }, [approvals, records, systemsLoading, systemsError, refreshSystems, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

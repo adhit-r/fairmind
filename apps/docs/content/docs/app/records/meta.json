@@ -2,6 +2,7 @@
   "title": "Records",
   "defaultOpen": false,
   "pages": [
+    "reports",
     "evidence",
     "auditor-packs"
   ]

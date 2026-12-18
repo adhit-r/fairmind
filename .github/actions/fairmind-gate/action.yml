@@ -21,7 +21,7 @@ inputs:
     required: false
     default: "false"
   predictions:
-    description: Path to a predictions CSV. When set, a fairness test runs and is stored as evidence before the gate is read.
+    description: Path to a predictions CSV. When set, the gate must include evidence from this upload.
     required: false
     default: ""
   outcome:
@@ -67,8 +67,8 @@ runs:
       # apps/cli sits three levels above the action in a customer's job and in this repo.
       run: python -m pip install --quiet "${CLI_SOURCE:-$GITHUB_ACTION_PATH/../../../apps/cli}"
 
-    - name: Run the fairness test
-      if: inputs.predictions != ''
+    - name: Evaluate the release gate
+      id: gate
       shell: bash
       env:
         FAIRMIND_API_URL: ${{ inputs.api-url }}
@@ -79,39 +79,20 @@ runs:
         ATTRIBUTES: ${{ inputs.attributes }}
         PREDICTION: ${{ inputs.prediction }}
         SCORE: ${{ inputs.score }}
-      run: |
-        args=(test --system "$SYSTEM" --file "$PREDICTIONS" --outcome "$OUTCOME" --attributes "$ATTRIBUTES")
-        [ -n "$PREDICTION" ] && args+=(--prediction "$PREDICTION")
-        [ -n "$SCORE" ] && args+=(--score "$SCORE")
-        # The test's own exit code is informational here; the gate below decides.
-        fairmind "${args[@]}" || true
-
-    - name: Read the release gate
-      id: gate
-      shell: bash
-      env:
-        FAIRMIND_API_URL: ${{ inputs.api-url }}
-        FAIRMIND_API_KEY: ${{ inputs.api-key }}
-        SYSTEM: ${{ inputs.system }}
         ALLOW_CONDITIONAL: ${{ inputs.allow-conditional }}
         REQUIRE_APPROVAL: ${{ inputs.require-approval }}
       run: |
-        set +e
-        fairmind gate --system "$SYSTEM" --json > gate.json
-        code=$?
-        set -e
-        if [ "$code" -eq 3 ]; then cat gate.json; exit 3; fi
-        verdict=$(python -c 'import json; print(json.load(open("gate.json"))["verdict"])')
-        approval=$(python -c 'import json; print(json.load(open("gate.json")).get("approvalStatus", "not_reported"))')
-        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
-        echo "approval=$approval" >> "$GITHUB_OUTPUT"
-        fairmind gate --system "$SYSTEM" || true
-        if [ "$REQUIRE_APPROVAL" = "true" ] && [ "$approval" != "approved" ]; then
-          echo "::error title=FairMind release gate::release decision is $approval for system $SYSTEM"
-          exit 1
+        args=(gate)
+        if [ -n "$PREDICTIONS" ]; then
+          args=(test --gate --file "$PREDICTIONS" --outcome "$OUTCOME" --attributes "$ATTRIBUTES")
+          [ -n "$PREDICTION" ] && args+=(--prediction "$PREDICTION")
+          [ -n "$SCORE" ] && args+=(--score "$SCORE")
         fi
-        if [ "$verdict" = "go" ]; then exit 0; fi
-        # An approved conditional go passes require-approval: the reviewer accepted its conditions.
-        if [ "$verdict" = "conditional_go" ] && { [ "$ALLOW_CONDITIONAL" = "true" ] || [ "$REQUIRE_APPROVAL" = "true" ]; }; then exit 0; fi
-        echo "::error title=FairMind release gate::$verdict for system $SYSTEM"
-        exit 1
+        [ "$ALLOW_CONDITIONAL" = "true" ] && args+=(--allow-conditional)
+        [ "$REQUIRE_APPROVAL" = "true" ] && args+=(--require-approval)
+        fairmind "${args[@]}" --system "$SYSTEM" --github-output "$GITHUB_OUTPUT" || {
+          status=$?
+          # The CLI distinguishes conditional (2) from no go (1). Both block the Action.
+          [ "$status" -eq 2 ] && exit 1
+          exit "$status"
+        }
