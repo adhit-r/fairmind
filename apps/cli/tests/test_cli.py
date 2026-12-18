@@ -42,6 +42,25 @@ def run_cli(argv, handler, env=None, monkeypatch=None):
     return code, "\n".join(printed), seen
 
 
+def test_connection_is_read_only_and_checks_the_returned_destination():
+    record = {"systemId": "demo", "orgId": "team", "systemName": "Claims", "lifecycleStage": "assess", "latestEvidenceAt": None}
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/ai-governance/systems/demo/connection"
+        return httpx.Response(200, json=record)
+
+    args = ["connection", "--system", "demo"]
+    code, message, _ = run_cli(args, handler)
+    assert code == EXIT_GO and "Claims" in message and "none" in message
+    assert run_cli(args + ["--expect-org", "wrong"], handler)[0] == EXIT_ERROR
+    record["latestEvidenceAt"] = "2026-06-01T12:33:00Z"
+    code, msg, _ = run_cli(args + ["--expect-org", "team", "--json"], handler)
+    assert code == EXIT_GO and json.loads(msg) == record
+    record["systemId"] = "other"
+    assert run_cli(args, handler)[0] == EXIT_ERROR
+
+
 @pytest.mark.parametrize("verdict,allow,expected", [
     ("go", False, EXIT_GO),
     ("conditional_go", False, EXIT_CONDITIONAL),

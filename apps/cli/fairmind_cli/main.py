@@ -42,7 +42,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -252,6 +252,21 @@ def cmd_monitor(args: argparse.Namespace, factory: ClientFactory, out: Callable[
 # ---------------------------------------------------------------------------
 # systems
 # ---------------------------------------------------------------------------
+
+def cmd_connection(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
+    with _client(args, factory) as client:
+        record = _call(client, "GET", f"{GOV}/systems/{quote(args.system, safe='')}/connection")
+    if not isinstance(record, dict) or record.get("systemId") != args.system or not record.get("orgId"):
+        raise CliError("The server could not confirm the selected organisation and system")
+    if args.expect_org and args.expect_org != record["orgId"]:
+        raise CliError(f"Expected organisation {args.expect_org}, connected to {record['orgId']}")
+    if args.json:
+        out(json.dumps(record, indent=2))
+    else:
+        out(f"Organisation {record['orgId']} · {record.get('systemName')} ({args.system}) · {record.get('lifecycleStage')}")
+        out(f"Latest evidence recorded: {record.get('latestEvidenceAt') or 'none'}")
+    return EXIT_GO
+
 
 def cmd_systems(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
     with _client(args, factory) as client:
@@ -865,6 +880,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     systems = sub.add_parser("systems", parents=[common], help="list the AI systems your key can see")
     systems.set_defaults(func=cmd_systems)
+
+    connection = sub.add_parser("connection", parents=[common], help="confirm the destination and latest evidence without writing")
+    connection.add_argument("--system", required=True, help="AI system id")
+    connection.add_argument("--expect-org", help="fail if the server selects a different organisation id")
+    connection.set_defaults(func=cmd_connection)
 
     def group(name: str, help: str, actions: Dict[str, str], func: Callable[..., int]) -> Dict[str, argparse.ArgumentParser]:
         parent = sub.add_parser(name, help=help)

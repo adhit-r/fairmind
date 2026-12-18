@@ -31,6 +31,26 @@ def _run(client, system, shift):
     )
 
 
+def test_client_can_confirm_destination_and_last_evidence_without_writing(tmp_database):
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    base = f"/api/v1/ai-governance/systems/{system}"
+    url = base + "/connection"
+    before = client.get(url)
+    assert before.status_code == 200, before.text
+    assert before.json()["orgId"] == str(org_id)
+    assert before.json()["systemId"] == system
+    assert before.json()["systemName"] == "Credit model"
+    assert before.json()["latestEvidenceAt"] is None
+    assert client.post(base + "/attestations", json={"check": "data_governance", "statement": "Named source."}).status_code == 200
+    seen = client.get(url).json()
+    assert seen["latestEvidenceAt"] and client.get(url).json() == seen
+    assert len(client.get(base + "/evidence").json()) == 1
+    other_id, _ = _org(tmp_database)
+    other = _system(tmp_database, other_id)
+    assert client.get(f"/api/v1/ai-governance/systems/{other}/connection").status_code == 404
+
+
 def test_a_run_is_stored_and_drives_the_evaluation_result(tmp_database):
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)

@@ -1314,6 +1314,28 @@ def get_ai_system(system_id: str, db: Session = Depends(get_db)):
     return _build_ai_system_payload(db, row)
 
 
+@router.get("/systems/{system_id}/connection")
+def system_connection(
+    system_id: str, http: Request,
+    current_user: TokenData = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm the effective CLI destination without fetching or creating evidence."""
+    _require_system_access(db, system_id, current_user)
+    org_id = _caller_org(http)
+    row = db.execute(text(
+        "SELECT s.name, s.lifecycle_stage, "
+        "(SELECT MAX(e.created_at) FROM governance_evidence e WHERE e.system_id = s.id) AS latest "
+        "FROM governance_ai_systems s WHERE s.org_id = :org AND s.id = :sid"
+    ), {"org": org_id, "sid": system_id}).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="AI system not found")
+    return {
+        "orgId": org_id, "systemId": system_id, "systemName": row.name,
+        "lifecycleStage": row.lifecycle_stage, "latestEvidenceAt": row.latest,
+    }
+
+
 @router.get("/lifecycle/{system_id}/summary")
 def get_ai_system_lifecycle_summary(system_id: str, db: Session = Depends(get_db)):
     row = db.execute(
