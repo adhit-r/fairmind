@@ -52,6 +52,7 @@ _AUTOPILOT_LOCK = 7_310_001
 _POLICY_ALERT_LOCK = 7_310_002
 _DISCOVERY_LOCK = 7_310_003
 _TASK_REMINDER_LOCK = 7_310_004
+_LIFECYCLE_LOCK = 7_310_005
 
 
 async def _session_call(operation):
@@ -177,6 +178,13 @@ async def _task_reminder_loop(interval: int, stop: asyncio.Event) -> None:
     )
 
 
+async def _lifecycle_loop(interval: int, stop: asyncio.Event) -> None:
+    from database.connection import db_manager as orm_db_manager
+    from api.routes.ai_governance import sweep_lifecycle_stages
+
+    await _periodic_loop(_LIFECYCLE_LOCK, interval, stop, lambda: sweep_lifecycle_stages(orm_db_manager.SessionLocal))
+
+
 async def _job_recovery_loop(stop: asyncio.Event) -> None:
     from api.routes.evaluation_runs import recover_abandoned_jobs
     from database.connection import db_manager
@@ -293,6 +301,7 @@ async def lifespan(app: FastAPI):
             (_discovery_loop, settings.discovery_check_interval_seconds),
             (_task_reminder_loop, settings.task_reminder_interval_seconds),
             (_autopilot_loop, settings.autopilot_interval_seconds),
+            (_lifecycle_loop, settings.lifecycle_stage_interval_seconds),
             (_system_assurance_schedule_loop, settings.system_assurance_schedule_interval_seconds),
         ):
             if interval > 0:

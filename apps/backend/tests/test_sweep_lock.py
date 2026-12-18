@@ -154,7 +154,7 @@ async def test_lifespan_drains_active_work_before_closing_services(monkeypatch, 
     monkeypatch.setattr(main.settings, "environment", "staging")
     for name in ("upload_dir", "database_dir", "model_cache_dir"):
         monkeypatch.setattr(main.settings, name, str(tmp_path / name))
-    for name in ("autopilot", "discovery_check", "task_reminder", "system_assurance_schedule"):
+    for name in ("autopilot", "discovery_check", "task_reminder", "system_assurance_schedule", "lifecycle_stage"):
         monkeypatch.setattr(main.settings, name + "_interval_seconds", 0)
     monkeypatch.setattr(main.settings, "policy_alert_interval_seconds", 3600)
     monkeypatch.setattr(main, "_exclusively", check)

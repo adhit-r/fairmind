@@ -204,3 +204,25 @@ def test_reading_a_changed_lifecycle_does_not_write_a_system():
         db.commit()
         assert client.get(f"{AIG}/systems/{sid}").json()["lifecycleStage"] == "govern"
         assert db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id=:sid"), {"sid": sid}) == "onboard"
+
+
+def test_the_sweep_stores_a_moved_stage_and_leaves_retired_systems():
+    import asyncio
+
+    from database.connection import db_manager
+    from sqlalchemy import text
+    from api.routes.ai_governance import sweep_lifecycle_stages
+
+    client = _client()
+    sid, gone = _system(client, "Moved"), _system(client, "Gone")
+    for system_id in (sid, gone):
+        client.post(f"{AIG}/systems/{system_id}/attestations", json=OVERSIGHT).raise_for_status()
+    with db_manager.SessionLocal() as db:
+        db.execute(text("UPDATE governance_ai_systems SET lifecycle_stage='onboard' WHERE id=:sid"), {"sid": sid})
+        db.execute(text("UPDATE governance_ai_systems SET lifecycle_stage='retired' WHERE id=:sid"), {"sid": gone})
+        db.commit()
+    assert asyncio.run(sweep_lifecycle_stages(db_manager.SessionLocal)) >= 1
+    with db_manager.SessionLocal() as db:
+        stage = lambda i: db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id=:sid"), {"sid": i})  # noqa: E731
+        assert (stage(sid), stage(gone)) == ("govern", "retired")
+    assert asyncio.run(sweep_lifecycle_stages(db_manager.SessionLocal)) == 0  # nothing moved since

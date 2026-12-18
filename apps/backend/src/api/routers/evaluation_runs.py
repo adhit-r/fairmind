@@ -597,13 +597,14 @@ async def _keep_alive(bind, job_id: str) -> None:
 
 def recover_abandoned_jobs(bind) -> int:
     # The row lock also serializes expiry with the only transaction that publishes evidence.
-    # A legacy job with no lease needs operator reconciliation.
+    # A job with no lease (started before leases, or dead before its first heartbeat) expires once it stops updating.
     with bind.begin() as conn:
         return conn.execute(text(
             "UPDATE governance_evaluation_jobs SET status = 'failed', updated_at = :now, "
             "lease_expires_at = NULL, error = 'The evaluation worker stopped reporting. Start the run again.' "
-            "WHERE status = 'running' AND evidence_id IS NULL AND lease_expires_at < clock_timestamp()"
-        ), {"now": _utc_now_iso()}).rowcount
+            "WHERE status = 'running' AND evidence_id IS NULL AND (lease_expires_at < clock_timestamp() "
+            "OR (lease_expires_at IS NULL AND updated_at::timestamptz < clock_timestamp() - :stale))"
+        ), {"now": _utc_now_iso(), "stale": STALE_AFTER}).rowcount
 
 
 def _fail_job(db: Session, job_id: str, error: str) -> None:

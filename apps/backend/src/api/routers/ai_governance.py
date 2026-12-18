@@ -10,6 +10,7 @@ Provides practical governance primitives:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -991,6 +992,31 @@ def _system_payloads(db: Session, rows) -> list[dict]:
     return result
 
 
+_SYSTEM_COLS = "id, workspace_id, name, owner, risk_tier, lifecycle_stage, metadata_json, created_at, updated_at"
+
+
+def persist_lifecycle_stages(db: Session, where: str = "TRUE", params: Optional[Dict[str, Any]] = None) -> int:
+    """Store the derived stage of each matching system where it moved. Reads never write it; a decision and the
+    periodic sweep do, so policy facts, search, packs and reports that read the column keep up. The caller commits."""
+    rows = db.execute(text(f"SELECT {_SYSTEM_COLS} FROM governance_ai_systems WHERE {where}"), params or {}).fetchall()
+    moved = [(row[0], p["lifecycleStage"]) for row, p in zip(rows, _system_payloads(db, rows)) if p["lifecycleStage"] != row[5]]
+    for system_id, stage in moved:
+        db.execute(text("UPDATE governance_ai_systems SET lifecycle_stage = :stage, updated_at = :now "
+                        "WHERE id = :id AND lifecycle_stage IS DISTINCT FROM 'retired'"),
+                   {"id": system_id, "stage": stage, "now": _utc_now_iso()})
+    return len(moved)
+
+
+async def sweep_lifecycle_stages(session_factory: Any) -> int:
+    """Run by the app's lifecycle loop: catch up the stored stage of every system whose inputs changed."""
+    def run() -> int:
+        with session_factory() as db:
+            moved = persist_lifecycle_stages(db)
+            db.commit()
+            return moved
+    return await asyncio.to_thread(run)
+
+
 def _fetch_approval_decisions(db: Session, request_id: str) -> List[Dict[str, Any]]:
     rows = db.execute(
         text(
@@ -1920,6 +1946,7 @@ def make_approval_decision(
         gate=gate,
         actor_id=current_user.user_id,
     )
+    persist_lifecycle_stages(db, "id = :id", {"id": approval_system_id})  # an approval moves the system to operate now
 
     db.commit()
     return {

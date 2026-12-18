@@ -385,19 +385,24 @@ async def test_cancelled_job_is_reconciled_in_postgres(tmp_database, monkeypatch
 
 
 def test_only_an_abandoned_job_is_recovered(tmp_database):
+    from datetime import datetime, timedelta, timezone
     from api.routes.evaluation_runs import _heartbeat, recover_abandoned_jobs, _job_row
 
-    for job_id in ("active", "abandoned", "done", "legacy"):
+    for job_id in ("active", "abandoned", "done", "legacy", "stale_legacy"):
         _running_job(tmp_database, job_id)
     with tmp_database.begin() as conn:
-        conn.execute(text("UPDATE governance_evaluation_jobs SET lease_expires_at=now()-interval '1 minute' WHERE id <> 'legacy'"))
+        conn.execute(text("UPDATE governance_evaluation_jobs SET lease_expires_at=now()-interval '1 minute' WHERE id NOT LIKE '%legacy'"))
+        # a job with no lease that stopped updating (started before leases, or died before its first heartbeat)
+        conn.execute(text("UPDATE governance_evaluation_jobs SET updated_at=:t WHERE id='stale_legacy'"),
+                     {"t": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()})
         conn.execute(text("UPDATE governance_evaluation_jobs SET status='done', evidence_id='result' WHERE id='done'"))
     assert _heartbeat(tmp_database, "active")
-    assert recover_abandoned_jobs(tmp_database) == 1
+    assert recover_abandoned_jobs(tmp_database) == 2
     assert not _heartbeat(tmp_database, "abandoned")
     assert recover_abandoned_jobs(tmp_database) == 0
     with tmp_database.connect() as db:
-        assert _job_row(db, "legacy")["status"] == "running"
+        assert _job_row(db, "legacy")["status"] == "running"  # no lease, but still reporting
+        assert _job_row(db, "stale_legacy")["status"] == "failed"
         assert _job_row(db, "active")["status"] == "running"
         assert _job_row(db, "abandoned")["status"] == "failed"
         assert _job_row(db, "done")["status"] == "done"
