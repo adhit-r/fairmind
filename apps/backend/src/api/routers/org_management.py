@@ -1440,13 +1440,17 @@ async def list_org_audit_logs(
     org_id: str,
     request: Request,
     current_user: TokenData = Depends(get_current_active_user),
-    skip: int = 0,
-    limit: int = 50,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
     action: Optional[str] = None,
+    system_id: Optional[str] = Query(None, max_length=200, description="Entries about this AI system"),
+    user_id: Optional[str] = Query(None, max_length=255, description="Entries by this person"),
+    since: Optional[datetime] = Query(None, description="Entries at or after this time"),
 ):
     """
-    List organization audit logs.
+    List organization audit logs, newest first.
 
+    An entry is about a system when its resource is the system or its changes name it.
     Requires: Organization admin authorization
     Returns: Audit trail for compliance and security review
     """
@@ -1467,6 +1471,15 @@ async def list_org_audit_logs(
             if action:
                 where_clauses.append("action = :action")
                 params["action"] = action
+            if system_id:
+                where_clauses.append("(resource_id::text = :system_id OR changes->>'system_id' = :system_id)")
+                params["system_id"] = system_id
+            if user_id:
+                where_clauses.append("user_id = :actor")
+                params["actor"] = user_id
+            if since:
+                where_clauses.append("created_at >= :since")
+                params["since"] = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
 
             where = " AND ".join(where_clauses)
 
