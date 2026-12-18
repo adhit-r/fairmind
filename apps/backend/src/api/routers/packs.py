@@ -68,6 +68,9 @@ class StepOutputBody(BaseModel):
     summary: str = Field(min_length=1, max_length=20000)
     # Required when the step branches: the label of the branch to take, e.g. "routine" or "exception".
     route: Optional[str] = None
+    external_completed: bool = False
+    external_reference: Optional[str] = Field(default=None, max_length=500)
+    draft_mode: Optional[Literal["llm", "rules"]] = None
 
 
 class DecisionBody(BaseModel):
@@ -351,7 +354,7 @@ def _run_json(db: Session, run_id: str) -> dict:
             approval = {"status": row[0], "decisionNotes": row[1]}
     return {
         **_summary(db, run),
-        "steps": [s.model_dump() for s in _run_steps(db, run)],
+        "steps": [_step_summary(s) for s in _run_steps(db, run)],
         "systemId": run["ai_system_id"],
         "approvalRequestId": run["approval_request_id"],
         "approval": approval,
@@ -857,7 +860,7 @@ def get_workflow(
             for mp in wf.mappings
         ],
         "evaluations": [{"id": e, "name": EVALUATIONS[e].name, "engine": EVALUATIONS[e].engine} for e in pattern.evaluations],
-        "steps": [s.model_dump() for s in steps],
+        "steps": [_step_summary(s) for s in steps],
         "latestRun": _summary(db, latest) if latest else None,
     }
 
@@ -1001,6 +1004,13 @@ def _open_gate(db: Session, run, requested_by: Optional[str]) -> str:
 # every other step until a person (later an agent) submits that step's output.
 
 AUTO_KINDS = ("trigger", "escalate", "file")
+
+
+def _step_summary(step: Step) -> dict:
+    execution = "decision" if step.kind in GATE_KINDS else "automatic" if step.kind in AUTO_KINDS else "input"
+    return {**step.model_dump(), "execution": execution}
+
+
 MAX_REVISIONS = 3  # the catalogue's "changes asked: max 3 rounds then escalate"
 DECISION_EDGES = {
     "approve": ("approved", "conclusions"),
@@ -1178,8 +1188,17 @@ def submit_step_output(
             raise HTTPException(status_code=422, detail=f"route must be one of: {', '.join(e.label or '' for e in step.next)}")
     else:
         target = _edge(step)
+    reference = (body.external_reference or "").strip()
+    if not body.summary.strip():
+        raise HTTPException(status_code=422, detail="Enter a step summary before recording it")
+    if body.external_completed and not reference:
+        raise HTTPException(status_code=422, detail="Provide an external record or ticket reference for completed work")
     _claim(db, run_id, step_id)
     payload = {"summary": body.summary, "source": "manual", "submittedBy": m.user_id}
+    if body.external_completed:
+        payload["externalReference"] = reference
+    if body.draft_mode:
+        payload["reportedDraftMode"] = body.draft_mode
     if len(step.next) > 1:
         payload["route"] = body.route
     _append(db, run_id, "step.completed", step_id, payload)
@@ -1198,6 +1217,7 @@ AGENT_SYSTEM = (
     "You are FairMind's governance agent. You do one step of an AI governance workflow for an organisation "
     "and a person reviews your work at the next approval gate. Use only the facts you are given. When "
     "something the step needs is not in the facts, say exactly what is missing instead of assuming it. "
+    "External actions are proposals only. Never claim you executed a write, notified a third party or verified delivery. "
     "Write the step's output as plain prose a compliance reviewer can read: what you found, what it means "
     "for this step, and what is missing. When the step lists branches, choose one and say why; otherwise "
     "set route to an empty string. Rate your confidence low, medium or high."
@@ -1291,7 +1311,7 @@ def _rules_draft(facts: dict, step: Step, labels: List[str]) -> tuple:
             lines.append(f"Changes asked: {notes}")
         lines.append("Rules list what is on file and what is missing; the reviewer supplies the judgement.")
     else:
-        lines = [f"{step.title}: recorded from the approved proposal."]
+        lines = [f"Proposed action — {step.title}. Verify execution separately and attach the external record if completed."]
     route = None
     if labels:
         want = "exception" if gaps else "routine"
@@ -1313,8 +1333,14 @@ def _stored_connection(row) -> llm.Connection:
     return llm.Connection(provider, base, key, row["model"] or provider.default_model)
 
 
-@router.post("/runs/{run_id}/steps/{step_id}/agent")
-async def agent_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+@router.post("/runs/{run_id}/steps/{step_id}/draft")
+async def draft_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+    """Generate editable input without claiming the step, writing events or following a branch."""
+    _, _, payload = await _generate_step(db, m, run_id, step_id)
+    return {key: payload.get(key) for key in ("summary", "route", "mode", "model", "routeBy")}
+
+
+async def _generate_step(db: Session, m: OrgMembership, run_id: str, step_id: str):
     run = dict(_run_or_404(db, m.org_id, run_id))
     step = next((s for s in _run_steps(db, run) if s.id == step_id), None)
     if not step:
@@ -1351,12 +1377,21 @@ async def agent_step(run_id: str, step_id: str, m: OrgMembership = Depends(_mana
     else:
         summary, route = _rules_draft(facts, step, labels)
         payload = {"mode": "rules"}
-    _claim(db, run_id, step_id)
-    payload.update({"summary": summary, "source": "agent", "submittedBy": "agent", "requestedBy": m.user_id})
+    payload["summary"] = summary
     if labels:
         payload["route"] = route
+    return run, step, payload
+
+
+@router.post("/runs/{run_id}/steps/{step_id}/agent")
+async def agent_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+    """Compatibility endpoint for clients explicitly requesting immediate execution."""
+    run, step, payload = await _generate_step(db, m, run_id, step_id)
+    _claim(db, run_id, step_id)
+    payload.update({"source": "agent", "submittedBy": "agent", "requestedBy": m.user_id})
     _append(db, run_id, "step.completed", step_id, payload)
-    _advance(db, run, next(e.to for e in step.next if e.label == route) if labels else _edge(step), m.user_id)
+    target = next(e.to for e in step.next if e.label == payload["route"]) if "route" in payload else _edge(step)
+    _advance(db, run, target, m.user_id)
     db.commit()
     return _run_json(db, run_id)
 

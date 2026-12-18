@@ -217,6 +217,7 @@ export interface EvaluationRow extends SystemFit {
 }
 
 export interface Step {
+  execution?: 'input' | 'automatic' | 'decision'
   id: string
   kind: StepKind
   type: string | null
@@ -260,7 +261,7 @@ export interface Workflow {
   gateConditions: string | null
   approver: string | null
   separationOfDuties: string | null
-  externalWrite: string | null
+  externalWrite: boolean
   triggers: string[]
   mappings: Mapping[]
   evaluations: EvaluationRef[]
@@ -799,8 +800,12 @@ export function usePackActions() {
       saveDraft: (workflowId: string, steps: Step[]) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.put(p, { steps })),
       discardDraft: (workflowId: string) => send<{ discarded: number }>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.delete(p)),
       publishDraft: (workflowId: string) => send<Workflow>(API_ENDPOINTS.packs.publishDraft(workflowId), (p) => apiClient.post(p)),
-      submitStepOutput: (runId: string, stepId: string, summary: string, route?: string) =>
-        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { summary, ...(route ? { route } : {}) })),
+      draftStep: (runId: string, stepId: string) =>
+        send<{ summary: string; route: string | null; mode: 'llm' | 'rules'; model?: string }>(
+          API_ENDPOINTS.packs.stepDraft(runId, stepId), (p) => apiClient.post(p, {}, { timeout: 90_000, enableRetry: false }),
+        ),
+      submitStepOutput: (runId: string, stepId: string, summary: string, route?: string, details?: { draft_mode?: 'llm' | 'rules'; external_completed?: boolean; external_reference?: string }) =>
+        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { summary, ...(route ? { route } : {}), ...details }, { enableRetry: false })),
       runEvaluation: (evaluationId: string, form: FormData) =>
         send<EngineRun | { job: EvaluationJob }>(API_ENDPOINTS.packs.evaluationRuns(evaluationId), (p) => apiClient.post(p, form)),
       getJob: (jobId: string) => send<EvaluationJob>(API_ENDPOINTS.packs.evaluationJob(jobId), (p) => apiClient.get(p)),

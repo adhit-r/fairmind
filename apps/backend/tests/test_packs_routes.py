@@ -813,6 +813,35 @@ def test_without_a_provider_the_agent_does_steps_by_rules(tmp_database):
     assert collected["waitingFor"] == "approval" and collected["proposalBy"] == "agent"
 
 
+def test_reviewing_a_draft_does_not_advance_or_choose_the_branch(tmp_database):
+    _, client = _org(tmp_database)
+    client.post(f"{PACKS}/{MONITORING}/install")
+    workflow = "agent_activity_monitoring"
+    steps = client.get(f"{PACKS}/workflows/{workflow}").json()["steps"]
+    assert {s["execution"] for s in steps} == {"input", "automatic", "decision"}
+    run = _submit(client, _submit(client, _start(client, workflow)))
+    url = f"{PACKS}/runs/{run['id']}"
+    step = f"{url}/steps/suggest"
+    draft = client.post(f"{step}/draft").json()
+    assert draft["mode"] == "rules" and draft["route"] == "exception" and draft["summary"]
+    assert client.get(url).json()["events"] == run["events"]
+    edited = {"summary": "Checked the record", "route": "routine", "draft_mode": "rules"}
+    accepted = client.post(f"{step}/output", json=edited).json()
+    assert accepted["currentStep"] == "record"
+    assert _completed(accepted, "suggest")["summary"] == edited["summary"]
+    assert _completed(accepted, "suggest")["source"] == "manual"
+    assert client.post(f"{step}/output", json=edited).status_code == 409
+    record = f"{url}/steps/record/output"
+    claim = {"summary": "Filed ticket", "external_completed": True, "external_reference": " "}
+    assert client.post(record, json=claim).status_code == 422
+    assert client.get(url).json()["events"] == accepted["events"]
+    claim["external_reference"] = "CASE-42"
+    filed = client.post(record, json=claim).json()
+    assert _completed(filed, "record")["externalReference"] == "CASE-42"
+    gate = _submit(client, _submit(client, _submit(client, _start(client, workflow))), route="exception")
+    assert client.post(f"{PACKS}/runs/{gate['id']}/steps/ask/draft").status_code == 409
+
+
 def test_rules_send_a_run_with_gaps_down_the_exception_branch(tmp_database):
     org_id, client = _org(tmp_database)
     client.post(f"{PACKS}/{MONITORING}/install")

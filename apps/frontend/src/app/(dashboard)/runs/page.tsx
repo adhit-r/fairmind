@@ -31,6 +31,7 @@ import { fmtWhen } from '@/astryx/data/evaluations'
 import { packSystem } from '@/lib/assurance/packScope'
 import { EvaluationRuns } from './EvaluationRuns'
 import { STATUS_COLOR, STATUS_WORD } from './status'
+import { StepEditor } from '@/components/packs/StepEditor'
 import { Workflows } from './Workflows'
 
 const DECISION_LABEL: Record<Decision, string> = { approve: 'Approve', request_changes: 'Request changes', reject: 'Reject' }
@@ -38,12 +39,9 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void }) {
   const run = useRun(runId)
-  const { decideRun, submitStepOutput, runAgent } = usePackActions()
+  const { decideRun } = usePackActions()
   const [notes, setNotes] = useState('')
-  const [output, setOutput] = useState('')
-  const [route, setRoute] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const [confirmStep, setConfirmStep] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
 
   const r = run.data
@@ -59,7 +57,6 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
 
   async function act(key: string, call: () => Promise<{ error: string | null }>, clear?: () => void) {
     setBusy(key)
-    setConfirmStep(null)
     setFailure(null)
     const res = await call()
     setBusy(null)
@@ -82,7 +79,6 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
   }
 
   const { current } = view
-  const branches = current && current.next.length > 1 ? current.next : []
   const decisions = current ? decisionsFor(current) : []
 
   return (
@@ -100,6 +96,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
         <MetadataListItem label="Updated">{fmtWhen(r.updatedAt) || 'Unknown'}</MetadataListItem>
         {r.finishedAt && <MetadataListItem label="Finished">{fmtWhen(r.finishedAt)}</MetadataListItem>}
         <MetadataListItem label="Current step">{current ? current.title : 'None'}</MetadataListItem>
+        <MetadataListItem label="Proposal">{r.proposalBy ? (r.proposalBy === 'agent' ? 'Recorded by the agent' : 'Recorded by a person') : 'No proposal submitted for review'}</MetadataListItem>
         <MetadataListItem label="Approval">
           {r.approval ? `${cap(r.approval.status)}${r.approval.decisionNotes ? `. ${r.approval.decisionNotes}` : ''}` : 'No decision on record'}
         </MetadataListItem>
@@ -118,7 +115,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
           <VStack gap={3}>
             <Heading level={3}>Needs a decision</Heading>
             <Text color="secondary">
-              The run is holding at {current ? current.title : 'the gate'}. Nothing changes in your systems until you decide.
+              The run is holding at {current ? current.title : 'the gate'}. Your decision controls which branch the workflow follows.
             </Text>
             {current?.detail && <Text type="supporting" color="secondary">{current.detail}</Text>}
             <TextArea label="Notes (optional)" value={notes} onChange={setNotes} rows={3} />
@@ -149,55 +146,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
             <Heading level={3}>This step needs output</Heading>
             <Text color="secondary">{current.title}. {current.detail}</Text>
             {current.output && <Text type="supporting" color="secondary">Expected: {current.output}</Text>}
-            <div className="fm-rn-box">
-              <Text type="supporting" color="secondary">
-                The agent records its output on the ledger and advances the workflow immediately. {branches.length > 0 && 'It also chooses the next branch. '}A person still makes each approval decision.
-              </Text>
-              <HStack gap={2} wrap="wrap">
-                {confirmStep === current.id ? (
-                  <>
-                    <Button
-                      label="Confirm and complete step"
-                      size="sm"
-                      isLoading={busy === 'agent'}
-                      isDisabled={busy !== null}
-                      onClick={() => act('agent', () => runAgent(r.id, current.id))}
-                    />
-                    <Button label="Cancel" variant="secondary" size="sm" onClick={() => setConfirmStep(null)} />
-                  </>
-                ) : (
-                  <Button label="Let the agent do this step" size="sm" isDisabled={busy !== null} onClick={() => setConfirmStep(current.id)} />
-                )}
-              </HStack>
-            </div>
-            <Text weight="bold">Or record it yourself</Text>
-            {branches.length > 0 && (
-              <fieldset className="fm-rn-branches">
-                <legend>Where next</legend>
-                {branches.map((b) => (
-                  <label key={b.to}>
-                    <input type="radio" name="route" checked={route === (b.label ?? '')} onChange={() => setRoute(b.label ?? '')} />
-                    {cap(b.label ?? view.titleOf(b.to))}
-                  </label>
-                ))}
-              </fieldset>
-            )}
-            <TextArea label="What you did and found" value={output} onChange={setOutput} rows={4} />
-            <div>
-              <Button
-                label="Record and continue"
-                variant="secondary"
-                size="sm"
-                isLoading={busy === 'submit'}
-                isDisabled={busy !== null || !output.trim() || (branches.length > 0 && !route)}
-                onClick={() =>
-                  act('submit', () => submitStepOutput(r.id, current.id, output.trim(), route || undefined), () => {
-                    setOutput('')
-                    setRoute('')
-                  })
-                }
-              />
-            </div>
+            <StepEditor key={current.id} runId={r.id} step={current} onAccepted={() => { run.reload(); onChanged() }} />
           </VStack>
         </>
       )}

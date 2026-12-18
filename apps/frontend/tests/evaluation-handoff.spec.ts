@@ -118,28 +118,41 @@ test('agent audits keep the selected system for results, actions and return navi
   await expect(page.getByRole('heading', { name: 'Evaluation link unavailable' })).toBeVisible()
 })
 
-test('completing a workflow input requires confirmation before recording agent output', async ({ page }) => {
+test('workflow drafts remain editable until an explicit acceptance records the step', async ({ page }) => {
   await installGridFixtures(page)
   const run = {
     id: 'w1', status: 'waiting', waitingFor: 'input', currentStep: 'collect',
     workflowName: 'Release review', version: '1', events: [], chainValid: true,
     steps: [{ id: 'collect', title: 'Collect records', kind: 'collect', next: [] }],
   }
-  let submissions = 0
+  const writes: unknown[] = []
   await page.route('**/packs/runs**', (route) => {
     const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/steps/collect/agent')) submissions++
+    if (path.endsWith('/steps/collect/draft')) return route.fulfill({ json: { summary: 'Proposed input', mode: 'rules', route: null } })
+    if (route.request().method() === 'POST') writes.push({ path, payload: route.request().postDataJSON() })
     return route.fulfill({ json: path.endsWith('/runs') ? [run] : run })
   })
   await page.goto('/runs?run=w1')
   await expect(page.getByText(/1 workflow run,/)).toBeVisible()
-  const start = page.getByRole('button', { name: 'Let the agent do this step' })
-  await start.click()
-  await page.getByRole('button', { name: 'Cancel' }).click()
-  expect(submissions).toBe(0)
-  await start.click()
-  await page.getByRole('button', { name: 'Confirm and complete step' }).click()
-  await expect.poll(() => submissions).toBe(1)
+  const generate = page.getByRole('button', { name: 'Generate draft' })
+  const output = page.getByRole('textbox', { name: 'Step output' })
+  await generate.click()
+  await expect(output).toHaveValue('Proposed input')
+  await page.getByRole('button', { name: 'Discard draft' }).click()
+  await expect(output).toHaveValue('')
+  await generate.click()
+  await expect(output).toHaveValue('Proposed input')
+  await output.fill('Reviewed input')
+  await page.getByRole('checkbox', { name: 'I completed an action outside FairMind' }).check()
+  const accept = page.getByRole('button', { name: 'Accept and record step' })
+  await expect(accept).toBeDisabled()
+  expect(writes).toHaveLength(0)
+  await page.getByRole('textbox', { name: 'External record or ticket reference' }).fill('CASE-42')
+  await accept.click()
+  await expect.poll(() => writes).toEqual([{
+    path: '/api/v1/packs/runs/w1/steps/collect/output',
+    payload: { summary: 'Reviewed input', draft_mode: 'rules', external_completed: true, external_reference: 'CASE-42' },
+  }])
 })
 
 test('live behaviour checks distinguish the target, runner, judge setup and judge validation', async ({ page }) => {
