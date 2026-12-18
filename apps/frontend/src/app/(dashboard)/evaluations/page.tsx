@@ -3,7 +3,7 @@
 import '@/astryx/pages/evaluations.css'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Fragment, Suspense, useEffect, useMemo, useState } from 'react'
+import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ChevronDown, ChevronRight, Database, FileText, Network, Plug } from 'lucide-react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -19,6 +19,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { useEvaluations, type EvaluationRow, type ResultStatus, type RunWay } from '@/lib/api/hooks/usePacks'
 import { useSystemContext } from '@/components/workflow/SystemContext'
+import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { evaluationHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { KIND_LABEL } from '@/astryx/data/discovery'
 import { RESULT_COLOR, RESULT_WORD, fmtWhen, groupRows, type Bucket } from '@/astryx/data/evaluations'
@@ -29,6 +30,10 @@ import { Environment } from './Environment'
 /** Pillar labels as the catalogue names them; a pillar not listed here shows as it comes. */
 const PILLAR_ORDER = ['GOVERN', 'EVALUATE', 'SECURE', 'COMPLY']
 const sentence = (s: string) => s.charAt(0) + s.slice(1).toLowerCase()
+
+function MethodToken({ row }: { row: EvaluationRow }) {
+  return <Token size="sm" color="gray" label={row.derivedFrom ? 'Derived from evidence' : row.runnable ? 'Run engine' : 'Unavailable'} />
+}
 
 function ResultToken({ row }: { row: EvaluationRow }) {
   if (!row.results) return <Text type="supporting" color="secondary">Not recorded</Text>
@@ -44,8 +49,13 @@ function ResultToken({ row }: { row: EvaluationRow }) {
 
 function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
   const systems = row.results?.systems ?? []
+  const panel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    // On narrow screens the details follow the entire catalogue.
+    if (window.matchMedia('(max-width: 1100px)').matches) panel.current?.focus()
+  }, [row.id])
   return (
-    <aside className="fm-ev-panel" aria-label="Evaluation details">
+    <aside ref={panel} tabIndex={-1} className="fm-ev-panel" aria-label="Evaluation details">
       <VStack gap={3}>
         <HStack gap={2} hAlign="between" vAlign="center">
           <span className="fm-ev-id">{row.id}</span>
@@ -59,12 +69,12 @@ function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
           <MetadataListItem label="Threshold">{row.threshold || 'Not stated'}</MetadataListItem>
           <MetadataListItem label="Applies to">{row.appliesTo || 'Not stated'}</MetadataListItem>
           <MetadataListItem label="Pack">{row.pack.name}{row.installed ? '' : ' (not installed)'}</MetadataListItem>
-          <MetadataListItem label="Engine">
-            <Token size="sm" color={row.runnable ? 'green' : 'gray'} label={row.runnable ? 'Runnable' : 'Not built yet'} />
+          <MetadataListItem label="Method">
+            <MethodToken row={row} />
             {row.judgeNotValidated && <Token size="sm" color="gray" label="Judge not validated" />}
           </MetadataListItem>
         </MetadataList>
-        <Button label={row.runnable ? 'Open to run' : 'Open details'} variant={row.runnable ? 'primary' : 'secondary'} href={evaluationHref(row.id)} />
+        <Button label={row.runnable ? 'Check run requirements' : 'Open details'} variant={row.runnable ? 'primary' : 'secondary'} href={evaluationHref(row.id)} />
         <Divider />
         <Heading level={3}>Results by system</Heading>
         {!row.results ? (
@@ -81,7 +91,7 @@ function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
                 </div>
                 {s.detail && <Text type="supporting" color="secondary">{s.detail}</Text>}
                 <Text type="supporting" color="secondary">
-                  Evidence <span className="fm-ev-id">{s.evidenceId}</span>
+                  <Link className="fm-ev-id" href={evidenceRecordHref(s.systemId, s.evidenceId)}>Evidence {s.evidenceId}</Link>
                   {fmtWhen(s.at) ? `, ${fmtWhen(s.at)}` : ''}
                 </Text>
               </div>
@@ -95,7 +105,7 @@ function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
 
 const ALL = 'all'
 const SHOWN = 8
-const BUCKET: Record<Bucket, string> = { ready: 'Ready now', file: 'Need a file', setup: 'Need setup', other: 'Do not apply' }
+const BUCKET: Record<Bucket, string> = { ready: 'Inputs available', file: 'Need a file', setup: 'Check setup', derived: 'Derived from evidence', other: 'Do not apply' }
 const ROW_ICON: Record<RunWay, typeof Plug> = { calls_system: Plug, live_runs: Activity, platform: Network, fairmind_data: Database, files: FileText }
 /** The way a row's icon shows: the first one set up, else the first listed. */
 const rowWay = (r: EvaluationRow): RunWay => (r.ways?.find((w) => w.ready) ?? r.ways?.[0])?.way ?? 'files'
@@ -104,7 +114,7 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
   const [all, setAll] = useState(false)
   if (rows.length === 0) return null
   const shown = all ? rows : rows.slice(0, SHOWN)
-  const Icon = bucket === 'ready' ? Plug : FileText
+  const Icon = bucket === 'ready' ? Plug : bucket === 'derived' ? Database : FileText
   return (
     <section className="fm-ev-card fm-ev-group-card" aria-labelledby={`ev-${bucket}`}>
       <div className="fm-ev-group-head">
@@ -114,7 +124,7 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
       </div>
       <ul className="fm-ev-rows">
         {shown.map((r) => {
-          const RowIcon = ROW_ICON[rowWay(r)]
+          const RowIcon = r.derivedFrom ? Database : ROW_ICON[rowWay(r)]
           const mine = r.results?.systems.find((s) => s.systemId === systemId)
           return (
             <li key={r.id}>
@@ -122,7 +132,7 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
                 <span className="fm-ev-row-icon" aria-hidden><RowIcon size={14} /></span>
                 <span className="fm-ev-row-name">{r.name}</span>
                 <span className="fm-ev-row-limit" title={r.threshold}>{r.threshold}</span>
-                <Token size="sm" color={mine ? RESULT_COLOR[mine.status] : 'gray'} label={mine ? RESULT_WORD[mine.status] : 'Not run'} />
+                <Token size="sm" color={mine ? RESULT_COLOR[mine.status] : 'gray'} label={mine ? RESULT_WORD[mine.status] : r.derivedFrom ? 'No evidence yet' : 'Not run'} />
               </Link>
             </li>
           )
@@ -140,9 +150,9 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
 function ForSystem({ rows, systemId }: { rows: EvaluationRow[]; systemId: string }) {
   const [showOther, setShowOther] = useState(false)
   const g = useMemo(() => groupRows(rows), [rows])
-  const order: Bucket[] = ['ready', 'file', 'setup', 'other']
+  const order: Bucket[] = ['ready', 'file', 'setup', 'derived', 'other']
   const total = order.reduce((n, b) => n + g[b].length, 0)
-  if (total === 0) return <EmptyState title="Nothing FairMind can run" description="No runnable evaluation is listed for this system." isCompact />
+  if (total === 0) return <EmptyState title="No evaluations available" description="This system has no listed checks or derived results." isCompact />
   return (
     <VStack gap={4}>
       <section className="fm-ev-card fm-ev-cover" aria-label="Coverage for this system">
@@ -171,8 +181,11 @@ function ForSystem({ rows, systemId }: { rows: EvaluationRow[]; systemId: string
 }
 
 function Evaluations() {
-  const category = useSearchParams().get('category')
-  return category === 'agent-audits' ? <AgentAudits /> : category === 'environment' ? <Environment /> : <Catalogue />
+  const search = useSearchParams()
+  const category = search.get('category')
+  const systemId = recordParam(search, 'system')
+  if (systemId === null) return <EmptyState title="Evaluation link unavailable" description="Choose a single AI system." actions={<Button label="Open evaluation catalogue" href="/evaluations" />} />
+  return category === 'agent-audits' ? <AgentAudits systemId={systemId} /> : category === 'environment' ? <Environment /> : <Catalogue />
 }
 
 export default function EvaluationsPage() {
@@ -203,10 +216,10 @@ function Catalogue() {
   const forSystem = systems.find((s) => s.id === systemId)
   const evals = useEvaluations(forSystem ? { system: forSystem.id } : {}, systemId === undefined || Boolean(forSystem))
   const kind = forSystem?.metadata?.asset_kind as string | undefined
+  const selectedButton = useRef<HTMLButtonElement>(null)
   const [q, setQ] = useState('')
   const [pillar, setPillar] = useState('all')
-  // Runnable first: an evaluation with no engine behind it is listed, but not by default.
-  const [engine, setEngine] = useState('runnable')
+  const [engine, setEngine] = useState('all')
   const [pack, setPack] = useState('all')
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const updateSelection = (system: string | undefined, check?: string | null) => {
@@ -219,11 +232,12 @@ function Catalogue() {
   }
   const setSelectedId = (id: string | null) => updateSelection(forSystem?.id, id)
 
-  const rows = evals.data ?? []
+  const rows = useMemo(() => evals.data ?? [], [evals.data])
   const counts = useMemo(
     () => ({
       total: rows.length,
       runnable: rows.filter((r) => r.runnable).length,
+      derived: rows.filter((r) => r.derivedFrom).length,
       installed: rows.filter((r) => r.installed).length,
       withResults: rows.filter((r) => (r.results?.systems.length ?? 0) > 0).length,
     }),
@@ -239,7 +253,7 @@ function Catalogue() {
     return rows.filter(
       (r) =>
         (pillar === 'all' || r.pillar === pillar) &&
-        (engine === 'all' || (engine === 'runnable' ? r.runnable : !r.runnable)) &&
+        (engine === 'all' || (engine === 'runnable' ? r.runnable : !!r.derivedFrom)) &&
         (pack === 'all' || r.installed) &&
         (!needle || `${r.id} ${r.name} ${r.measures} ${r.appliesTo}`.toLowerCase().includes(needle)),
     )
@@ -272,7 +286,10 @@ function Catalogue() {
           <Text color="secondary">
             {evals.error ? 'Evaluation counts are unavailable.' : evals.loading && !evals.data
               ? 'Loading the evaluation catalogue.'
-              : `${counts.total} evaluations. ${counts.runnable} can run today, ${counts.installed} are in installed packs, ${counts.withResults} have results ${forSystem ? 'on this system' : 'on at least one system'}.`}
+              : `${counts.total} evaluations. ${counts.runnable} with a run engine, ${counts.derived} derived from evidence. ${counts.installed} in installed packs, ${counts.withResults} with results ${forSystem ? 'on this system' : 'on at least one system'}.`}
+          </Text>
+          <Text type="supporting" color="secondary">
+            {forSystem ? 'Open a check to confirm required files, connections and any judge model.' : 'Choose a system to see its inputs and setup requirements.'}
           </Text>
         </VStack>
           {systems.length > 0 && (
@@ -291,7 +308,7 @@ function Catalogue() {
           )}
         </div>
 
-        <Categories current="all" />
+        <Categories current="all" systemId={forSystem?.id} />
 
         {evals.error && (
           <Banner
@@ -321,10 +338,10 @@ function Catalogue() {
                   <SegmentedControlItem key={p} label={sentence(p)} value={p} />
                 ))}
               </SegmentedControl>
-              <SegmentedControl label="Engine" value={engine} onChange={setEngine} size="sm">
-                <SegmentedControlItem label="Runnable" value="runnable" />
-                <SegmentedControlItem label="Not built yet" value="not" />
+              <SegmentedControl label="Method" value={engine} onChange={setEngine} size="sm">
                 <SegmentedControlItem label="All" value="all" />
+                <SegmentedControlItem label="Run engine" value="runnable" />
+                <SegmentedControlItem label="Derived" value="derived" />
               </SegmentedControl>
               <SegmentedControl label="Packs" value={pack} onChange={setPack} size="sm">
                 <SegmentedControlItem label="All" value="all" />
@@ -343,7 +360,7 @@ function Catalogue() {
                         <th scope="col">Evaluation</th>
                         <th scope="col">Measures</th>
                         <th scope="col">Metric and threshold</th>
-                        <th scope="col">Engine</th>
+                        <th scope="col">Method</th>
                         <th scope="col">Latest result</th>
                       </tr>
                     </thead>
@@ -358,7 +375,7 @@ function Catalogue() {
                                   {open ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />}
                                   {sentence(g.pillar)}
                                   <span className="fm-ev-muted" style={{ fontWeight: 400 }}>
-                                    {g.rows.length} evaluations, {g.rows.filter((r) => r.runnable).length} runnable
+                                    {g.rows.length} evaluations, {g.rows.filter((r) => r.runnable).length} with a run engine
                                   </span>
                                 </button>
                               </td>
@@ -369,6 +386,7 @@ function Catalogue() {
                                   <td>
                                     <div className="fm-ev-name">
                                       <button
+                                        ref={r.id === selectedId ? selectedButton : null}
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation()
@@ -388,7 +406,7 @@ function Catalogue() {
                                     </div>
                                   </td>
                                   <td>
-                                    <Token size="sm" color={r.runnable ? 'green' : 'gray'} label={r.runnable ? 'Runnable' : 'Not built yet'} />
+                                    <MethodToken row={r} />
                                     {r.judgeNotValidated && <Token size="sm" color="gray" label="Judge not validated" />}
                                   </td>
                                   <td>
@@ -402,7 +420,10 @@ function Catalogue() {
                     </tbody>
                   </table>
                 </div>
-                {selected && <Panel row={selected} onClose={() => setSelectedId(null)} />}
+                {selected && <Panel row={selected} onClose={() => {
+                  selectedButton.current?.focus()
+                  setSelectedId(null)
+                }} />}
               </div>
             )}
           </>

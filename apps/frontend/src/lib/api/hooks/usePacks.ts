@@ -202,8 +202,10 @@ export interface EvaluationRow extends SystemFit {
   pattern: { id: string; name: string }
   pack: { id: string; name: string }
   engine: EngineStatus
-  /** FairMind computes this evaluation itself from files you upload. */
+  /** A run engine exists. Inputs and provider setup depend on the selected system. */
   runnable: boolean
+  /** A result read from another measurement, without a standalone run engine. */
+  derivedFrom?: 'fairness_test' | 'monitoring' | 'environmental_impact' | null
   /** A judge model reads this evaluation's verdicts, and no judge has been validated against labelled answers yet. */
   judgeNotValidated?: boolean
   codeLocation: string | null
@@ -446,6 +448,13 @@ export interface AskAnswer {
   model: string
   systemsRead: number
   runsRead: number
+  scope?: {
+    exactCounts: boolean
+    systemsTotal: number
+    waitingRunsTotal: number
+    systemsTruncated: boolean
+    waitingRunsTruncated: boolean
+  }
 }
 
 /** A board a person pinned from Ask FairMind: the question and the widget layout; figures are read live when it is drawn. */

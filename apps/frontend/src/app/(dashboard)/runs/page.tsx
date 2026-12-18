@@ -43,6 +43,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
   const [output, setOutput] = useState('')
   const [route, setRoute] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [confirmStep, setConfirmStep] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
 
   const r = run.data
@@ -58,6 +59,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
 
   async function act(key: string, call: () => Promise<{ error: string | null }>, clear?: () => void) {
     setBusy(key)
+    setConfirmStep(null)
     setFailure(null)
     const res = await call()
     setBusy(null)
@@ -148,16 +150,25 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
             <Text color="secondary">{current.title}. {current.detail}</Text>
             {current.output && <Text type="supporting" color="secondary">Expected: {current.output}</Text>}
             <div className="fm-rn-box">
-              <Text type="supporting" color="secondary">The agent can draft this step. It goes on the ledger with who did it, and every decision still waits for a person.</Text>
-              <div>
-                <Button
-                  label="Let the agent draft this step"
-                  size="sm"
-                  isLoading={busy === 'agent'}
-                  isDisabled={busy !== null}
-                  onClick={() => act('agent', () => runAgent(r.id, current.id))}
-                />
-              </div>
+              <Text type="supporting" color="secondary">
+                The agent records its output on the ledger and advances the workflow immediately. {branches.length > 0 && 'It also chooses the next branch. '}A person still makes each approval decision.
+              </Text>
+              <HStack gap={2} wrap="wrap">
+                {confirmStep === current.id ? (
+                  <>
+                    <Button
+                      label="Confirm and complete step"
+                      size="sm"
+                      isLoading={busy === 'agent'}
+                      isDisabled={busy !== null}
+                      onClick={() => act('agent', () => runAgent(r.id, current.id))}
+                    />
+                    <Button label="Cancel" variant="secondary" size="sm" onClick={() => setConfirmStep(null)} />
+                  </>
+                ) : (
+                  <Button label="Let the agent do this step" size="sm" isDisabled={busy !== null} onClick={() => setConfirmStep(current.id)} />
+                )}
+              </HStack>
             </div>
             <Text weight="bold">Or record it yourself</Text>
             {branches.length > 0 && (
@@ -263,11 +274,15 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
   const [status, setStatus] = useState<'all' | RunStatus>('all')
   const selectedId = params.get('run')
 
-  const all: RunSummary[] = runs.data ?? []
+  const all: RunSummary[] = useMemo(() => runs.data ?? [], [runs.data])
   const present = useMemo(() => (Object.keys(STATUS_WORD) as RunStatus[]).filter((s) => all.some((r) => r.status === s)), [all])
   const visible = status === 'all' ? all : all.filter((r) => r.status === status)
   const waitingOnPerson = all.filter((r) => r.status === 'waiting').length
-  const select = (id: string) => router.replace(`/runs?run=${encodeURIComponent(id)}`, { scroll: false })
+  const select = (id: string) => {
+    const next = new URLSearchParams(params)
+    next.set('run', id)
+    router.replace(`/runs?${next}`, { scroll: false })
+  }
 
   return (
     <div className="fm-page">
@@ -276,9 +291,9 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
           <VStack gap={1}>
             <Heading level={1}>Runs</Heading>
             <Text color="secondary">
-              {runs.loading && !runs.data
-                ? 'Loading runs.'
-                : `${all.length} run${all.length === 1 ? '' : 's'}, ${waitingOnPerson} waiting on a person.`}
+              {runs.error ? 'Workflow run counts are unavailable.' : runs.loading && !runs.data
+                ? 'Loading workflow runs.'
+                : `${all.length} workflow run${all.length === 1 ? '' : 's'}, ${waitingOnPerson} waiting on a person.`}
             </Text>
           </VStack>
           {all.length > 0 && (
@@ -304,10 +319,10 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
 
         {runs.loading && !runs.data ? (
           <Skeleton height={320} />
-        ) : runs.data && all.length === 0 ? (
+        ) : !runs.error && runs.data && all.length === 0 ? (
           <EmptyState
-            title="No runs yet"
-            description="A run starts when a workflow is started from a framework or a system. Open Frameworks to start one."
+            title="No workflow runs yet"
+            description="Start a workflow from a framework or a system. Individual check results are under Evaluations."
             actions={<Button label="Open frameworks" variant="secondary" href="/frameworks" />}
           />
         ) : runs.data ? (

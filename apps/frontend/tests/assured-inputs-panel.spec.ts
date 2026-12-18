@@ -153,3 +153,52 @@ test('Run what is ready starts only the plans whose required inputs are admitted
   expect(started[0].key).toBeTruthy()
   await expect(panel.getByRole('button', { name: 'Run what is ready' })).toBeDisabled()
 })
+
+test('sandbox setup distinguishes permission, disabled service and missing configuration', async ({ page }) => {
+  await installGridFixtures(page)
+  let status = 403
+  await page.route('**/api/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/api/proxy', '')
+    if (path.endsWith('/evaluation-v2/target-versions')) return json(route, status === 200 ? [] : { detail: 'Unavailable' }, status)
+    if (path.includes('/evaluation-v2/')) return json(route, [])
+    return systemFile(route, path)
+  })
+  await page.goto('/systems/sys-a?stage=assess')
+  const panel = page.getByRole('region', { name: 'Inputs for sandboxed tests' })
+  await expect(panel.getByText(/permission to read/)).toBeVisible()
+  status = 404
+  await panel.getByRole('button', { name: 'Retry setup' }).click()
+  await expect(panel.getByText(/service is unavailable/)).toBeVisible()
+  status = 200
+  await panel.getByRole('button', { name: 'Retry setup' }).click()
+  await expect(panel.getByText(/ask an administrator to configure/i)).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Run what is ready' })).toHaveCount(0)
+})
+
+test('input status remains available while plans cannot be read', async ({ page }) => {
+  await installGridFixtures(page)
+  let denied = true
+  let scansDown = true
+  await page.route('**/api/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/evaluation-v2/target-versions')) return json(route, [target])
+    if (path.endsWith('/evaluation-v2/plans') && denied) return json(route, { detail: 'Denied' }, 403)
+    if (path.endsWith('/evaluation-v2/artifacts')) return scansDown
+      ? json(route, { detail: 'Unavailable' }, 503)
+      : json(route, [stored(sha('a'), 'available')])
+    if (path.includes('/evaluation-v2/')) return json(route, [])
+    return systemFile(route, path.replace('/api/proxy', ''))
+  })
+  await page.goto('/systems/sys-a?stage=assess')
+  const panel = page.getByRole('region', { name: 'Inputs for sandboxed tests' })
+  await expect(panel.getByText(/permission to read the plans/i)).toBeVisible()
+  await expect(panel.getByText('No plan uses it yet')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Run what is ready' })).toHaveCount(0)
+  await expect(panel.getByText(/input scan status unavailable/i)).toBeVisible()
+  scansDown = false
+  await panel.getByRole('button', { name: 'Retry scan status' }).click()
+  await expect(panel.getByText('1 of 4 ready')).toBeVisible()
+  denied = false
+  await panel.getByRole('button', { name: 'Retry plans' }).click()
+  await expect(panel.getByText(/No active worker plan/)).toBeVisible()
+})

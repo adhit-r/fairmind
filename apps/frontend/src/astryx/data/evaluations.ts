@@ -1,4 +1,4 @@
-import type { ResultStatus, RunWay, SystemFit } from '@/lib/api/hooks/usePacks'
+import type { EvaluationRow, ResultStatus, RunWay, SystemFit } from '@/lib/api/hooks/usePacks'
 
 /** How a stored evaluation result reads on screen. Static labels only. */
 export const RESULT_WORD: Record<ResultStatus, string> = {
@@ -39,17 +39,20 @@ export function presetFor(bounds: Bounds, limit: number | null): number | null {
   return (sorted.find((b) => proves(b.bound, limit)) ?? sorted[sorted.length - 1]).count
 }
 
-export type Bucket = 'ready' | 'file' | 'setup' | 'other'
+export type Bucket = 'ready' | 'file' | 'setup' | 'derived' | 'other'
+type CatalogueFit = SystemFit & Partial<Pick<EvaluationRow, 'derivedFrom' | 'runnable'>>
 /** Where an evaluation sits for one system; null when FairMind cannot run it at all. */
-export function bucketOf(row: SystemFit): Bucket | null {
+export function bucketOf(row: CatalogueFit): Bucket | null {
   const ways = row.ways ?? []
-  if (ways.length === 0) return null
+  if (row.derivedFrom) return 'derived'
+  if (ways.length === 0 && !row.runnable) return null
   if (row.fit === 'other') return 'other'
+  if (row.fit === 'unknown') return 'setup'
   if (ways.some((w) => w.way !== 'files' && w.ready)) return 'ready'
   return ways.some((w) => w.way === 'files') ? 'file' : 'setup'
 }
-export function groupRows<T extends SystemFit>(rows: T[]): Record<Bucket, T[]> {
-  const out: Record<Bucket, T[]> = { ready: [], file: [], setup: [], other: [] }
+export function groupRows<T extends CatalogueFit>(rows: T[]): Record<Bucket, T[]> {
+  const out: Record<Bucket, T[]> = { ready: [], file: [], setup: [], derived: [], other: [] }
   for (const r of rows) {
     const b = bucketOf(r)
     if (b) out[b].push(r)

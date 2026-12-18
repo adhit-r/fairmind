@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -458,6 +459,7 @@ def _org_coverage(db: Session, org_id: str, installed: List[str], res: Optional[
 def _evaluation_json(ev, installed: set, res: dict) -> dict:
     pattern = PATTERNS[ev.pattern]
     pack_id = cat.EVALUATION_PACK[ev.id]
+    evidence_rule = evaluation_results.RULES.get(ev.id)
     return {
         "id": ev.id,
         "name": ev.name,
@@ -469,7 +471,8 @@ def _evaluation_json(ev, installed: set, res: dict) -> dict:
         "pattern": {"id": pattern.id, "name": pattern.name},
         "pack": _pack_ref(pack_id),
         "engine": ev.engine,
-        "runnable": ev.id in eval_engines.REGISTRY,  # FairMind computes it from uploaded files
+        "runnable": ev.id in eval_engines.REGISTRY,  # actual readiness depends on system setup
+        "derivedFrom": evidence_rule[0] if evidence_rule else None,
         "judgeNotValidated": ev.id in eval_engines.JUDGED,  # a judge model reads its verdicts, and no judge is validated yet
         "codeLocation": ev.codeLocation,
         "commonControl": ev.commonControl,
@@ -1364,7 +1367,10 @@ ASK_SYSTEM = (
     "You are FairMind's assistant. You answer one person's question about their organisation's AI systems, "
     "each system's release gate (verdict, confidence and the state of each check) and the workflow runs "
     "waiting for a person. Use only the facts you are given. When the facts do not answer the question, say "
-    "what is missing instead of guessing. Answer in at most four short sentences of plain prose. In systems, "
+    "what is missing instead of guessing. Use scope.systemsTotal and scope.waitingRunsTotal for exact organisation "
+    "totals. When truncated, systems are the first by name and waitingRuns are the newest. Qualify claims "
+    "based on those details and never infer fleet-wide counts or absence from a partial list. "
+    "Answer in at most four short sentences of plain prose. In systems, "
     "list the systems your answer is about, by the id given in the facts, each with a reason of a few words."
 )
 ASK_BOARD_PROMPT = Path(__file__).with_name("ask_board_prompt.txt")  # generated: npm run gen:ask-board in apps/frontend
@@ -1397,18 +1403,52 @@ ASK_SCHEMA = {
     "required": ["answer", "board", "systems"],
     "additionalProperties": False,
 }
-ASK_MAX_SYSTEMS = 60  # ponytail: the first 60 systems by name; retrieve by question if estates outgrow one prompt
+ASK_MAX_SYSTEMS = 60
+ASK_MAX_WAITING = 30
 
 
 class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
+def _ask_counts(db: Session, org_id: str, question: str) -> Optional[dict]:
+    """Answer only unqualified totals directly. Never discard filters such as risk tier or owner."""
+    question = " ".join(question.lower().split()).rstrip("?.!")
+    systems = r"(?:registered )?(?:ai )?systems"
+    waiting = r"(?:waiting (?:workflow )?runs|(?:workflow )?runs (?:are )?waiting)"
+    match = re.fullmatch(
+        r"(?:how many|count(?: all)?|(?:what is the )?(?:total )?number of) "
+        rf"(?P<subject>{systems}(?: and (?:how many )?{waiting})?|{waiting})"
+        r"(?: do we have| are there| are registered)?"
+        r"(?: in total| (?:are )?in (?:our|the|this) (?:organisation|organization|portfolio|estate))?",
+        question,
+    )
+    if not match:
+        return None
+    total, waiting_total = db.execute(
+        text("SELECT (SELECT COUNT(*) FROM governance_ai_systems WHERE org_id = :org), "
+             "(SELECT COUNT(*) FROM workflow_runs WHERE org_id = :org AND status = 'waiting')"),
+        {"org": org_id},
+    ).one()
+    subject = match["subject"]
+    parts = []
+    if "systems" in subject:
+        parts.append(f"{total} registered system{'s' if total != 1 else ''}")
+    if "runs" in subject:
+        parts.append(f"{waiting_total} waiting workflow run{'s' if waiting_total != 1 else ''}")
+    return {
+        "answer": " and ".join(parts) + ".", "board": "", "systems": [], "provider": "FairMind", "model": "",
+        "systemsRead": 0, "runsRead": 0,
+        "scope": {"exactCounts": True, "systemsTotal": total, "waitingRunsTotal": waiting_total,
+                  "systemsTruncated": False, "waitingRunsTruncated": False},
+    }
+
+
 def _ask_facts(db: Session, org_id: str) -> dict:
     from api.routes.fairness_runs import _gate_payload
 
     systems = db.execute(
-        text("SELECT id, name, risk_tier, lifecycle_stage FROM governance_ai_systems WHERE org_id = :org ORDER BY name LIMIT :n"),
+        text("SELECT id, name, risk_tier, lifecycle_stage, COUNT(*) OVER () AS total FROM governance_ai_systems WHERE org_id = :org ORDER BY name, id LIMIT :n"),
         {"org": org_id, "n": ASK_MAX_SYSTEMS},
     ).fetchall()
     estate = []
@@ -1424,11 +1464,18 @@ def _ask_facts(db: Session, org_id: str) -> dict:
             "reasons": gate["reasons"][:6],
         })
     waiting = db.execute(
-        text("SELECT * FROM workflow_runs WHERE org_id = :org AND status = 'waiting' ORDER BY created_at DESC LIMIT 30"),
-        {"org": org_id},
+        text("SELECT *, COUNT(*) OVER () AS total FROM workflow_runs WHERE org_id = :org AND status = 'waiting' ORDER BY created_at DESC, id LIMIT :n"),
+        {"org": org_id, "n": ASK_MAX_WAITING},
     ).mappings().all()
     runs = [{k: v for k, v in _summary(db, r).items() if k in ("workflowName", "currentStep", "waitingFor", "createdAt")} for r in waiting]
-    return {"systems": estate, "waitingRuns": runs}
+    # Window counts cover the same rows and filters as each limited detail query.
+    total = systems[0].total if systems else 0
+    waiting_total = waiting[0]["total"] if waiting else 0
+    scope = {
+        "exactCounts": False, "systemsTotal": total, "waitingRunsTotal": waiting_total,
+        "systemsTruncated": total > len(estate), "waitingRunsTruncated": waiting_total > len(runs),
+    }
+    return {"systems": estate, "waitingRuns": runs, "scope": scope}
 
 
 def _ask_board_library() -> str:
@@ -1445,6 +1492,9 @@ async def ask(body: AskBody, m: OrgMembership = Depends(_member), db: Session = 
     row = _ai_row(db, m.org_id)
     if not row or not row["enabled"]:
         raise HTTPException(status_code=409, detail="Set up an AI provider in organisation settings to ask FairMind")
+    counts = _ask_counts(db, m.org_id, body.question)
+    if counts is not None:
+        return counts
     conn = _stored_connection(row)
     facts = _ask_facts(db, m.org_id)
     names = {s["id"]: s["name"] for s in facts["systems"]}
@@ -1471,6 +1521,7 @@ async def ask(body: AskBody, m: OrgMembership = Depends(_member), db: Session = 
         "model": meta["model"],
         "systemsRead": len(facts["systems"]),
         "runsRead": len(facts["waitingRuns"]),
+        "scope": facts["scope"],
     }
 
 

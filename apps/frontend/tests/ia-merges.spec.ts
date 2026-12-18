@@ -49,7 +49,7 @@ test('agent audits and environment are categories of Evaluations', async ({ page
   const categories = page.getByRole('navigation', { name: 'Category' })
   await expect(categories.getByRole('link', { name: 'Environment' })).toHaveAttribute('aria-current', 'true')
   await categories.getByRole('link', { name: 'All evaluations' }).click()
-  await expect(page).toHaveURL(/\/evaluations$/)
+  await expect(page).toHaveURL(/\/evaluations\?system=sys-a$/)
 })
 
 test('my tasks are rows in the Review queue and the team view is on the Plan', async ({ page }) => {

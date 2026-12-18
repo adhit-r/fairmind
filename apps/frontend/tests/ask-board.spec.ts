@@ -55,7 +55,10 @@ async function asking(page: Page, board: string, pinned: Pinned[] = [], more?: (
   })
   await page.route(/\/api\/v1\/packs\/ai-provider(\?|$)/, (route) => json(route, provider))
   await page.route(/\/api\/v1\/packs\/ask(\?|$)/, (route) =>
-    json(route, { answer: 'Two systems need attention.', board, systems: [], provider: 'Anthropic', model: 'test-model', systemsRead: 2, runsRead: 0 }),
+    json(route, {
+      answer: 'Two systems need attention.', board, systems: [], provider: 'Anthropic', model: 'test-model', systemsRead: 60, runsRead: 30,
+      scope: { exactCounts: false, systemsTotal: 61, waitingRunsTotal: 31, systemsTruncated: true, waitingRunsTruncated: true },
+    }),
   )
   await page.goto('/ask')
   await page.getByRole('textbox').fill('Which systems fail?')
@@ -66,6 +69,8 @@ async function asking(page: Page, board: string, pinned: Pinned[] = [], more?: (
 test.describe('Ask FairMind board', () => {
   test('draws the release matrix from the fixtures, not from the model', async ({ page }) => {
     await asking(page, 'root = Board([m])\nm = ReleaseMatrix("all")')
+    await expect(page.getByText('Partial coverage', { exact: true })).toBeVisible()
+    await expect(page.getByText('Anthropic test-model received details for the first 60 of 61 registered systems by name and the newest 30 of 31 waiting workflow runs. Board widgets load data separately.', { exact: true })).toBeVisible()
     const board = page.getByRole('region', { name: 'Release checks' })
     await expect(board).toBeVisible()
     await expect(board.getByRole('link', { name: 'Grid system A' })).toHaveAttribute('href', '/systems/sys-a')
