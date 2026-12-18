@@ -58,6 +58,7 @@ from api.routes.pack_catalogue import EVALUATIONS, VERSION as CATALOGUE_VERSION
 from api.routes.system_targets import MAX_ANSWER_BYTES, TIMEOUT_S, Target, TargetError, ask, runner_command, stored_target
 from database.connection import get_db
 from database.governance_models import GovernanceAISystem, GovernanceEvaluationReview, GovernanceEvidenceRun, GovernanceRisk
+from src.api.evaluation_admission import evaluation_admission
 from src.application.services.eval_engines import ALTERNATES, ENGINE_VERSION, REGISTRY, EngineError, Judge
 from src.application.services.eval_engines.common import REVIEW_DECISIONS, matches_schema, result, reviewed
 from src.application.services.eval_engines.behaviour import GEN_SYSTEM, CallError, Live
@@ -71,7 +72,7 @@ router = APIRouter()
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 EVIDENCE_TYPE = "evaluation_run"
-STALE_AFTER = timedelta(minutes=5)  # a running job that has not reported for this long died with its worker
+STALE_AFTER = timedelta(minutes=5)
 RUNNER_GONE_S = 60  # a runner that has not asked for prompts for this long has stopped
 RUNNER_ANSWER_S = TIMEOUT_S + 30  # the runner's own call to the system, plus its round trips to FairMind
 RUN_RESULT = {"passed": "passed", "failed": "failed", "insufficient": "insufficient_data"}
@@ -345,6 +346,12 @@ async def create_run(
 
 
 def _store_run(db: Session, org_id: str, user_id: str, system_id: str, evaluation_id: str, outcome: Dict[str, Any]) -> str:
+    evidence_id = _stage_run(db, org_id, user_id, system_id, evaluation_id, outcome)
+    db.commit()
+    return evidence_id
+
+
+def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluation_id: str, outcome: Dict[str, Any]) -> str:
     evidence_id = str(uuid.uuid4())
     provenance = outcome.get("provenance") or {}
     content = json.dumps({"evaluationId": evaluation_id, **outcome}, default=str)
@@ -446,7 +453,6 @@ def _store_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
                 "metadata": json.dumps({"evaluationId": evaluation_id, "evidenceId": evidence_id}),
             },
         )
-    db.commit()
     return evidence_id
 
 
@@ -454,14 +460,15 @@ def _store_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
 
 
 def _job_json(row) -> Dict[str, Any]:
+    # Slow provider calls can be healthy. Only committed state is terminal.
     status, error = row["status"], row["error"]
-    if status == "running" and datetime.now(timezone.utc) - datetime.fromisoformat(row["updated_at"]) > STALE_AFTER:
-        status, error = "failed", "The run stopped when its server restarted; start it again"
+    stale = status == "running" and datetime.now(timezone.utc) - datetime.fromisoformat(row["updated_at"]) > STALE_AFTER
     return {
         "id": row["id"],
         "evaluationId": row["evaluation_id"],
         "systemId": row["system_id"],
         "status": status,
+        "stale": stale,
         "phase": row["phase"],
         "done": row["done"],
         "total": row["total"],
@@ -480,7 +487,9 @@ def _update_job(db: Session, job_id: str, **values) -> None:
     if not values or values.keys() - {"done", "total", "phase", "status", "evidence_id", "error"}:
         raise ValueError("Unsupported evaluation job fields")
     sets = ", ".join(f"{k} = :{k}" for k in values)
-    db.execute(text(f"UPDATE governance_evaluation_jobs SET {sets}, updated_at = :now WHERE id = :id"), {**values, "now": _utc_now_iso(), "id": job_id})
+    if "status" in values:
+        sets += ", lease_expires_at = NULL"
+    db.execute(text(f"UPDATE governance_evaluation_jobs SET {sets}, updated_at = :now WHERE id = :id AND status = 'running'"), {**values, "now": _utc_now_iso(), "id": job_id})
     db.commit()
 
 
@@ -506,20 +515,27 @@ def _start_job(db, background, m, evaluation_id, engine, system, system_id, file
         raise HTTPException(status_code=422, detail="FairMind calls this system directly; run it without --local, or set its connection to a runner")
     facts = {"name": system[1], "risk_tier": system[2], "lifecycle_stage": system[3]}
     previous = _previous_metrics(db, system_id, evaluation_id)
-    now = _utc_now_iso()
-    job_id = str(uuid.uuid4())
-    db.execute(
-        text(
-            "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, phase, done, total, created_by, created_at, updated_at) "
-            "VALUES (:id, :org, :sys, :ev, 'running', 'Starting', 0, 0, :by, :now, :now)"
-        ),
-        {"id": job_id, "org": m.org_id, "sys": system_id, "ev": evaluation_id, "by": m.user_id, "now": now},
-    )
-    db.commit()
+    job_id = _admit_job(db, m.org_id, m.user_id, system_id, evaluation_id)
     background.add_task(
         _run_job, db.get_bind(), job_id, m.org_id, m.user_id, system_id, evaluation_id, engine, files, names, params, judge, target, facts, previous
     )
     return JSONResponse(status_code=202, content={"job": _job_json(_job_row(db, job_id))})
+
+
+def _admit_job(db: Session, org_id: str, user_id: str, system_id: str, evaluation_id: str) -> str:
+    """Commit a leased job under the deployment lock before either executor starts."""
+    now = _utc_now_iso()
+    job_id = str(uuid.uuid4())
+    with evaluation_admission():
+        db.execute(
+            text(
+                "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, phase, done, total, created_by, created_at, updated_at, lease_expires_at) "
+                "VALUES (:id, :org, :sys, :ev, 'running', 'Starting', 0, 0, :by, :now, :now, clock_timestamp() + :ttl)"
+            ),
+            {"ttl": STALE_AFTER, "id": job_id, "org": org_id, "sys": system_id, "ev": evaluation_id, "by": user_id, "now": now},
+        )
+        db.commit()
+    return job_id
 
 
 def make_live(target: Optional[Target], judge, facts: Dict[str, Any], progress, previous=None, ask_override=None) -> Live:
@@ -560,6 +576,57 @@ def make_live(target: Optional[Target], judge, facts: Dict[str, Any], progress, 
     return live
 
 
+def _heartbeat(bind, job_id: str) -> bool:
+    """A separate, short transaction keeps slow live jobs distinct from lost executors."""
+    with bind.begin() as conn:
+        return conn.execute(text(
+            "UPDATE governance_evaluation_jobs SET lease_expires_at = clock_timestamp() + :ttl "
+            "WHERE id = :id AND status = 'running'"
+        ), {"ttl": STALE_AFTER, "id": job_id}).rowcount == 1
+
+
+async def _keep_alive(bind, job_id: str) -> None:
+    while True:
+        await asyncio.sleep(30)
+        try:
+            if not await asyncio.to_thread(_heartbeat, bind, job_id):
+                return
+        except Exception:
+            logger.exception("Could not renew evaluation job %s", job_id)
+
+
+def recover_abandoned_jobs(bind) -> int:
+    # The row lock also serializes expiry with the only transaction that publishes evidence.
+    # A job with no lease (started before leases, or dead before its first heartbeat) expires once it stops updating.
+    with bind.begin() as conn:
+        return conn.execute(text(
+            "UPDATE governance_evaluation_jobs SET status = 'failed', updated_at = :now, "
+            "lease_expires_at = NULL, error = 'The evaluation worker stopped reporting. Start the run again.' "
+            "WHERE status = 'running' AND evidence_id IS NULL AND (lease_expires_at < clock_timestamp() "
+            "OR (lease_expires_at IS NULL AND updated_at::timestamptz < clock_timestamp() - :stale))"
+        ), {"now": _utc_now_iso(), "stale": STALE_AFTER}).rowcount
+
+
+def _fail_job(db: Session, job_id: str, error: str) -> None:
+    db.rollback()
+    _update_job(db, job_id, status="failed", error=error)
+
+
+def _finish_job(db: Session, job_id: str, org_id: str, user_id: str, system_id: str,
+                evaluation_id: str, outcome: Dict[str, Any], explain: bool) -> None:
+    """A single commit makes the output, findings, explanations and terminal state visible."""
+    job = db.execute(text(
+        "SELECT status FROM governance_evaluation_jobs WHERE id=:id AND org_id=:org "
+        "AND system_id=:system AND evaluation_id=:evaluation FOR UPDATE"
+    ), {"id": job_id, "org": org_id, "system": system_id, "evaluation": evaluation_id}).scalar_one()
+    if job != "running":
+        return  # A replay or stale attempt must never create a second result.
+    evidence_id = _stage_run(db, org_id, user_id, system_id, evaluation_id, outcome)
+    if explain:
+        save_explanations(db, org_id, system_id, outcome["detail"], user_id, evidence_id)
+    _update_job(db, job_id, status="done", phase="Done", evidence_id=evidence_id)
+
+
 async def _run_job(bind, job_id, org_id, user_id, system_id, evaluation_id, engine, files, names, params, judge, target: Optional[Target], facts, previous):
     db = Session(bind=bind)
     lock = asyncio.Lock()
@@ -571,8 +638,9 @@ async def _run_job(bind, job_id, org_id, user_id, system_id, evaluation_id, engi
     relay = None
     if target and target.via_runner:
         relay = _RELAYS[job_id] = _Relay(asyncio.get_running_loop())
-    live = make_live(target, judge, facts, progress, previous, relay.ask if relay else None)
+    heartbeat = asyncio.create_task(_keep_alive(bind, job_id))
     try:
+        live = make_live(target, judge, facts, progress, previous, relay.ask if relay else None)
         outcome = await engine.run(files, params, live)
         traces = "traces" in files
         # FairMind's agent runs on the judge's own connection; live runs say nothing of the provider behind them
@@ -589,19 +657,23 @@ async def _run_job(bind, job_id, org_id, user_id, system_id, evaluation_id, engi
             "provenance": {"class": "computed_from_upload" if traces and not target else "measured_live", "modelJudged": live.judged > 0},
             **({"probes": live.generated} if live.generated else {}),  # restricted suites never generate, so never land here
         })
-        evidence_id = await run_in_threadpool(_store_run, db, org_id, user_id, system_id, evaluation_id, outcome)
-        if "traces" in files and evaluation_id in TRACE_ENGINES:  # each run tested opens explained
-            await run_in_threadpool(save_explanations, db, org_id, system_id, outcome["detail"], user_id, evidence_id)
-        await run_in_threadpool(_update_job, db, job_id, status="done", phase="Done", evidence_id=evidence_id)
+        await run_in_threadpool(
+            _finish_job, db, job_id, org_id, user_id, system_id, evaluation_id, outcome,
+            traces and evaluation_id in TRACE_ENGINES,
+        )
+    except asyncio.CancelledError:
+        await run_in_threadpool(_fail_job, db, job_id, "Evaluation cancelled before completion")
+        raise
     except EngineError as e:
-        await run_in_threadpool(_update_job, db, job_id, status="failed", error=str(e))
+        await run_in_threadpool(_fail_job, db, job_id, str(e))
     except Exception:
         logger.exception("behaviour test %s for %s failed", evaluation_id, system_id)
-        db.rollback()
-        await run_in_threadpool(_update_job, db, job_id, status="failed", error="The run stopped on an unexpected error")
+        await run_in_threadpool(_fail_job, db, job_id, "The run stopped on an unexpected error")
     finally:
         _RELAYS.pop(job_id, None)
-        db.close()
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        await run_in_threadpool(db.close)
 
 
 # --- the runner: prompts out to the customer's network, answers back ------------------------------

@@ -6,6 +6,7 @@ Generates professional PDF reports for bias audits, compliance certificates, and
 
 import logging
 import os
+from html import escape
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 from pathlib import Path
@@ -144,69 +145,51 @@ class ReportGeneratorService:
         return str(filepath)
 
     async def generate_compliance_certificate(self, model_data: Dict[str, Any], compliance_data: Dict[str, Any]) -> str:
-        """
-        Generate a Compliance Certificate PDF.
-        
-        Args:
-            model_data: Dictionary containing model metadata.
-            compliance_data: Dictionary containing compliance status and requirements.
-            
-        Returns:
-            Path to the generated PDF file.
-        """
-        # A model name can recur across organisations, frameworks and reruns.
-        filename = f"compliance_cert_{uuid.uuid4()}.pdf"
-        filepath = self.output_dir / filename
-        
+        """Render a dated, system-specific evidence review with traceable clause states."""
+        filepath = self.output_dir / f"compliance_review_{uuid.uuid4()}.pdf"
         doc = SimpleDocTemplate(str(filepath), pagesize=letter)
-        story = []
-        
-        # Title
-        story.append(Paragraph("Certificate of Compliance", self.styles['ReportTitle']))
-        story.append(Spacer(1, 0.5*inch))
-        
-        # Certification Text
-        cert_text = f"""
-        This document certifies that the model <b>{model_data.get('name')}</b> (Version {model_data.get('version')})
-        has been evaluated against the <b>{compliance_data.get('framework', 'Standard AI')}</b> framework.
-        """
-        story.append(Paragraph(cert_text, self.styles['Normal']))
-        story.append(Spacer(1, 0.25*inch))
-        
-        # Status
-        status = compliance_data.get("status", "Pending")
-        story.append(Paragraph(f"Compliance Status: <b>{status}</b>", self.styles['Heading3']))
-        
-        # Requirements Checklist
-        story.append(Paragraph("Requirements Checklist", self.styles['SectionHeader']))
-        
-        req_data = [["Requirement", "Status", "Evidence"]]
-        for req in compliance_data.get("requirements", []):
-            req_data.append([
-                req.get("name", "Unknown"),
-                req.get("status", "Pending"),
-                "Verified" if req.get("evidence") else "Missing"
-            ])
-            
-        t = Table(req_data, colWidths=[3.5*inch, 1*inch, 1.5*inch])
-        t.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2f855a')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black)
-        ]))
-        story.append(t)
-        
-        # Signature
-        story.append(Spacer(1, 1*inch))
-        story.append(Paragraph("_" * 30, self.styles['Normal']))
-        story.append(Paragraph("Authorized Signature", self.styles['Normal']))
-        story.append(Paragraph(f"Date: {datetime.now().strftime('%Y-%m-%d')}", self.styles['Normal']))
-        
-        doc.build(story)
-        logger.info(f"Generated Compliance Certificate: {filepath}")
+
+        def paragraph(value, style="Normal"):
+            return Paragraph(escape(str(value)), self.styles[style])
+
+        story = [
+            paragraph("Compliance evidence review", "ReportTitle"),
+            paragraph(f"System: {model_data.get('name')} ({model_data.get('id')})"),
+            paragraph(f"Version: {model_data.get('version') or 'Unspecified'}"),
+            paragraph(f"Framework: {compliance_data['framework']}"),
+            paragraph(f"Generated {datetime.utcnow():%Y-%m-%d %H:%M} UTC"),
+            paragraph(compliance_data["status"], "Heading3"),
+            paragraph("This review does not certify compliance. Coverage counts applicable clauses "
+                      "with passing measured evidence. Attestations, estimates and stale evidence "
+                      "do not count as passing measurements."),
+            Spacer(1, 0.15 * inch),
+        ]
+        if compliance_data.get("reason"):
+            story.append(paragraph(compliance_data["reason"]))
+        requirements = compliance_data.get("requirements", [])
+        if requirements:
+            rows = [["Clause", "Status", "Evidence IDs"]]
+            for row in requirements:
+                rows.append([
+                    paragraph(row["name"]), paragraph(row["status"]),
+                    paragraph(", ".join(row.get("evidence_ids", [])) or "-"),
+                ])
+            table = Table(rows, colWidths=[3.4 * inch, 1.1 * inch, 2 * inch], repeatRows=1, splitInRow=1)
+            table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2f855a")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ]))
+            story.append(table)
+        try:
+            doc.build(story)
+        except Exception:
+            filepath.unlink(missing_ok=True)
+            raise
         return str(filepath)
+
     async def generate_model_card(self, model_data: Dict[str, Any], card_data: Dict[str, Any]) -> str:
         """
         Generate a Model Card PDF.

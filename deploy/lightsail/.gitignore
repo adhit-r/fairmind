@@ -2,3 +2,9 @@
 *.env
 tunnel.json
 .deployed
+.deploy.lock
+.admission.lock
+.failed
+.release.json
+.previous.json
+.*.tmp

@@ -8,8 +8,6 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "api_route"}
-# Needs the running loop for asyncio.create_task, which a threadpool thread lacks.
-LOOP_BOUND = {("src/api/routers/compliance_automation.py", "run_compliance_schedule_now")}
 
 
 def _is_plain_route(fn: ast.AsyncFunctionDef) -> bool:
@@ -29,6 +27,5 @@ def test_async_routes_await_something():
         rel = path.relative_to(BACKEND).as_posix()
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.AsyncFunctionDef) and _is_plain_route(node) and not _awaits(node):
-                if (rel, node.name) not in LOOP_BOUND:
-                    offenders.append(f"{rel}:{node.lineno} {node.name}")
+                offenders.append(f"{rel}:{node.lineno} {node.name}")
     assert not offenders, "async routes that never await; make them plain def:\n" + "\n".join(offenders)

@@ -5,20 +5,15 @@
  *
  *   npm run outline        # FAIRMIND_APP_URL, the live app by default
  */
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { APP, CHROME, demoContext } from './run'
+import { documentedPages, routeKey } from '../scripts/navigation'
 
 const DOCS = fileURLToPath(new URL('..', import.meta.url))
 const PACE_MS = Number(process.env['FAIRMIND_PACE_MS'] ?? 9000)
-
-// Every page in the menu, read from its source as text (importing it would pull in the app's icon library).
-const MENU = [...new Set([...readFileSync(join(DOCS, '../frontend/src/astryx/nav.ts'), 'utf8').matchAll(/href: '(\/[^']*)'/g)].map(m => m[1]!))]
-
-/** The route key a doc page names in <PageAnatomy route="…" />: the path without its slash. */
-export const routeKey = (path: string): string => path.replace(/^\//, '').replace(/\//g, '.') || 'home'
 
 // Record ids in API paths: UUIDs, long hex and numbers.
 const ID = /\/(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d+)(?=\/|$)/gi
@@ -76,7 +71,7 @@ async function main(): Promise<void> {
       const path = u.pathname.replace(/^\/api\/proxy/, '')
       if (path.startsWith('/api/') && r.resourceType() === 'fetch') calls.push(`${r.method()} ${path.replace(ID, '/{id}')}`)
     })
-    const visit = async (path: string) => {
+    const visit = async (path: string, key = routeKey(path)) => {
       calls = []
       await page.goto(`${APP}${path}`)
       await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined)
@@ -86,7 +81,7 @@ async function main(): Promise<void> {
       const read = await page.evaluate(READ) as Record<string, any>
       const isData = (t: string): boolean => [...names].some(n => t.includes(n))
       const plain = (xs: string[]) => [...new Set(xs.filter(x => !isData(x)).map(x => x.replace(/^([a-z0-9]+: )?(.*)$/, (_m, k = '', t) => k + t.replace(/\d+/g, 'N'))))]
-      routes[routeKey(path)] = {
+      routes[key] = {
         path, title: read.title, headings: plain(read.headings), regions: plain(read.regions), controls: plain(read.controls),
         tables: read.tables.map((t: { name: string; headers: string[] }) => ({ name: isData(t.name) ? '' : t.name, headers: plain(t.headers) })),
         emptyStates: plain(read.emptyStates), requests: [...new Set(calls)].sort(),
@@ -95,7 +90,7 @@ async function main(): Promise<void> {
       // A page makes about 13 API calls and the server allows 100 a minute per client: pace the visits.
       await page.waitForTimeout(PACE_MS)
     }
-    for (const href of MENU) await visit(href)
+    for (const [key, path] of documentedPages()) await visit(path, key)
     // One system's file, opened from the board on Home, stands for every /systems/{id} page.
     await page.goto(`${APP}/dashboard`)
     await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined)

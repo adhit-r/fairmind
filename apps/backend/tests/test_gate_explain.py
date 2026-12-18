@@ -204,7 +204,11 @@ def test_a_failing_warning_rule_keeps_the_path_from_promising_go(monkeypatch):
     clean = gate()
     assert clean["verdict"] == "conditional_go" and clean["path"]["target"] == "go" and clean["path"]["options"][0]["verdictAfter"] == "go"
 
-    monkeypatch.setattr(PolicyService, "release_check", lambda self, org_id, system_id: {"blocking": [], "warnings": [{"ruleTitle": "Bias review", "policyName": "Lending policy"}]})
+    def warning_for_system(self, org_id, ids):
+        assert ids == [sid]
+        return {sid: {"blocking": [], "warnings": [{"ruleTitle": "Bias review", "policyName": "Lending policy"}]}}
+
+    monkeypatch.setattr(PolicyService, "release_checks", warning_for_system)
     warned = gate()
     assert warned["verdict"] == "conditional_go" and warned["path"]["target"] == "go"
     assert warned["path"]["options"] and all(o["verdictAfter"] == "conditional_go" for o in warned["path"]["options"])

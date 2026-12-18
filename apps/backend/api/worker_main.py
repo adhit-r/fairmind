@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from api.composition.evaluation_worker_jobs import (
@@ -51,6 +53,7 @@ async def recovery_loop(queue, *, interval_seconds: int, limit: int) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.last_worker_contact = None
     app.state.evaluation_worker_queue = None
     app.state.evaluation_artifact_store = None
     if not (settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled):
@@ -100,6 +103,19 @@ def create_worker_app() -> FastAPI:
     worker_app.include_router(evaluation_worker_router)
     worker_app.add_exception_handler(WorkerStop, stop_response)
     worker_app.add_exception_handler(WorkerRetry, retry_response)
+
+    @worker_app.get("/health/ready", include_in_schema=False)
+    def ready():
+        if not (settings.assurance_v2_enabled and settings.evaluation_worker_api_enabled):
+            return {"status": "disabled"}
+        # Polling an empty queue counts. A bound port, rejected token or failed
+        # database transaction does not. Long attempts report via heartbeat.
+        contact = getattr(worker_app.state, "last_worker_contact", None)
+        if (getattr(worker_app.state, "evaluation_worker_queue", None) is None
+                or contact is None or time.monotonic() - contact > 90):
+            return JSONResponse(status_code=503, content={"status": "not_ready"})
+        return {"status": "ready"}
+
     return worker_app
 
 

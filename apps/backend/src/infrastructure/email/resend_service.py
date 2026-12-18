@@ -60,6 +60,10 @@ class ResendEmailService:
         logger.error(f"Resend API error {resp.status_code}: {resp.text}")
         return f"The email service refused the message (status {resp.status_code})"
 
+    async def send_report_notice(self, to: str, subject: str, html: str) -> bool:
+        """A durable delivery can only be acknowledged after provider acceptance."""
+        return bool(self.api_key) and await self._send(to, subject, html)
+
     async def send_policy_alert(self, to: str, subject: str, html: str) -> bool:
         """A published policy rule started failing; the caller builds and escapes the message."""
         return await self._send(to, subject, html)

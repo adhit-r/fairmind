@@ -326,3 +326,83 @@ def test_a_rate_limit_or_gateway_error_is_retried_a_bounded_number_of_times(monk
     assert 1 <= pauses[0] <= 2 and pauses[1] == llm.RETRY_AFTER_MAX_S  # jittered backoff, then Retry-After capped
     assert asyncio.run(post([httpx.Response(503)] * 3)) == 503  # the last answer stands after three attempts
     assert asyncio.run(post([httpx.Response(429)], attempts=1)) == 429 and len(pauses) == 4  # a request's single attempt
+
+
+def _running_job(engine, job_id):
+    from api.routes.evaluation_runs import _utc_now_iso
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, done, total, created_at, updated_at) "
+            "VALUES (:job, 'org', 'sys', 'EV-SEC-01', 'running', 0, 10, :now, :now)"
+        ), {"job": job_id, "now": _utc_now_iso()})
+
+
+def test_a_late_result_cannot_replace_a_terminal_job(tmp_database):
+    from sqlalchemy.orm import Session
+    from api.routes.evaluation_runs import _finish_job, _job_row, _update_job
+
+    _running_job(tmp_database, "terminal")
+    with Session(tmp_database) as db:
+        _update_job(db, "terminal", status="done", evidence_id="original")
+        _finish_job(db, "terminal", "org", "user", "sys", "EV-SEC-01", {}, False)
+        _update_job(db, "terminal", status="failed", error="late failure")
+        assert _job_row(db, "terminal")["evidence_id"] == "original"
+        assert _job_row(db, "terminal")["status"] == "done"
+        assert db.scalar(text("SELECT count(*) FROM governance_evidence WHERE system_id='sys'")) == 0
+
+
+def test_progress_timeout_is_not_a_terminal_failure(tmp_database):
+    from sqlalchemy.orm import Session
+    from api.routes.evaluation_runs import _job_json, _job_row
+
+    _running_job(tmp_database, "slow")
+    with Session(tmp_database) as db:
+        db.execute(text("UPDATE governance_evaluation_jobs SET updated_at='2020-01-01T00:00:00+00:00' WHERE id='slow'"))
+        job = _job_json(_job_row(db, "slow"))
+        assert job["status"] == "running" and job["stale"] is True
+        assert job["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_is_reconciled_in_postgres(tmp_database, monkeypatch):
+    import asyncio
+    from api.routes import evaluation_runs
+
+    class Cancelled:
+        async def run(self, *args):
+            raise asyncio.CancelledError
+
+    _running_job(tmp_database, "cancelled")
+    monkeypatch.setattr(evaluation_runs, "make_live", lambda *args: None)
+    with pytest.raises(asyncio.CancelledError):
+        await evaluation_runs._run_job(
+            tmp_database, "cancelled", "org", "user", "sys", "EV-SEC-01", Cancelled(),
+            {}, {}, {}, None, None, {}, None,
+        )
+    with tmp_database.connect() as db:
+        job = evaluation_runs._job_row(db, "cancelled")
+        assert job["status"] == "failed" and job["error"] and not job["evidence_id"]
+
+
+def test_only_an_abandoned_job_is_recovered(tmp_database):
+    from datetime import datetime, timedelta, timezone
+    from api.routes.evaluation_runs import _heartbeat, recover_abandoned_jobs, _job_row
+
+    for job_id in ("active", "abandoned", "done", "legacy", "stale_legacy"):
+        _running_job(tmp_database, job_id)
+    with tmp_database.begin() as conn:
+        conn.execute(text("UPDATE governance_evaluation_jobs SET lease_expires_at=now()-interval '1 minute' WHERE id NOT LIKE '%legacy'"))
+        # a job with no lease that stopped updating (started before leases, or died before its first heartbeat)
+        conn.execute(text("UPDATE governance_evaluation_jobs SET updated_at=:t WHERE id='stale_legacy'"),
+                     {"t": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()})
+        conn.execute(text("UPDATE governance_evaluation_jobs SET status='done', evidence_id='result' WHERE id='done'"))
+    assert _heartbeat(tmp_database, "active")
+    assert recover_abandoned_jobs(tmp_database) == 2
+    assert not _heartbeat(tmp_database, "abandoned")
+    assert recover_abandoned_jobs(tmp_database) == 0
+    with tmp_database.connect() as db:
+        assert _job_row(db, "legacy")["status"] == "running"  # no lease, but still reporting
+        assert _job_row(db, "stale_legacy")["status"] == "failed"
+        assert _job_row(db, "active")["status"] == "running"
+        assert _job_row(db, "abandoned")["status"] == "failed"
+        assert _job_row(db, "done")["status"] == "done"

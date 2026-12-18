@@ -579,7 +579,6 @@ def save_explanations(db: Session, org_id: str, system_id: str, rows: List[Dict[
             {"id": _new_id(), "org": org_id, "sid": system_id, "tid": r["traceId"], "ev": evidence_id,
              "res": json.dumps(r, ensure_ascii=False), "by": by, "now": now},
         )
-    db.commit()
 
 
 def live_run_evaluations(db: Session, system_id: str) -> List[Dict[str, Any]]:
@@ -789,6 +788,7 @@ async def explain_trace(system_id: str, trace_id: str, m: OrgMembership = Depend
     except CallError as e:
         raise HTTPException(status_code=502, detail=str(e))
     save_explanations(db, m.org_id, system_id, [out], m.user_id)
+    db.commit()
     return {"explanation": {**out, "evidenceId": None, "createdAt": _utc_now_iso()}}
 
 

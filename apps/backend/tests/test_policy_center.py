@@ -126,6 +126,50 @@ def test_policy_lifecycle_enforcement_distribution_and_coverage(assurance_client
     assert client.get(f"/api/v1/ai-governance/organizations/{ORG_B}/policies/gate/system-a").status_code == 404
 
 
+def test_live_policy_facts_follow_the_system_stage_and_current_approval(assurance_client):
+    client, session_factory, _ = assurance_client
+    with session_factory() as session:
+        _seed_org(session, ORG_A, USER_A, role="admin")
+        sid, _, _ = _seed_catalog_and_system(session)
+        session.execute(
+            GovernanceAISystem.__table__.update().where(GovernanceAISystem.id == sid)
+            .values(risk_tier="high", lifecycle_stage="onboard")
+        )
+        session.commit()
+
+    system = f"/api/v1/ai-governance/systems/{sid}"
+    stage_rule = {
+        "id": "operate", "title": "Check the operating stage", "enforcement": "warn",
+        "check": {"fact": "system.lifecycle_stage", "op": "eq", "value": "operate"},
+    }
+    policy = client.post(BASE, json={"name": "Current release", "rules": [APPROVAL_RULE, stage_rule]}).raise_for_status().json()
+    url = f"{BASE}/{policy['id']}"
+    for action in ("submit", "approve", "publish"):
+        client.post(f"{url}/actions", json={"action": action}).raise_for_status()
+
+    def outcomes():
+        return {r["ruleId"]: r["outcome"] for r in client.get(f"{url}/evaluations").raise_for_status().json()}
+
+    with session_factory() as session:
+        session.execute(GovernanceApprovalWorkflow.__table__.insert().values(id="wf", name="wf", entity_type="ai_system", steps_json="[]"))
+        session.execute(GovernanceApprovalRequest.__table__.insert().values(
+            id="req", workflow_id="wf", entity_type="ai_system", entity_id=sid, status="approved",
+        ))
+        session.commit()
+
+    client.post(f"{system}/changes", json={"parts": ["docs"]}).raise_for_status()
+    assert client.get(system).json()["lifecycleStage"] == "operate"
+    assert outcomes() == {"high-risk-approval": "pass", "operate": "pass"}
+    # The historical decision remains accessible but no longer satisfies the live rules.
+    changed = client.post(f"{system}/changes", json={"parts": ["threshold"]}).raise_for_status().json()
+    assert changed["gate"]["approvalStatus"] == "not_requested"
+    assert client.get(system).json()["lifecycleStage"] == "onboard"
+    assert outcomes() == {"high-risk-approval": "fail", "operate": "fail"}
+    # A release simulation assumes approval, yet the lifecycle condition still sees the current stage.
+    assert changed["gate"]["policy"]["blocking"] == []
+    assert [w["ruleId"] for w in changed["gate"]["policy"]["warnings"]] == ["operate"]
+
+
 def test_latest_policy_gate_reads_the_stored_run_without_recording(assurance_client):
     client, session_factory, _ = assurance_client
     with session_factory() as session:
@@ -266,6 +310,49 @@ def test_release_gate_enforces_published_blocking_rules(assurance_client):
     gate = client.get(release_gate).json()
     assert gate["policy"] == {"blocking": [], "warnings": []}
     assert not any(r.startswith("Policy rule") for r in gate["reasons"])
+
+
+def test_release_checks_batch_published_rules_and_assigned_controls(assurance_client):
+    from sqlalchemy import event
+    from src.application.services.governance_assurance_service import GovernanceAssuranceService
+    from src.application.services.policy_service import PolicyService
+
+    client, session_factory, _ = assurance_client
+    with session_factory() as session:
+        _seed_org(session, ORG_A, USER_A, role="admin")
+        system, other_org, version = _seed_catalog_and_system(session)
+        ids = [system] + [f"extra-{i}" for i in range(99)]
+        session.execute(GovernanceAISystem.__table__.insert(), [
+            {"id": sid, "workspace_id": "workspace-a", "org_id": ORG_A, "name": sid, "owner": "Review team"}
+            for sid in ids[1:]
+        ])
+        for sid in ids[:5]:
+            assert GovernanceAssuranceService(session).assign_framework(ORG_A, sid, version)[1]
+
+    rule = {"id": "evidence", "title": "No missing evidence", "enforcement": "block",
+            "check": {"fact": "controls.missing_evidence", "op": "eq", "value": 0}}
+    policy = client.post(BASE, json={"name": "Release", "rules": [
+        rule, {**OWNER_RULE, "enforcement": "warn"}, APPROVAL_RULE,
+    ]}).raise_for_status().json()
+    for action in ("submit", "approve", "publish"):
+        client.post(f"{BASE}/{policy['id']}/actions", json={"action": action}).raise_for_status()
+
+    with session_factory() as session:
+        service = PolicyService(session)
+        reads = []
+
+        @event.listens_for(session.connection(), "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().lower().startswith(("select", "with")):
+                reads.append(statement)
+
+        checks = service.release_checks(ORG_A, [*ids, other_org])
+        assert set(checks) == set(ids)
+        assert [sid for sid in ids if checks[sid]["blocking"]] == ids[:5]
+        assert [sid for sid in ids if checks[sid]["warnings"]] == [system]
+        assert len(reads) <= 12
+        for sid in (system, ids[1], ids[-1]):
+            assert checks[sid] == service.release_check(ORG_A, sid)
 
 
 def test_policy_results_are_evidence_for_assigned_framework_controls(assurance_client):

@@ -1,11 +1,19 @@
 # Single-box production stack for Lightsail. The database runs on its own instance (README "Database").
 # Cloudflare Tunnel routes app.fairmind.xyz (see tunnel.yml); Next.js forwards /api/proxy/* to the backend.
+x-drain-lock: &drain-lock
+  type: bind
+  source: ./.admission.lock
+  target: /run/fairmind-drain
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
-  # Brings the schema up to date (scripts/setup_db.py) and verifies it before the
-  # backend starts; a failed migration or verify keeps the old backend running.
+  # rollout.py runs the candidate alone before replacing serving containers.
+  # depends_on below only orders startup for manual Compose commands.
   migrate:
     build: ../../apps/backend
-    image: fairmind-backend
+    image: ${FAIRMIND_MIGRATION_IMAGE:-fairmind-backend}
     env_file: backend.env
     command: ["python", "scripts/setup_db.py"]
     networks: [app]
@@ -22,8 +30,10 @@ services:
       # Only the frontend's proxy is trusted to say who the caller is (X-Forwarded-For);
       # rate limits and the audit trail read the address uvicorn derives from it.
       FORWARDED_ALLOW_IPS: 172.28.0.0/24
+      FAIRMIND_DRAIN_LOCK: /run/fairmind-drain
     networks: [app]
     volumes:
+      - *drain-lock
       - uploads:/app/uploads
       - datasets:/app/datasets
       - models:/app/models
@@ -40,12 +50,19 @@ services:
     image: fairmind-backend
     command: ["python", "-m", "uvicorn", "api.worker_main:app", "--host", "0.0.0.0", "--port", "8100", "--workers", "1"]
     env_file: backend.env
+    environment:
+      FAIRMIND_DRAIN_LOCK: /run/fairmind-drain
+    volumes:
+      - *drain-lock
     networks: [worker, egress]
     ports:
       - "127.0.0.1:8100:8100"
     depends_on: [backend]
     healthcheck:
-      disable: true  # the image's check probes :8000, which this listener does not serve
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8100/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   frontend:

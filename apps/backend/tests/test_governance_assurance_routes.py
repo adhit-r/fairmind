@@ -1030,3 +1030,43 @@ def test_stored_report_exports_pdf_and_docx_and_rejects_posted_claims(assurance_
     active_user["value"] = _token(USER_B)
     assert client.get(f"/api/v1/reports/snapshots/{report_id}/pdf").status_code == 404
     assert client.post("/api/v1/reports/bias-evaluation/docx", json={"report_id": report_id}).status_code == 404
+
+
+def test_approval_history_filters_before_paging_with_bounded_queries(assurance_client):
+    from sqlalchemy import text
+
+    client, factory, _ = assurance_client
+    with factory() as session:
+        _seed_org(session, ORG_A, USER_A, role="owner")
+        _seed_org(session, ORG_B, USER_B, role="owner")
+        system_id, _, _ = _seed_catalog_and_system(session)
+    base = "/api/v1/ai-governance"
+    pending = client.post(f"{base}/approval/system/{system_id}/request", json={}).json()["request"]
+    with factory() as session:
+        session.execute(text(
+            "INSERT INTO governance_approval_requests (id, workflow_id, entity_type, entity_id, ai_system_id, "
+            "requested_by, status, current_step, created_at, updated_at) "
+            "SELECT 'past-'||i, workflow_id, entity_type, entity_id, ai_system_id, requested_by, 'rejected', current_step, "
+            "'2000-01-01', '2000-01-01' FROM governance_approval_requests CROSS JOIN generate_series(1, 500) i "
+            "WHERE id = :request"
+        ), {"request": pending["id"]})
+        session.commit()
+    statements = []
+
+    def count_reads(_conn, _cursor, sql, *_args):
+        if sql.lstrip().upper().startswith("SELECT"):
+            statements.append(sql)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", count_reads)
+    url = f"{base}/approval-requests?entity_type=ai_system"
+    try:
+        all_rows = client.get(url).json()
+    finally:
+        event.remove(engine, "before_cursor_execute", count_reads)
+    assert len(all_rows) == 501
+    assert len(statements) <= 5
+    assert [r["id"] for r in client.get(url + "&status=pending").json()] == [pending["id"]]
+    page = client.get(url + "&status=rejected&limit=5&offset=2").json()
+    assert len(page) == 5 and page == all_rows[3:8]
+    assert client.get(url + "&limit=0").status_code == 422
