@@ -23,7 +23,7 @@ const OTHER: [string, string, string][] = [
 ]
 
 /** The latest environmental assessment in full: what was measured, how, what it asks for, and its evidence. */
-export function EnvDetail({ latest }: { latest: EnvAssessment }) {
+export function EnvDetail({ latest, hasLiveCondition = false }: { latest: EnvAssessment; hasLiveCondition?: boolean }) {
   const m = latest.metrics ?? {}
   const headline = HEADLINE.filter(([k]) => num(m[k]) !== null)
   const other = OTHER.filter(([k]) => num(m[k]) !== null).map(([k, label, unit]) => `${label} ${num(m[k])}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`)
@@ -37,7 +37,7 @@ export function EnvDetail({ latest }: { latest: EnvAssessment }) {
   ].filter((r): r is [string, string] => r[1] !== null)
   const missing = (latest.controls ?? []).filter((c) => !c.optional && c.status === 'missing')
   // Historical snapshots can contain obsolete wording for the live conditional check.
-  const blockers = (latest.blockers ?? []).filter((item) => item.code !== 'environmental_mitigation_missing')
+  const blockers = (latest.blockers ?? []).filter((item) => !hasLiveCondition || item.code !== 'environmental_mitigation_missing')
   const refs = latest.evidenceRefs ?? []
 
   return (

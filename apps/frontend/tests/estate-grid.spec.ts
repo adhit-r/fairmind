@@ -212,7 +212,7 @@ test.describe('Home board', () => {
     await page.route('**/api/v1/ai-governance/systems?**', route => route.fulfill({ json: [] }))
     await page.goto('/dashboard')
     await expect(page.getByRole('heading', { name: 'No registered AI systems yet' })).toBeVisible()
-    await expect(page.getByText(/attach a test result to the first open release check/)).toBeVisible()
+    await expect(page.getByRole('main').getByText(/attach a test result to the first open release check/)).toBeVisible()
     await expect(page.getByRole('link', { name: 'Find unregistered AI' })).toHaveAttribute('href', '/discovery')
     await expect(page.getByRole('link', { name: 'Register systems' })).toHaveAttribute('href', '/onboard')
     await expect(page.getByRole('region', { name: /failed release check/ })).toHaveCount(0)

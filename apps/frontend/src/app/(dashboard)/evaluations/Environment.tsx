@@ -50,6 +50,7 @@ function SystemRow({ system, orgId, state, focused, onAssess, onSaved }: { onSav
   const { latest, history, gate, loading, error, reload } = useEnvAssessments(orgId, system.id)
   const [exporting, setExporting] = useState<string | null>(null)
   const s = STATE[state] ?? STATE.unknown
+  const liveCondition = gate && latest?.assessment && latest.recommendation === 'conditional_go' && gate.assessmentId === latest.assessmentId
   const tier = latest?.impactTier ?? latest?.riskTier ?? null
 
   const exportIt = async () => {
@@ -106,10 +107,10 @@ function SystemRow({ system, orgId, state, focused, onAssess, onSaved }: { onSav
       {exporting && <div className="fm-env-detail"><Banner status="error" title="The export failed" description={exporting} /></div>}
       {focused && latest && (
         <div className="fm-env-detail">
-          {gate && orgId && latest.assessment && latest.recommendation === 'conditional_go' && (
+          {liveCondition && gate && orgId && (
             <EnvCondition key={latest.assessmentId} latest={latest} gate={gate} orgId={orgId} systemId={system.id} onSaved={onSaved} />
           )}
-          <EnvDetail latest={latest} />
+          <EnvDetail latest={latest} hasLiveCondition={Boolean(liveCondition && orgId)} />
         </div>
       )}
       {focused && history.length > 0 && (
