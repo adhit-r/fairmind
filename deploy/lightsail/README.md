@@ -117,8 +117,10 @@ Leave `.admission.lock` in place. Its inode is shared read-only with both APIs.
    updates. An unpublished manifest means wait. A failed pull or malformed manifest
    stops the attempt. Inspect the journal if main moves but the marker stalls.
 3. The timer holds an exclusive admission lock while checking PostgreSQL and swapping
-   services. New behaviour jobs and worker claims take a shared lock until commit
-   and return 503 during a drain. Existing work may still report progress. Active
+   services. New behaviour jobs and worker claims take a shared lock until commit.
+   During a drain, manual jobs and worker claims return 503. A queued Autopilot
+   run records a skipped attempt and can run again on a future sweep.
+   Existing work may still report progress. Active
    jobs or leases defer the release, and an unreadable query aborts it. Every
    stored `running` job counts. New behaviour jobs renew a five-minute database
    lease every 30 seconds. Recovery checks expired leases at startup and every

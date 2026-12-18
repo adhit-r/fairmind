@@ -13,6 +13,7 @@ export function useCanDecide() {
   const { selectedOrg } = useOrg()
   return selectedOrg?.role === 'admin'
     || selectedOrg?.role === 'owner'
+    || selectedOrg?.role === 'editor'
     || selectedOrg?.permissions?.includes('model:write') === true
 }
 

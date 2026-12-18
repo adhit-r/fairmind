@@ -163,7 +163,16 @@ def test_cannot_decide_a_superseded_pending_request():
     stale = client.post(f"{AIG}/approval-requests/previous-{sid}/decision", json={"decision": "rejected"})
     assert stale.status_code == 409
     assert client.get(f"{AIG}/systems/{sid}/seals").json() == []
+    retirement = f"{AIG}/systems/{sid}/retirement"
+
+    def no_pending():
+        tasks = client.get(retirement).raise_for_status().json()["tasks"]
+        return next(t["done"] for t in tasks if t["key"] == "no_pending")
+
+    assert no_pending() is False
     assert client.post(f"{AIG}/approval-requests/{req['id']}/decision", json={"decision": "rejected"}).status_code == 200
+    # The superseded row is history. Nobody can decide it, so it cannot block retirement.
+    assert no_pending() is True
 
 
 def test_linked_manual_evidence_cannot_turn_no_go_into_a_lifecycle_go():

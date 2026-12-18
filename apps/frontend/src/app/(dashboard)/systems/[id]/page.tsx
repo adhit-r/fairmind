@@ -542,9 +542,13 @@ function SystemFileBody({ id }: { id: string }) {
         <DecidePanel
           key={panel.requestId}
           requestId={panel.requestId}
-          verdict={gate.verdict}
+          verdict={gate.reviewVerdict ?? gate.verdict}
           blocker={gate.reasons[0]}
-          note={override?.text}
+          note={[
+            gate.reviewVerdict && gate.reviewVerdict !== gate.verdict &&
+              'The previous rejection keeps the release at no go until a reviewer approves this request.',
+            override?.text,
+          ].filter(Boolean).join(' ')}
           onDecide={async (decision, notes) => {
             const recorded = await file.recordDecision(panel.requestId, decision, notes).finally(refreshRegister)
             if (recorded && linkedId !== null) {

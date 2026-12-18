@@ -106,6 +106,8 @@ export interface GateCheck {
 
 export interface ReleaseGate {
   verdict: 'go' | 'conditional_go' | 'no_go'
+  /** The pending request's verdict before applying any previous rejection. */
+  reviewVerdict?: ReleaseGate['verdict']
   confidence: number
   band: 'measured' | 'estimated' | 'unknown'
   checks: GateCheck[]

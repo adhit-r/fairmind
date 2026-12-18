@@ -31,6 +31,10 @@ The [Lightsail guide](../../deploy/lightsail/README.md) covers the backend, work
 frontend, deployment checks, backups and recovery. The Next.js frontend serves API
 requests under `/api/proxy` on the application host.
 
+Use a direct PostgreSQL connection or session pooling for the API. Scheduled work
+uses session advisory locks across commits. Transaction pooling can separate a job
+from the connection holding its lock.
+
 ##  **Clean File Structure**
 ```
 backend/

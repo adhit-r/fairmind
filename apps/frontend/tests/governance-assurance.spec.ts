@@ -627,8 +627,11 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
 
     // The system file: the record itself; every other part of the file is absent, as for a system with nothing recorded.
     if ((options.initialApprovalRequest || options.approvalVerdict) && path === '/api/v1/ai-governance/systems/system-1/gate') {
+      const priorRejection = approvalRequest?.status === 'pending' && options.pastApprovalRequests?.[0]?.status === 'rejected'
+      const verdict = options.approvalVerdict ?? 'conditional_go'
       return fulfillJson(route, {
-        systemId: system.id, verdict: options.approvalVerdict ?? 'conditional_go', confidence: 0.76, band: 'measured',
+        systemId: system.id, verdict: priorRejection ? 'no_go' : verdict, reviewVerdict: priorRejection ? verdict : undefined,
+        confidence: 0.76, band: 'measured',
         approvalStatus: approvalRequest?.status ?? 'not_requested', reasons: ['Review monitoring cadence'], checks: [],
         proven: 3, attested: 1, open: 0, failing: 0,
       })
@@ -1150,6 +1153,36 @@ test('reviews the selected pending request on the system file and records the re
   await page.goBack()
   await expect(page.getByRole('radio', { name: 'Pending 0' })).toBeVisible()
   await expect(page.getByRole('radio', { name: 'Approved 1' })).toBeVisible()
+})
+
+test('requires conditions for a resubmission while the previous rejection holds the release at no go', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [rejected], approvalVerdict: 'conditional_go' })
+  await page.goto('/systems/system-1')
+  const overview = page.getByRole('region', { name: 'Release overview' })
+  await expect(overview).toContainText('No go')
+  await page.getByRole('button', { name: 'Decide', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form).toContainText('Request approval-1 · Conditional go')
+  await expect(form).toContainText('The previous rejection keeps the release at no go')
+  const approve = form.getByRole('button', { name: 'Approve release' })
+  const conditions = form.getByRole('textbox', { name: /Conditions/ })
+  await conditions.fill('   ')
+  await expect(approve).toBeDisabled()
+  await conditions.fill('Repeat the audit monthly.')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/approval-requests/approval-1/decision'))
+  await approve.click()
+  expect((await sent).postDataJSON()).toEqual({ decision: 'approved', notes: 'Repeat the audit monthly.' })
+  await expect(form).toBeHidden()
+  await expect(overview).toContainText('Conditional go')
+})
+
+test('lets a built-in editor review a pending request without explicit permissions', async ({ page }) => {
+  await mockWorkbench(page, { role: 'editor', permissions: [], initialApprovalRequest: pending, approvalVerdict: 'go' })
+  await page.goto('/decisions')
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  await page.getByRole('link', { name: 'Review and decide' }).click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  await expect(form.getByRole('button', { name: 'Approve release' })).toBeEnabled()
 })
 
 test('does not open the newer pending request from an obsolete review link', async ({ page }) => {

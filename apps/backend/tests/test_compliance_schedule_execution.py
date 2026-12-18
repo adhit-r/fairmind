@@ -128,6 +128,43 @@ async def test_due_sweep_skips_locked_work_and_catches_up_once(ready, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_gate_error_on_second_system_retries_the_entire_schedule(ready, monkeypatch, tmp_path):
+    from api.routes.fairness_runs import _gate_payload
+    from src.application.services import environmental_service
+
+    with ready.begin() as session:
+        session.get(ComplianceSchedule, "due").filters = {}
+    service = compliance_automation_service
+    monkeypatch.setattr(service, "gate_reader", _gate_payload)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(automation_module.compliance_notifier, "notify_report_ready", notify)
+    now = datetime(2026, 1, 8, 12)
+    lookup = environmental_service.env_gate_status
+    checked = []
+
+    def fail_second(session, system_id):
+        checked.append(system_id)
+        if len(checked) == 2:
+            raise RuntimeError("Environmental lookup failed")
+        return lookup(session, system_id)
+
+    monkeypatch.setattr(environmental_service, "env_gate_status", fail_second)
+    await service.run_due(now)
+    assert len(checked) == 2
+    with ready() as session:
+        assert session.query(ComplianceReport).count() == 0
+        assert session.get(ComplianceSchedule, "due").next_run == datetime(2026, 1, 2)
+    assert not list(tmp_path.glob("*.pdf"))
+    notify.assert_not_awaited()
+
+    await service.run_due(now + timedelta(minutes=1))
+    with ready() as session:
+        assert session.query(ComplianceReport).count() == 2
+        assert session.get(ComplianceSchedule, "due").next_run > now
+    assert notify.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_pdf_failure_keeps_schedule_due_and_never_announces_a_report(ready, monkeypatch):
     service = compliance_automation_service
     monkeypatch.setattr(service, "gate_reader", lambda *_: {"checks": []}, raising=False)

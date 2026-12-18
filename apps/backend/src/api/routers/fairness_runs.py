@@ -56,6 +56,7 @@ from src.application.services.fairness_run_service import (
     ATTESTATION_CONFIDENCE,
     TIERS,
     FairnessRunError,
+    apply_release_decision,
     confirm_attributes,
     effective_tier,
     evaluation_status,
@@ -127,11 +128,9 @@ def _approval_blockers(db: Session, system_id: str, gate: Dict[str, Any]) -> Lis
     """What the approval route enforces besides the verdict: env_gate_status, _release_blockers and blocking policy rules."""
     from src.application.services.environmental_service import env_gate_status
 
-    try:
-        env = env_gate_status(db, system_id)
-    except Exception:
-        db.rollback()
-        env = {"blocked": True, "code": "missing_environmental_evidence"}
+    # Missing evidence has its own status. Let lookup errors abort the caller's
+    # transaction so a gate read cannot release its lock or discard earlier reports.
+    env = env_gate_status(db, system_id)
     counts = (_release_blockers(db, system_id) or {}).get("blockers", {})
     findings, tasks = counts.get("openHighOrCriticalFindings", 0), counts.get("activeCriticalTasks", 0)
     out = []
@@ -349,6 +348,11 @@ def _gate_payload(
     # an evaluation run goes stale at any material change, so its check is reopened by the newest one
     stale_runs = {gate_check(r) for r in on_file if evaluation_status(r) and id(r) not in kept}
     newest_change = max(reopened.values()) if reopened else None
+    reopened_by = {key: number for key, (_, number) in reopened.items()}
+    if newest_change:
+        for key in stale_runs:
+            if key:
+                reopened_by.setdefault(key, newest_change[1])
     cadence, stage = inputs.cadence, inputs.stage
     raw = inputs.metadata.get("applicability")
     applicability = raw if isinstance(raw, dict) else None
@@ -359,17 +363,13 @@ def _gate_payload(
     approval = inputs.approval if with_decision else None
     gate = release_gate(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence,
-        approval_status=approval["status"] if approval else "not_requested", last_decision=inputs.last_decision if with_decision else None,
-        include_environmental=with_env,
+        include_environmental=with_env, reopened_by=reopened_by,
     )
     gate["reasons"] += tier_reasons(risk_tier, applicability)
-    for check in gate["checks"]:
-        change = reopened.get(check["key"]) or (newest_change if check["key"] in stale_runs else None)
-        if change and check["state"] == "open":
-            check["reopenedBy"] = change[1]
-            gate["reasons"].append(f"Change {change[1]} reopened {check['label'].lower()}")
     _apply_policy_rules(inputs.policy, gate)
     _apply_prohibited_screen(inputs.metadata, gate)
+    if with_decision:
+        apply_release_decision(gate, approval["status"] if approval else "not_requested", inputs.last_decision)
     gate["systemId"] = system_id
     gate["riskTier"] = risk_tier
     if summary:  # Same verdict, without simulations and framework mapping for each list row.
@@ -381,7 +381,7 @@ def _gate_payload(
     from api.routes.agent_traces import has_decision_runs, has_live_runs  # function-level: that router imports packs, which imports this one
     gate["path"] = path_forward(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence, lifecycle_stage=stage,
-        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env,
+        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env, reopened_by=reopened_by,
         model_target=has_target, live_runs=has_live_runs(db, system_id),
         decision_runs=has_target and has_decision_runs(db, system_id),
     )

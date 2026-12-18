@@ -3,7 +3,7 @@ title: Decisions
 description: See every release approval request for your systems and the sealed record of what was decided.
 ---
 
-<Access where="Release and operate › Decisions" address="/decisions" change="Organisation owners, admins or members with model write access" />
+<Access where="Release and operate › Decisions" address="/decisions" change="Organisation owners, admins, editors or members with model write access" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/release/decisions" /></Tab>
@@ -21,7 +21,8 @@ Use this register to request a first review or inspect an earlier decision. The 
 3. Switch between **Pending**, **Approved** and **Rejected** to see requests for the systems you can access. Open a row to see who asked and when.
 4. On a pending request, **Review and decide** opens that request on the system file. Check the request ID and release gate. A conditional approval requires written **Conditions**. A no-go blocks approval and still allows rejection.
 5. Choose **Approve release** or **Reject**. If another reviewer has already decided or replaced the request, return to **Decisions** and open the current row.
-6. To ask again after a rejection, choose **Open the system file**, then **Request a new decision**. After a material change invalidates an approval, use **Request release decision** on the file. Earlier records remain in this register.
+6. To ask again after a rejection, choose **Open the system file**, then **Request a new decision**. The release stays at no-go until a reviewer approves. The review form shows the verdict for the current evidence.
+7. After a material change, update the evidence for every reopened check before approving a new request. Use **Request release decision** on the system file. Earlier decisions and seals remain in the register.
 
 If the system or request list fails to load, use **Try again**. The counts and request actions appear once both lists are available.
 

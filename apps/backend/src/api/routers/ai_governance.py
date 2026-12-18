@@ -38,6 +38,12 @@ from src.application.services.governance_assurance_service import (
 )
 from src.application.services.fairness_run_service import ATTESTATION_CONFIDENCE, counted_runs, gate_check, gate_checks
 from src.application.services.system_kinds import SYSTEM_KINDS
+from src.application.services.system_lifecycle_service import (
+    ACTIVE_REMEDIATION_STATUSES,
+    CLOSED_RISK_STATUSES,
+    RECORD_ONLY_EVIDENCE_TYPES,
+    lifecycle_stage,
+)
 from src.application.services import system_assurance_schedule as assurance_schedules
 from src.application.services.system_assurance_report import REPORT_TYPE as SYSTEM_ASSURANCE_REPORT
 from src.application.services.system_assurance_report import build_system_assurance_report, report_revision
@@ -687,10 +693,6 @@ def _serialize_remediation_task_row(row: Any) -> Dict[str, Any]:
     }
 
 
-ACTIVE_REMEDIATION_STATUSES = ("open", "in_progress", "blocked", "ready_for_retest")
-CLOSED_RISK_STATUSES = ("accepted", "closed", "resolved", "mitigated")
-
-
 def _summarize_remediation_tasks(tasks: List[Dict[str, Any]], system_id: str) -> Dict[str, Any]:
     status_counts = {
         "open": 0,
@@ -778,27 +780,9 @@ def _fetch_latest_system_approval(db: Session, system_id: str) -> Optional[Dict[
 
 
 def _latest_approvals(db: Session, ids: list[str], reopened=None) -> dict[str, dict]:
-    from src.application.services.system_lifecycle_service import reopened_since
-    from src.application.services.fairness_run_service import _record_time
+    from src.application.services.system_lifecycle_service import current_approval_rows
 
-    rows = db.execute(
-        text(
-            "SELECT DISTINCT ON (entity_id) id, workflow_id, entity_type, entity_id, requested_by, status, "
-            "current_step, decision_notes, created_at, updated_at, decided_at FROM governance_approval_requests "
-            "WHERE entity_type = 'ai_system' AND entity_id = ANY(:ids) "
-            "ORDER BY entity_id, created_at DESC, id DESC"
-        ), {"ids": ids},
-    )
-    current = {}
-    for row in rows:
-        sid = row.entity_id
-        if row.status == "approved":
-            changes = reopened[sid] if reopened is not None else reopened_since(db, sid)
-            decided_at = _record_time({"timestamp": row.decided_at or row.updated_at})
-            if changes and (not decided_at or any(at >= decided_at for at, _ in changes.values())):
-                continue
-        current[sid] = _serialize_approval_request_row(row)
-    return current
+    return {sid: _serialize_approval_request_row(row) for sid, row in current_approval_rows(db, ids, reopened).items()}
 
 
 def _lock_release_system(db: Session, system_id: str) -> None:
@@ -922,27 +906,15 @@ def _derive_lifecycle_status(
     gate: Dict[str, Any],
 ) -> Dict[str, Any]:
     approval = gate["approvalStatus"]
-    stored_stage = system.get("lifecycleStage") or "onboard"
-
-    if stored_stage == "retired":
-        stage = "retired"  # set only by retirement; nothing derives a system back out of it
-    elif approval == "approved":
-        stage = "operate"
-    # SYSTEM_JOURNEY.md: Remediate lasts until no open high or critical risk and no active task.
-    elif (
-        risk_summary.get("openHighOrCritical", 0) > 0
-        or remediation_summary.get("activeTasks", 0) > 0
-        or remediation_summary.get("byStatus", {}).get("blocked", 0) > 0
-    ):
-        stage = "remediate"
-    elif (
-        risk_summary.get("total", 0) > 0
-        or evidence_summary.get("totalEvidence", 0) > 0
-        or approval != "not_requested"
-    ):
-        stage = "govern"
-    else:
-        stage = stored_stage
+    stage = lifecycle_stage(
+        system.get("lifecycleStage"), approval,
+        needs_remediation=(
+            risk_summary.get("openHighOrCritical", 0) > 0
+            or remediation_summary.get("activeTasks", 0) > 0
+            or remediation_summary.get("byStatus", {}).get("blocked", 0) > 0
+        ),
+        has_risk_or_evidence=risk_summary.get("total", 0) > 0 or evidence_summary.get("totalEvidence", 0) > 0,
+    )
 
     stage_base = {
         "onboard": 18,
@@ -1076,11 +1048,6 @@ def _evidence_by_system(db: Session, ids: list[str]) -> dict:
     for row in rows:
         grouped[row[1]].append(_serialize_evidence_row(row, links_by_evidence_id.get(row[0], [])))
     return grouped
-
-
-# Decision records stored as evidence so seals hash them; they are not evidence of a control,
-# so they neither move the lifecycle stage nor count toward readiness.
-RECORD_ONLY_EVIDENCE_TYPES = {"applicability_decision", "applicability_override_accepted", "risk_acceptance", "scope_decision"}
 
 
 def _reject_record_only_type(evidence_type: str) -> None:

@@ -504,8 +504,55 @@ def test_a_rejected_release_decision_makes_the_gate_no_go():
     assert client.post(f"/api/v1/ai-governance/approval-requests/{req['id']}/decision", json={"decision": "rejected", "notes": "no"}).status_code == 200
     after = gate()
     assert after["approvalStatus"] == "rejected" and after["verdict"] == "no_go"
-    client.post(f"/api/v1/ai-governance/approval/system/{sid}/request", json={})
-    assert gate()["approvalStatus"] == "pending" and gate()["verdict"] == "no_go"
+    req = client.post(f"/api/v1/ai-governance/approval/system/{sid}/request", json={}).json()["request"]
+    base = f"/api/v1/ai-governance/systems/{sid}"
+    client.post(f"{base}/attestations", json={
+        "check": "human_oversight", "statement": "A credit officer reviews every declined application.",
+    }).raise_for_status()
+    pending = gate()
+    assert pending["approvalStatus"] == "pending" and pending["verdict"] == "no_go"
+    assert pending["reviewVerdict"] == "conditional_go"
+    url = f"/api/v1/ai-governance/approval-requests/{req['id']}/decision"
+    assert client.post(url, json={"decision": "approved"}).status_code == 422
+    approved = {"decision": "approved", "notes": "Review adverse impact monthly."}
+    client.post(url, json=approved).raise_for_status()
+    assert gate()["verdict"] == pending["reviewVerdict"]
+
+
+def test_material_change_blocks_reapproval_until_reopened_check_has_fresh_evidence():
+    client = TestClient(app, client=(f"renew-{uuid.uuid4().hex[:8]}", 50000), headers=auth_headers())
+    api = "/api/v1/ai-governance"
+    ws = client.post(f"{api}/workspaces", json={"name": "Review ws", "owner": "owner"}).json()
+    sid = client.post(f"{api}/systems", json={
+        "workspace_id": ws["id"], "name": "Threshold", "owner": "owner", "risk_tier": "low", "lifecycle_stage": "govern",
+    }).json()["id"]
+    base = f"{api}/systems/{sid}"
+    client.post(f"{base}/attestations", json={
+        "check": "human_oversight", "statement": "An officer checks every declined application.",
+    }).raise_for_status()
+
+    def measure():
+        client.post(f"{base}/fairness-runs", files={"file": ("p.csv", _csv(n=400, seed=11), "text/csv")},
+                    data={"outcome": "label", "prediction": "prediction", "attributes": "gender"}).raise_for_status()
+
+    measure()
+    client.post(f"{base}/changes", json={"parts": ["threshold"]}).raise_for_status()
+    req = client.post(f"{api}/approval/system/{sid}/request", json={}).json()["request"]
+    gate = client.get(f"{base}/gate").json()
+    assert gate["verdict"] == gate["reviewVerdict"] == "no_go"
+    assert gate["path"]["options"]
+    for option in gate["path"]["options"]:
+        assert any(step["check"] == "fairness" for step in option["steps"])
+    decision = f"{api}/approval-requests/{req['id']}/decision"
+    body = {"decision": "approved", "notes": "Check for drift weekly."}
+    refused = client.post(decision, json=body)
+    assert refused.status_code == 409, refused.text
+    assert "fairness" in refused.json()["detail"]["message"].lower()
+    assert client.get(f"{base}/seals").json() == []
+    measure()
+    assert client.get(f"{base}/gate").json()["approvalStatus"] == "pending"
+    client.post(decision, json=body).raise_for_status()
+    assert client.get(f"{base}/gate").json()["approvalStatus"] == "approved"
 
 
 def test_clause_map_reads_the_gate_per_framework_clause():

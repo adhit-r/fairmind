@@ -58,6 +58,7 @@ from api.routes.pack_catalogue import EVALUATIONS, VERSION as CATALOGUE_VERSION
 from api.routes.system_targets import MAX_ANSWER_BYTES, TIMEOUT_S, Target, TargetError, ask, runner_command, stored_target
 from database.connection import get_db
 from database.governance_models import GovernanceAISystem, GovernanceEvaluationReview, GovernanceEvidenceRun, GovernanceRisk
+from src.api.evaluation_admission import evaluation_admission
 from src.application.services.eval_engines import ALTERNATES, ENGINE_VERSION, REGISTRY, EngineError, Judge
 from src.application.services.eval_engines.common import REVIEW_DECISIONS, matches_schema, result, reviewed
 from src.application.services.eval_engines.behaviour import GEN_SYSTEM, CallError, Live
@@ -514,23 +515,27 @@ def _start_job(db, background, m, evaluation_id, engine, system, system_id, file
         raise HTTPException(status_code=422, detail="FairMind calls this system directly; run it without --local, or set its connection to a runner")
     facts = {"name": system[1], "risk_tier": system[2], "lifecycle_stage": system[3]}
     previous = _previous_metrics(db, system_id, evaluation_id)
+    job_id = _admit_job(db, m.org_id, m.user_id, system_id, evaluation_id)
+    background.add_task(
+        _run_job, db.get_bind(), job_id, m.org_id, m.user_id, system_id, evaluation_id, engine, files, names, params, judge, target, facts, previous
+    )
+    return JSONResponse(status_code=202, content={"job": _job_json(_job_row(db, job_id))})
+
+
+def _admit_job(db: Session, org_id: str, user_id: str, system_id: str, evaluation_id: str) -> str:
+    """Commit a leased job under the deployment lock before either executor starts."""
     now = _utc_now_iso()
     job_id = str(uuid.uuid4())
-    from src.api.evaluation_admission import evaluation_admission
-
     with evaluation_admission():
         db.execute(
             text(
                 "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, phase, done, total, created_by, created_at, updated_at, lease_expires_at) "
                 "VALUES (:id, :org, :sys, :ev, 'running', 'Starting', 0, 0, :by, :now, :now, clock_timestamp() + :ttl)"
             ),
-            {"ttl": STALE_AFTER, "id": job_id, "org": m.org_id, "sys": system_id, "ev": evaluation_id, "by": m.user_id, "now": now},
+            {"ttl": STALE_AFTER, "id": job_id, "org": org_id, "sys": system_id, "ev": evaluation_id, "by": user_id, "now": now},
         )
         db.commit()
-    background.add_task(
-        _run_job, db.get_bind(), job_id, m.org_id, m.user_id, system_id, evaluation_id, engine, files, names, params, judge, target, facts, previous
-    )
-    return JSONResponse(status_code=202, content={"job": _job_json(_job_row(db, job_id))})
+    return job_id
 
 
 def make_live(target: Optional[Target], judge, facts: Dict[str, Any], progress, previous=None, ask_override=None) -> Live:

@@ -35,8 +35,8 @@ from sqlalchemy.orm import Session
 from database.governance_models import (
     GovernanceAISystem,
     GovernanceAISystemTarget,
-    GovernanceApprovalRequest,
     GovernanceControlDefinition,
+    GovernanceEvidence,
     GovernanceEvidenceRun,
     GovernanceFrameworkAssignment,
     GovernanceFrameworkVersion,
@@ -51,6 +51,13 @@ from database.governance_models import (
 from database.models import OrganizationMember, User
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, GovernanceAssuranceService
 from src.application.services.system_kinds import kind_of
+from src.application.services.system_lifecycle_service import (
+    ACTIVE_REMEDIATION_STATUSES,
+    CLOSED_RISK_STATUSES,
+    RECORD_ONLY_EVIDENCE_TYPES,
+    current_approval_rows,
+    lifecycle_stage,
+)
 
 SEVERITIES = ("low", "medium", "high", "critical")
 ENFORCEMENTS = ("block", "warn")
@@ -61,7 +68,7 @@ FACTS = {
     "system.status": "Operational status of the system",
     "system.owner": "Named owner of the system",
     "system.system_type": "Kind of system",
-    "approval.status": "Latest release approval: none, pending, approved or rejected",
+    "approval.status": "Current release approval: none, pending, approved or rejected",
     "risks.open": "Open risks on the system",
     "risks.open_high": "Open high-severity risks",
     "risks.open_critical": "Open critical risks",
@@ -89,7 +96,6 @@ TRANSITIONS = {
     "revise": ({"published"}, "draft"),
     "retire": ({"draft", "in_review", "approved", "published"}, "retired"),
 }
-_CLOSED = {"resolved", "closed", "mitigated", "accepted"}
 
 
 class PolicyStateError(ValueError):
@@ -743,7 +749,9 @@ class PolicyService:
             system = {**system, "metadata_json": metadata}
         return self._facts_by_system(org_id, [system])[system["id"]]
 
-    def _facts_by_system(self, org_id: str, systems: list[dict]) -> dict[str, dict]:
+    def _facts_by_system(
+        self, org_id: str, systems: list[dict], *, include_approval: bool = True, include_stage: bool = True,
+    ) -> dict[str, dict]:
         """Load policy inputs once per relation, keeping each system's evidence and controls separate."""
         ids = [s["id"] for s in systems]
         if not ids:
@@ -752,22 +760,33 @@ class PolicyService:
         targets = dict(self.db.execute(
             select(target.system_id, target.kind).where(target.org_id == org_id, target.system_id.in_(ids))
         ).all())
-        ar = GovernanceApprovalRequest.__table__.c
-        approvals = dict(self.db.execute(
-            select(ar.entity_id, ar.status)
-            .where(ar.entity_type == "ai_system", ar.entity_id.in_(ids))
-            .distinct(ar.entity_id).order_by(ar.entity_id, ar.created_at.desc(), ar.id.desc())
-        ).all())
+        # A simulated approval overrides only approval.status. Stage rules still need the actual decision.
+        approvals = {}
+        if include_approval or include_stage:
+            approvals = {sid: row.status for sid, row in current_approval_rows(self.db, ids).items()}
+        has_risk_or_evidence, needs_remediation = set(), set()
+        if include_stage:
+            evidence = GovernanceEvidence.__table__.c
+            has_risk_or_evidence.update(self.db.scalars(
+                select(evidence.system_id).distinct().where(
+                    evidence.system_id.in_(ids), evidence.evidence_type.not_in(RECORD_ONLY_EVIDENCE_TYPES),
+                )
+            ))
         r = GovernanceRisk.__table__.c
         risks = defaultdict(list)
         for sid, severity, status in self.db.execute(select(r.system_id, r.severity, r.status).where(r.system_id.in_(ids))):
-            if (status or "").lower() not in _CLOSED:
+            has_risk_or_evidence.add(sid)
+            if (status or "").lower() not in CLOSED_RISK_STATUSES:
                 risks[sid].append(severity)
+                if severity in ("high", "critical"):
+                    needs_remediation.add(sid)
         rt = GovernanceRemediationTask.__table__.c
         tasks = defaultdict(int)
         for sid, status in self.db.execute(select(rt.system_id, rt.status).where(rt.system_id.in_(ids))):
-            if (status or "").lower() not in _CLOSED:
+            if (status or "").lower() not in CLOSED_RISK_STATUSES:
                 tasks[sid] += 1
+            if (status or "open") in ACTIVE_REMEDIATION_STATUSES:
+                needs_remediation.add(sid)
         ev = GovernanceEvidenceRun.__table__.c
         runs = defaultdict(list)
         for run in self.db.execute(
@@ -796,6 +815,12 @@ class PolicyService:
         facts = {}
         for system in systems:
             sid = system["id"]
+            if include_stage:
+                stage = lifecycle_stage(
+                    system.get("lifecycle_stage"), approvals.get(sid),
+                    needs_remediation=sid in needs_remediation, has_risk_or_evidence=sid in has_risk_or_evidence,
+                )
+                system = {**system, "lifecycle_stage": stage}
             facts[sid] = self._facts(
                 system, targets.get(sid), approvals.get(sid), risks[sid], tasks[sid],
                 runs[sid], frameworks[sid], totals[sid], now,
@@ -866,7 +891,10 @@ class PolicyService:
         results = []
         if not policies:
             return systems, policies, results
-        by_system = self._facts_by_system(org_id, systems)
+        by_system = self._facts_by_system(
+            org_id, systems, include_approval="approval.status" not in (assume or {}),
+            include_stage=any("system.lifecycle_stage" in policy["rules_json"] for policy in policies),
+        )
         for system in systems:
             facts = {**by_system[system["id"]], **(assume or {})}
             for policy in policies:

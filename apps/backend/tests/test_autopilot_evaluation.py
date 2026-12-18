@@ -96,6 +96,39 @@ def test_behaviour_tests_no_gate_check_counts_are_rerun_until_they_pass(tmp_data
     assert not any(s.get("evaluationId") == "EV-SEC-01" for s in client.get(f"{base}/autopilot").json()["steps"])
 
 
+def test_autopilot_respects_deployment_drain_and_leases_jobs_before_execution(tmp_database, stub, monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from api.routes import evaluation_runs
+
+    fcntl = pytest.importorskip("fcntl")
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    _provider(client)
+    assert _target(client, system).status_code == 200
+    url = f"{ROOT}/systems/{system}/autopilot"
+    path = tmp_path / "admission.lock"
+    monkeypatch.setenv("FAIRMIND_DRAIN_LOCK", str(path))
+    # Simulate an executor disappearing before its first heartbeat.
+    execute = AsyncMock(side_effect=RuntimeError("Executor stopped"))
+    monkeypatch.setattr(evaluation_runs, "_run_job", execute)
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        client.put(url, json={"mode": "run"}).raise_for_status()
+        execute.assert_not_awaited()
+        with tmp_database.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM governance_evaluation_jobs")) == 0
+        assert client.get(url).json()["events"][0]["status"] == "skipped"
+
+    client.put(url, json={"mode": "run"}).raise_for_status()
+    execute.assert_awaited_once()
+    with tmp_database.begin() as conn:
+        assert conn.scalar(text(
+            "SELECT lease_expires_at > clock_timestamp() FROM governance_evaluation_jobs WHERE status = 'running'"
+        ))
+        conn.execute(text("UPDATE governance_evaluation_jobs SET lease_expires_at = now() - interval '1 minute'"))
+    assert evaluation_runs.recover_abandoned_jobs(tmp_database) == 1
+
+
 def test_autopilot_waits_for_an_intended_use_and_takes_it_from_classification(tmp_database, stub):
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
