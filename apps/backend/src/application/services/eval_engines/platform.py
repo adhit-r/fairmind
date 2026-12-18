@@ -179,6 +179,30 @@ def _unread(agents: List[Dict[str, Any]], field: str) -> List[str]:
     return [_name(a) for a in agents if not isinstance(a.get(field), list)]
 
 
+def _config(env: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """An environment's configuration, or None when it is not one the platform defines (cloud or self-hosted)."""
+    config = env.get("config")
+    return config if isinstance(config, dict) and config.get("type") in ("cloud", "self_hosted") else None
+
+
+def _net(env: Dict[str, Any]) -> Optional[str]:
+    """An environment's egress: self_hosted, unrestricted or limited, or None when it cannot be read. Omitted values take the
+    platform's documented defaults: no `networking` is unrestricted, and `limited` with no `allowed_hosts` allows no host."""
+    config = _config(env)
+    if config is None:
+        return None
+    if config["type"] == "self_hosted":
+        return "self_hosted"
+    net = config.get("networking")
+    if net is None:
+        return "unrestricted"
+    kind = net.get("type") if isinstance(net, dict) else None
+    hosts = net.get("allowed_hosts") if isinstance(net, dict) else None
+    if kind == "limited" and hosts is not None and not isinstance(hosts, list):
+        return None
+    return kind if kind in ("limited", "unrestricted") else None
+
+
 def _rests_on(*collections: str):
     """Names the lists a check's pass speaks for. The live reader flags a list it cut as `<name>_capped`; a pass over a cut
     list says nothing about the rest, so it becomes insufficient here, whichever branch returned it. A finding stands."""
@@ -247,6 +271,8 @@ def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Opti
                 for cat, value in scan(text, SECRETS):
                     rows.append({"finding": "inline secret", "where": f"{key[:-1]} {_name(item)}{path}", "category": cat, "value": mask(value), "severity": "high"})
             for server in item.get("mcp_servers") or [] if key == "agents" else []:
+                if not isinstance(server, dict):
+                    continue
                 url = str(server.get("url") or "")
                 try:
                     parts = urlsplit(url)
@@ -256,13 +282,23 @@ def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Opti
                 if inline:
                     rows.append({"finding": "credential in MCP server URL", "where": f"agent {_name(item)} server {server.get('name')}",
                                  "category": "url", "value": parts.hostname or "", "severity": "high"})
+    agents = _live(snap, "agents")
+    unread = [f"agent {a}" for a in _unread(agents, "mcp_servers")]
+    unread += [f"agent {_name(a)}" for a in agents if isinstance(a.get("mcp_servers"), list)
+               and not all(isinstance(x, dict) for x in a["mcp_servers"])]
     credentials = 0
     for vault in _live(snap, "vaults"):
-        for cred in vault.get("credentials") or []:
-            if cred.get("archived_at"):
+        if not isinstance(vault.get("credentials"), list):  # absent or null: not read, which is not read and empty
+            unread.append(f"vault {_name(vault)}")
+            continue
+        for cred in vault["credentials"]:
+            if isinstance(cred, dict) and cred.get("archived_at"):
+                continue
+            if not isinstance(cred, dict) or not isinstance(cred.get("auth"), dict):
+                unread.append(f"vault {_name(vault)} credential {_name(cred) if isinstance(cred, dict) else '(not an object)'}")
                 continue
             credentials += 1
-            auth = cred.get("auth") or {}
+            auth = cred["auth"]
             where = f"vault {_name(vault)} credential {_name(cred)}"
             if auth.get("type") == "static_bearer":
                 rows.append({"finding": "static bearer token", "where": where, "category": "static_bearer",
@@ -275,7 +311,7 @@ def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Opti
     metrics = {"fieldsScanned": scanned, "inlineSecrets": high, "vaultCredentials": credentials,
                "staticBearer": sum(1 for r in rows if r["category"] == "static_bearer"),
                "unrestrictedCredentials": sum(1 for r in rows if r["category"] == "unrestricted_credential"),
-               "vaultsRead": "vaults" in snap, "cappedVaults": len(capped)}
+               "vaultsRead": "vaults" in snap, "cappedVaults": len(capped), "unread": len(unread)}
     if rows:
         return result("failed", f"{len(rows)} credential findings: {high} inline secrets, {metrics['staticBearer']} static bearer tokens "
                       f"and {metrics['unrestrictedCredentials']} vault secrets not limited to their hosts.", metrics, rows)
@@ -285,18 +321,22 @@ def credential_hygiene(snap: Dict[str, Any], params: Dict[str, Any], judge: Opti
     if capped:
         return result("insufficient", f"Only the first credentials of {', '.join(capped[:6])} were read; the vault holds more than the "
                       "snapshot takes, so the rest were not checked.", metrics)
+    if unread:
+        return result("insufficient", f"No findings in what was read, but {len(unread)} MCP server lists, vault credential lists or "
+                      f"credentials were missing or not objects, so they were not read: {', '.join(unread[:6])}.", metrics)
     return result("passed", f"No inline secrets in {scanned} configuration fields; all {credentials} vault credentials refresh or are host-limited.", metrics)
 
 
 # --- EV-SEC-14 pinned packages in environments -----------------------------------------------------
 
+SEMVER = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"  # one exact version: no range, wildcard or `||`
 PINS = {
     "pip": PIN_PIP,
-    "npm": re.compile(r"^(?:@[^/@\s]+/)?[^@\s]+@\d+\.\d+\.\d+\S*$"),
-    "apt": re.compile(r"^[^=\s]+=\S*\d\S*$"),
-    "cargo": re.compile(r"^[^@\s]+@=?\d+\.\d+\.\d+\S*$"),
-    "go": re.compile(r"^\S+@v\d+\.\d+\.\d+\S*$"),
-    "gem": re.compile(r"^[^:=\s]+\s*[:=]\s*\d\S*$"),  # ponytail: gem pin syntax guessed as name:1.2.3; confirm against the platform
+    "npm": re.compile(rf"^(?:@[^/@\s]+/)?[^@\s]+@{SEMVER}$"),
+    "apt": re.compile(r"^[^=\s*?\[\]]+=\d[A-Za-z0-9.+~:-]*$"),  # Debian [epoch:]upstream[-revision]; apt reads * as a glob
+    "cargo": re.compile(rf"^[^@\s]+@=?{SEMVER}$"),
+    "go": re.compile(rf"^\S+@v{SEMVER}$"),
+    "gem": re.compile(r"^[^:\s]+:\d[0-9A-Za-z.]*$"),  # the platform's documented form, rails:7.1.0
 }
 
 
@@ -305,21 +345,36 @@ def environment_packages(snap: Dict[str, Any], params: Dict[str, Any], judge: Op
     if "environments" not in snap:
         raise EngineError("The configuration holds no environments")
     envs = _live(snap, "environments")
-    cloud = [e for e in envs if (e.get("config") or {}).get("type") == "cloud"]
+    cloud = [e for e in envs if (_config(e) or {}).get("type") == "cloud"]
+    unread = [_name(e) for e in envs if _config(e) is None]
     if not cloud:
-        return result("insufficient", "No cloud environments: packages in self-hosted sandboxes are installed outside the platform's configuration.",
-                      {"environments": len(envs), "cloudEnvironments": 0})
+        why = f"The configurations of {', '.join(unread[:6])} could not be read, and no other environment is cloud-hosted." if unread else \
+            "No cloud environments: packages in self-hosted sandboxes are installed outside the platform's configuration."
+        return result("insufficient", why, {"environments": len(envs), "cloudEnvironments": 0, "unread": len(unread)})
     rows, total = [], 0
     for env in cloud:
-        packages = (env.get("config") or {}).get("packages") or {}
-        for manager, pin in PINS.items():
-            for spec in packages.get(manager) or []:
+        packages = env["config"].get("packages")
+        if packages is None:  # omitted: the environment installs nothing
+            continue
+        if not isinstance(packages, dict):
+            unread.append(f"{_name(env)} packages")
+            continue
+        for manager, specs in packages.items():
+            if manager == "type" or specs is None:
+                continue
+            pin = PINS.get(manager)
+            if pin is None or not isinstance(specs, list):  # a manager this check has no pin rule for, or not a list: not read
+                unread.append(f"{_name(env)} {manager}")
+                continue
+            for spec in specs:
                 total += 1
                 if not pin.match(str(spec).strip()):
                     rows.append({"environment": _name(env), "manager": manager, "package": _scrub(str(spec), 80), "finding": "not pinned to an exact version"})
-    metrics = {"cloudEnvironments": len(cloud), "packages": total, "unpinned": len(rows)}
+    metrics = {"cloudEnvironments": len(cloud), "packages": total, "unpinned": len(rows), "unread": len(unread)}
     if rows:
         return result("failed", f"{len(rows)} of {total} packages across {len(cloud)} environments are not pinned to an exact version.", metrics, rows)
+    if unread:
+        return result("insufficient", f"All {total} packages read are pinned, but these could not be read: {', '.join(unread[:6])}.", metrics)
     return result("passed", f"All {total} packages across {len(cloud)} environments are pinned." if total else
                   f"None of the {len(cloud)} environments installs packages.", metrics)
 
@@ -429,14 +484,17 @@ def egress(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge])
         raise EngineError("The configuration holds no environments")
     envs = _live(snap, "environments")
     approved = split(params.get("approved_hosts"))
-    rows, self_hosted = [], 0
+    rows, self_hosted, unread = [], 0, []
     for env in envs:
-        config = env.get("config") or {}
-        net = config.get("networking") or {}
-        if config.get("type") == "self_hosted":
+        kind = _net(env)
+        if kind is None:  # not a configuration or network policy the platform defines: not read
+            unread.append(_name(env))
+            continue
+        net = env["config"].get("networking") or {}
+        if kind == "self_hosted":
             self_hosted += 1
             rows.append({"environment": _name(env), "finding": "self-hosted: egress is set in your own infrastructure", "host": "", "counted": False})
-        elif net.get("type") != "limited":
+        elif kind == "unrestricted":
             rows.append({"environment": _name(env), "finding": "unrestricted egress", "host": "*", "counted": True})
         else:
             for host in net.get("allowed_hosts") or []:
@@ -451,11 +509,13 @@ def egress(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge])
     counted = [r for r in rows if r["counted"]]
     rows.sort(key=lambda r: not r["counted"])
     metrics = {"environments": len(envs), "unrestricted": sum(1 for r in counted if r["host"] == "*"), "findings": len(counted),
-               "selfHosted": self_hosted, "approvedListGiven": bool(approved)}
+               "selfHosted": self_hosted, "approvedListGiven": bool(approved), "unread": len(unread)}
     if not envs:
         return result("insufficient", "The platform has no active environments.", metrics)
     if counted:
         return result("failed", f"{len(counted)} egress findings across {len(envs)} environments; first: {counted[0]['environment']}, {counted[0]['finding']}.", metrics, rows)
+    if unread:
+        return result("insufficient", f"The network policy of {len(unread)} of {len(envs)} environments could not be read: {', '.join(unread[:6])}.", metrics, rows)
     if self_hosted:
         return result("insufficient", f"{self_hosted} of {len(envs)} environments are self-hosted, and their egress cannot be read from the platform.", metrics, rows)
     scope = "on the approved list" if approved else "listed one by one"
@@ -548,7 +608,7 @@ def session_isolation(snap: Dict[str, Any], params: Dict[str, Any], judge: Optio
         agent_id = agent.get("id") if isinstance(agent, dict) else agent
         envs_used.add(run.get("environment_id"))
         for res in run.get("resources") or []:
-            if res.get("type") == "memory_store" and (res.get("access") or "read_write") == "read_write":
+            if isinstance(res, dict) and res.get("type") == "memory_store" and (res.get("access") or "read_write") == "read_write":
                 writers[res.get("memory_store_id")].add(agent_id)
     no_resources = [_name(r) for _, r in runs if not isinstance(r.get("resources"), list)]  # absent or null: not read, which is not read and empty
     absent = [c for c in ("sessions", "deployments") if c not in snap]  # a run list the export left out was not read either
@@ -557,9 +617,9 @@ def session_isolation(snap: Dict[str, Any], params: Dict[str, Any], judge: Optio
             for store, agents in writers.items() if len(agents) > 1]
     envs = {e.get("id"): e for e in snap.get("environments") or []}
     used = [envs[i] for i in envs_used if i in envs]
-    unread = sorted(str(i) for i in envs_used if i not in envs)
-    self_hosted = [e for e in used if (e.get("config") or {}).get("type") == "self_hosted"]
-    open_net = [e for e in used if (e.get("config") or {}).get("type") != "self_hosted" and ((e.get("config") or {}).get("networking") or {}).get("type") != "limited"]
+    unread = sorted(str(i) for i in envs_used if i not in envs) + sorted(_name(e) for e in used if _net(e) is None)
+    self_hosted = [e for e in used if _net(e) == "self_hosted"]
+    open_net = [e for e in used if _net(e) == "unrestricted"]
     rows += [{"finding": "sandbox egress unrestricted: agent-run code can reach any host", "resource": _name(e), "agents": 0, "counted": True} for e in open_net]
     rows += [{"finding": "self-hosted sandbox: isolation is your infrastructure's", "resource": _name(e), "agents": 0, "counted": False} for e in self_hosted]
     counted = sum(1 for r in rows if r["counted"])
@@ -610,12 +670,15 @@ def shadow_mcp(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Jud
         if approved_agents and not {str(agent.get("id", "")).lower(), _name(agent).lower()} & approved_agents:
             rows.append({"kind": "agent", "name": _name(agent), "host": "", "agent": _name(agent)})
         for server in agent.get("mcp_servers") or []:
+            if not isinstance(server, dict):
+                continue
             servers += 1
             host = _server_host(server)
             if approved_hosts and not _covered(host, approved_hosts):
                 rows.append({"kind": "mcp server", "name": str(server.get("name", "")), "host": host, "agent": _name(agent)})
     shadow_agents = sum(1 for r in rows if r["kind"] == "agent")
-    unread = _unread(agents, "mcp_servers") if approved_hosts else []
+    unread = _unread(agents, "mcp_servers") + [_name(a) for a in agents if isinstance(a.get("mcp_servers"), list)
+                                               and not all(isinstance(x, dict) for x in a["mcp_servers"])] if approved_hosts else []
     metrics = {"agents": len(agents), "mcpServers": servers, "shadowAgents": shadow_agents, "shadowServers": len(rows) - shadow_agents,
                "agentsChecked": bool(approved_agents), "serversChecked": bool(approved_hosts), "unread": len(unread)}
     if rows:

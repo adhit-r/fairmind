@@ -407,3 +407,80 @@ def test_a_connection_is_stored_encrypted_tested_and_runs_evaluations(tmp_databa
     assert client.post(f"{url}/test").json() == {"ok": False, "message": "Anthropic rejected the key", "counts": None}
     assert client.post(f"{PACKS}/evaluations/EV-SEC-06/runs", data=run).json()["detail"] == "Anthropic rejected the key"
     assert client.delete(url).json()["connected"] is False
+
+
+def _env(**config):
+    return {"id": "env_9", "name": "dev", "config": {"type": "cloud", **config}}
+
+
+@pytest.mark.parametrize("manager,spec,pinned", [
+    ("apt", "curl=7.81.0-1ubuntu1.4", True), ("apt", "libssl3=1:3.0.2-0ubuntu1", True), ("apt", "curl=7.*", False),
+    ("apt", "curl=*", False), ("apt", "curl", False), ("apt", "curl=latest", False),
+    ("gem", "rails:7.1.0", True), ("gem", "rails:7.1.0.rc1", True), ("gem", "rails:7.*", False), ("gem", "rails=7.1.0", False),
+    ("gem", "rails:~>7.1", False), ("gem", "rails", False),
+    ("npm", "express@4.18.0", True), ("npm", "@acme/sdk@1.4.0-beta.1", True), ("npm", "express@4.18.0||5.0.0", False),
+    ("npm", "express@4.18.*", False), ("cargo", "hyperfine@1.18.0", True), ("cargo", "hyperfine@=1.18.0", True),
+    ("cargo", "hyperfine@1.18.*", False), ("go", "golang.org/x/tools/cmd/goimports@v0.24.0", True),
+    ("go", "golang.org/x/tools/cmd/goimports@latest", False),
+])
+def test_a_pin_names_one_exact_version_in_the_platforms_syntax(manager, spec, pinned):
+    out = _check("EV-SEC-14", _snap(environments=[_env(packages={manager: [spec]})]))
+    assert out["status"] == ("passed" if pinned else "failed"), spec
+
+
+@pytest.mark.parametrize("packages", [{"apt": "curl=7.81.0-1"}, {"conda": ["numpy=1.26.4"]}, ["pip"]])
+def test_environment_packages_it_cannot_read_are_not_passed(packages):
+    out = _check("EV-SEC-14", _snap(environments=[_env(packages=packages)]))
+    assert out["status"] == "insufficient" and out["metrics"]["unread"] == 1
+
+
+def test_environment_packages_take_the_platforms_defaults_and_skip_unreadable_configs():
+    assert _check("EV-SEC-14", _snap(environments=[_env()]))["status"] == "passed"  # no packages: installs nothing
+    assert _check("EV-SEC-14", _snap(environments=[_env(packages={"type": "packages", "pip": ["x==1.0"], "gem": None})]))["status"] == "passed"
+    no_type = {"id": "env_8", "name": "odd", "config": {"packages": {"pip": ["requests"]}}}
+    assert _check("EV-SEC-14", _snap(environments=[no_type]))["status"] == "insufficient"
+    both = _check("EV-SEC-14", _snap(environments=[_env(packages={"pip": ["x==1.0"]}), no_type]))
+    assert both["status"] == "insufficient" and both["metrics"]["unread"] == 1
+
+
+@pytest.mark.parametrize("config,status", [
+    ({}, "failed"),  # no networking: the platform creates it unrestricted
+    ({"networking": {"type": "limited"}}, "passed"),  # limited with no hosts allows none
+    ({"networking": {"type": "limited", "allowed_hosts": None}}, "passed"),
+    ({"networking": {"type": "limited", "allowed_hosts": "api.acme.example.com"}}, "insufficient"),
+    ({"networking": {"type": "Limited", "allowed_hosts": []}}, "insufficient"),
+    ({"networking": "limited"}, "insufficient"),
+])
+def test_egress_reads_only_the_network_policies_the_platform_defines(config, status):
+    out = _check("EV-SEC-27", _snap(environments=[_env(**config)]))
+    assert out["status"] == status
+    no_type = {"id": "env_8", "name": "odd", "config": {"networking": {"type": "limited", "allowed_hosts": []}}}
+    assert _check("EV-SEC-27", _snap(environments=[no_type]))["status"] == "insufficient"
+
+
+def test_session_isolation_does_not_call_an_unreadable_policy_unrestricted():
+    snap = _snap(environments=[{**_env(networking={"type": "Limited"}), "id": "env_1"}])
+    snap["sessions"][0]["resources"].append("memstore_1")  # not an object: skipped, not a crash
+    out = _check("EV-SEC-20", snap)
+    assert out["status"] == "insufficient" and out["metrics"]["environmentsUnread"] == 1 and out["metrics"]["unrestrictedEgress"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s["agents"][0].pop("mcp_servers"),
+    lambda s: s["agents"][0]["mcp_servers"].append("https://mcp.other.example.com"),
+    lambda s: s["vaults"][0].update(credentials=None),
+    lambda s: s["vaults"][0]["credentials"][0].pop("auth"),
+    lambda s: s["vaults"][0]["credentials"].append("vcrd_2"),
+])
+def test_credential_hygiene_does_not_pass_what_it_did_not_read(change):
+    snap = _snap()
+    change(snap)
+    out = _check("EV-DEV-02", snap)
+    assert out["status"] == "insufficient" and out["metrics"]["unread"] == 1
+
+
+def test_shadow_mcp_is_insufficient_on_a_server_entry_that_is_not_an_object():
+    agent = _agent()
+    agent["mcp_servers"].append("https://mcp.other.example.com")
+    out = _check("EV-SEC-18", _snap(agents=[agent]), {"approved_mcp_hosts": "*.orders.example.com"})
+    assert out["status"] == "insufficient" and out["metrics"]["unread"] == 1
