@@ -1,0 +1,83 @@
+{
+ "window": {
+  "start": "2026-11-10",
+  "end_inclusive": "2026-12-17",
+  "tz": "+00:00",
+  "branch": "origin/main"
+ },
+ "commits_non_merge": 300,
+ "commits_ai_coauthored": 262,
+ "commits_ai_share": 0.873,
+ "commits_author_date_before_window": 0,
+ "ai_coauthor_names": {
+  "Claude Opus 5.5": 296,
+  "Claude Fable 5.2": 37,
+  "Claude Sonnet 5.5": 19,
+  "Adhithya Rajasekaran": 15,
+  "Claude Mythos 5.2": 14,
+  "Codex": 6
+ },
+ "merged_prs": 221,
+ "merged_prs_per_day_min_max": [
+  0,
+  31
+ ],
+ "test_runs": {
+  "success": 459,
+  "failure": 82,
+  "cancelled": 2
+ },
+ "failed_runs_by_job": {
+  "backend": 39,
+  "boundaries": 34,
+  "frontend": 21,
+  "browser-specs": 3,
+  "sandbox": 2
+ },
+ "releases": [
+  {
+   "tag": "v0.5.0-alpha",
+   "published": "2026-11-22T11:19:33Z",
+   "signed": true
+  },
+  {
+   "tag": "v0.4.2-alpha",
+   "published": "2026-11-16T21:30:43Z",
+   "signed": true
+  },
+  {
+   "tag": "v0.4.1-alpha",
+   "published": "2026-11-16T08:51:10Z",
+   "signed": true
+  },
+  {
+   "tag": "v0.4.0-alpha",
+   "published": "2026-11-16T08:26:56Z",
+   "signed": true
+  }
+ ],
+ "scorecard": {
+  "date": "2026-12-18T04:56:17Z",
+  "score": 7.9,
+  "checks": {
+   "Maintained": 10,
+   "Code-Review": 0,
+   "Token-Permissions": 10,
+   "Dependency-Update-Tool": 10,
+   "Dangerous-Workflow": 10,
+   "Security-Policy": 10,
+   "Binary-Artifacts": 10,
+   "CII-Best-Practices": 5,
+   "SAST": 10,
+   "Fuzzing": 10,
+   "Packaging": 10,
+   "Vulnerabilities": 0,
+   "Signed-Releases": 10,
+   "Branch-Protection": 5,
+   "Pinned-Dependencies": 9,
+   "License": 10,
+   "CI-Tests": 10,
+   "Contributors": 3
+  }
+ }
+}

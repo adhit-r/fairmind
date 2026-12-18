@@ -3,10 +3,11 @@
 Usage: python classify_ci_failures.py --runs failed_runs.csv --logs LOGDIR --all-runs all_runs.json --out DIR
 failed_runs.csv comes from compute_metrics.py; LOGDIR holds `gh run view <id> --log-failed` output as <id>.log;
 all_runs.json is `gh run list --workflow tests.yml --json databaseId,headBranch,createdAt,conclusion`.
+For a run whose log is empty, LOGDIR may also hold <id>.jobs.json (`gh run view <id> --json jobs`).
 Signatures were written after reading the logs; each maps a log pattern to a cause and whether the failure
 was caused by the change under test.
 """
-import argparse, csv, json, re, statistics, collections
+import argparse, csv, json, os, re, statistics, collections
 
 # (cause, caused_by_change_under_test, pattern). First matching non-flaky signature wins; flaky ones last.
 SIGS = [
@@ -16,15 +17,31 @@ SIGS = [
     ("design-rule ratchet", True, r"Frontend design rule counts changed"),
     ("break on main: SQLite-only SQL", False, r"no such function: right"),
     ("break on main: changed golden values", False, r"P01: confidence_score expected"),
-    ("regression in the change", True, r"FAILED tests/(test_evaluation_worker_job_lifecycle|test_gate_explain|test_fairness_runs)"),
+    ("regression in the change", True, r"FAILED tests/(test_evaluation_worker_job_lifecycle|test_gate_explain|test_fairness_runs"
+                                       r"|test_registration_approval|test_applicability|test_tasks|domain/compliance/test_compliance_automation_manual)"),
+    ("regression in the change", True, r"validation error for ProductionSettings"),
     ("frontend unit test", True, r"^frontend\t.*name: 'AssertionError'"),
+    ("break on main: architecture boundary rule", False, r"eval_engines/suites\.py:193:\s+from src\.api\."),
+    ("architecture boundary rule", True, r"Boundary violation: "),
+    ("break on main: unknown role 'member'", False, r"Unknown role 'member'"),
+    ("break on main: lint error", False, r"error\s+`'` can be escaped with"),
+    ("lint error", True, r"Found \d+ errors?\.$"),
+    ("async-handler rule", True, r"FAILED tests/test_no_blocking_handlers\.py"),
+    ("browser test", True, r"Error: strict mode violation"),
+    ("new advisory against a dependency (npm audit)", False, r"\d+ (high|critical) severity vulnerabilit"),
+    ("runner: apt mirror unreachable", False, r"E: Failed to fetch .*Temporary failure resolving"),
+    ("runner: job cancelled before it started", False, r"^job \S+ cancelled, 0 steps$"),
     ("flaky: sandbox OOM classification", False, r"FAILED tests/test_sandbox_docker.py::test_memory_limit"),
     ("flaky: concurrency timeout", False, r"FAILED tests/test_owner_decision_override_postgres.py"),
     ("flaky: evidence revalidation", False, r"FAILED tests/test_verified_evidence_admission_postgres.py"),
+    ("flaky: LLM judge routes rejected the test token", False, r"FAILED tests/test_llm_judge_routes\.py.*401"),
 ]
 
 # Branch whose pull request introduced each break on main.
-ORIGIN = {"break on main: changed golden values": "task/fairmind-e-ccai-review"}
+ORIGIN = {"break on main: changed golden values": "task/fairmind-e-ccai-review",
+          "break on main: architecture boundary rule": "task/fix-broken-wiring",
+          "break on main: unknown role 'member'": "task/rbac-org-roles",
+          "break on main: lint error": "fix/eval-depth"}
 
 
 def main():
@@ -35,9 +52,15 @@ def main():
     allruns = sorted(json.load(open(a.all_runs)), key=lambda r: r["createdAt"])
     rows = []
     for r in failed:
-        # Only failure lines: full logs also list passing tests by name.
+        # Only failure lines: full logs also list passing tests by name. The boundary check, apt and npm audit
+        # report without the word error, so their failure lines are kept too.
         log = "\n".join(l for l in open(f"{a.logs}/{r['databaseId']}.log").read().splitlines()
-                         if re.search(r"FAILED |Error|error|expected|counts changed", l))
+                         if re.search(r"FAILED |Error|error|expected|counts changed"
+                                      r"|Boundary violation|:\d+:\s+from |E: Failed to fetch|severity vulnerabilit", l))
+        # A job cancelled before it got a runner leaves no log; <id>.jobs.json (`gh run view <id> --json jobs`) shows it.
+        jobs = f"{a.logs}/{r['databaseId']}.jobs.json"
+        if os.path.exists(jobs):
+            log += "".join(f"\njob {j['name']} {j['conclusion']}, {len(j['steps'])} steps" for j in json.load(open(jobs))["jobs"])
         hits = [(c, own) for c, own, pat in SIGS if re.search(pat, log, re.M)]
         cause, own = hits[0] if hits else ("run-level failure, no failed job log", False)
         # A break on main is the change's own failure on the branch that introduced it.

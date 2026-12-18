@@ -1,0 +1,24 @@
+{
+ "dependabot": {
+  "open_at_start": 0,
+  "open_at_start_by_severity": {},
+  "of_those_closed_in_window": 0,
+  "last_closed": null,
+  "opened_in_window": 53
+ },
+ "code_scanning": {
+  "raised_in_window": 52,
+  "raised_by_tool_and_state": {
+   "Trivy:open": 37,
+   "CodeQL:open": 4,
+   "Scorecard:open": 1,
+   "Trivy:fixed": 5,
+   "CodeQL:dismissed": 5
+  },
+  "raised_high_by_tool": {
+   "Trivy": 4,
+   "CodeQL": 1
+  },
+  "older_alerts_closed_in_window": 2
+ }
+}

@@ -1,0 +1,85 @@
+{
+ "merged_prs": 221,
+ "opened_by": {
+  "app/dependabot": 20,
+  "Mr-Neutr0n": 1,
+  "adhit-r": 195,
+  "IG-ABHINAV": 3,
+  "Dheena731": 1,
+  "JoanAbad82": 1
+ },
+ "merged_by": {
+  "adhit-r": 221
+ },
+ "approving_reviews_per_pr": {
+  "0": 215,
+  "1": 6
+ },
+ "review_events_by_author": {
+  "adhi-sq1:APPROVED": 3,
+  "adhit-r:DISMISSED": 2,
+  "adhit-r:APPROVED": 3,
+  "adhit-r:CHANGES_REQUESTED": 3,
+  "github-advanced-security:COMMENTED": 7,
+  "adhit-r:COMMENTED": 9,
+  "chatgpt-codex-connector:COMMENTED": 4,
+  "navyavelicheti10:COMMENTED": 1,
+  "LakshmanS27:COMMENTED": 1
+ },
+ "comments_by_author": {
+  "safedep": 221,
+  "netlify": 216,
+  "github-actions": 6,
+  "chatgpt-codex-connector": 305,
+  "adhit-r": 10,
+  "IG-ABHINAV": 1,
+  "gitguardian": 4,
+  "Dheena731": 1,
+  "adhi-sq1": 1
+ },
+ "lines_added": 205575,
+ "lines_deleted": 63303,
+ "additions_median": 206,
+ "additions_p90": 1652,
+ "minutes_to_merge": {
+  "median": 28.1,
+  "p25": 9.5,
+  "under_5": 36
+ },
+ "backend_job_minutes_median": 13.8,
+ "merged_faster_than_backend_job": 73,
+ "prs_by_area": {
+  "backend": 102,
+  "frontend": 55,
+  "documentation": 15,
+  "website, docs site": 14,
+  "research, papers": 14,
+  "other": 10,
+  "CI, workflows, tooling": 9,
+  "SDK, CLI, MCP": 2
+ },
+ "gate": {
+  "before": {
+   "merged": 0,
+   "pending_then_failed": 0
+  },
+  "after": {
+   "passed": 138,
+   "none": 4,
+   "pending": 76,
+   "failing": 3,
+   "merged": 221,
+   "pending_then_failed": 5
+  }
+ },
+ "merged_with_failed_or_soon_failing_check": 8,
+ "bypassed_failure_causes": {
+  "not the backend job": 3,
+  "regression in the change": 4,
+  "flaky: concurrency timeout": 1
+ },
+ "merged_while_running": 76,
+ "merged_while_running_not_touching_tested_code": 18,
+ "prs_with_commits_after_open": 61,
+ "commits_after_open": 106
+}
