@@ -1173,10 +1173,43 @@ test('shows the environmental assessment on the system file from the scoped reco
   await page.goto(`/systems/${system.id}`)
   await page.getByRole('button', { name: 'Details' }).click()
   await expect(page.getByRole('dialog', { name: 'System details' }).getByText('Assessed, conditional')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByText('92.4 kWh, 31.8 kg CO2e')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'System details' }).getByRole('link', { name: 'See the assessment' }))
+    .toHaveAttribute('href', `/evaluations?category=environment&system=${system.id}`)
   expect(mocks.environmentalImpactRequests).toContain(
     '/api/v1/ai-governance/organizations/org-1/systems/system-1/environmental-impact',
   )
   expect(mocks.environmentalImpactRequests.some((path) => path.startsWith('/api/v1/systems/'))).toBe(false)
+})
+
+test('shows the latest environmental assessment in full on the Environment tab', async ({ page }) => {
+  const latest = {
+    assessmentId: 'env-a3', orgId: organization.id, systemId: system.id, version: 3, createdAt: '2026-07-16T08:00:00Z',
+    impactTier: 'medium', confidenceBand: 'moderate', recommendation: 'conditional_go',
+    measurementSource: 'cloud_billing_export', provenanceClass: 'measured', uncertaintyPct: 15,
+    lifecyclePhase: 'inference', functionalUnit: 'per_1000_requests', intensityVsBaseline: 1.18, coverageRate: 0.5,
+    metrics: { total_kwh: 1240, total_kg_co2e_location: 412, kg_co2e_per_1000_requests: 0.18, water_litres: null },
+    controls: [{ code: 'ENV-4', name: 'Mitigation plan', status: 'missing', optional: false }, { code: 'ENV-1', name: 'Boundary', status: 'covered' }],
+    blockers: [{ code: 'environmental_mitigation_missing', message: 'conditional_go requires documented mitigation or a valid exception.' }],
+    evidenceRefs: ['governance_evidence:ev-1'],
+    result: { requires_mitigation: true, approval_blocking: false },
+  }
+  await mockWorkbench(page, { initiallyAssigned: true, environmentalImpact: { orgId: organization.id, systemId: system.id, latest, versionTrail: [latest] } })
+
+  await page.goto(`/evaluations?category=environment&system=${system.id}`)
+  const panel = page.getByRole('region', { name: 'Latest assessment' })
+  await expect(panel).toContainText('Energy')
+  await expect(panel).toContainText('1,240 kWh')
+  await expect(panel).toContainText('412 kg CO2e')
+  await expect(panel).not.toContainText('Carbon, market')
+  await expect(panel).not.toContainText('water')
+  await expect(panel).toContainText('1.18 times the baseline intensity')
+  await expect(panel).toContainText('±15%')
+  await expect(panel).toContainText('Conditional go')
+  await expect(panel).toContainText('Controls covered 50%')
+  await expect(panel.getByRole('list', { name: 'What blocks approval' })).toContainText('documented mitigation')
+  await expect(panel).toContainText('ENV-4 Mitigation plan')
+  await expect(panel).toContainText('Ledger record ev-1')
 })
 
 test('rejects environmental governance returned for another organization', async ({ page }) => {

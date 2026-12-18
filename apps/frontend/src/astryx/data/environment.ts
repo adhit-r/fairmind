@@ -22,6 +22,13 @@ export interface EnvAssessment {
   measurementSource?: string | null
   provenanceClass?: string | null
   lifecyclePhase?: string | null
+  functionalUnit?: string | null
+  uncertaintyPct?: number | null
+  intensityVsBaseline?: number | null
+  coverageRate?: number | null
+  controls?: { code: string; name: string; status: string; optional?: boolean }[] | null
+  blockers?: { code: string; severity?: string; message: string }[] | null
+  evidenceRefs?: string[] | null
   metrics?: Record<string, number | null | undefined>
   result?: { requires_mitigation?: boolean; mitigation_blocking?: boolean; approval_blocking?: boolean } | null
 }

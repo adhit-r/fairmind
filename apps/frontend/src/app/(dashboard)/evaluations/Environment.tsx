@@ -21,6 +21,7 @@ import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { EnvAssessForm } from '@/astryx/EnvAssessForm'
 import { Categories } from './Categories'
+import { EnvDetail } from './EnvDetail'
 
 type Coverage = CellState | 'unknown'
 
@@ -101,6 +102,11 @@ function SystemRow({ system, orgId, state, focused, onAssess }: { system: Sys; o
         {latest && <Button label="Export for CSRD" size="sm" variant="ghost" onClick={() => void exportIt()} />}
       </div>
       {exporting && <div className="fm-env-detail"><Banner status="error" title="The export failed" description={exporting} /></div>}
+      {focused && latest && (
+        <div className="fm-env-detail">
+          <EnvDetail latest={latest} />
+        </div>
+      )}
       {focused && history.length > 0 && (
         <div className="fm-env-detail">
           <table>
