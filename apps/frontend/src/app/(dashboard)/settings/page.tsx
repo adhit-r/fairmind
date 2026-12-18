@@ -2,7 +2,7 @@
 
 import '@/astryx/pages/settings.css'
 import '@/astryx/pages/tasks.css'
-import { Suspense, useState } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -52,7 +52,7 @@ import {
   useMembers,
   useOrgAuditLog,
   usePlatformUsers,
-  FILTERED_WINDOW,
+  fetchAuditLog,
   usePendingAccessRequests,
   useRoles,
   type ApiKeyRow,
@@ -706,31 +706,39 @@ function AuditSection() {
   const [who, setWho] = useState('')
   const [days, setDays] = useState('')
   const [now] = useState(() => Date.now())
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
   const filtered = Boolean(system || who || days)
-  const log = useOrgAuditLog(selectedOrg?.id, page, filtered)
+  const filters = useMemo(
+    () => ({ system, who, since: days ? new Date(now - Number(days) * 86_400_000).toISOString() : '' }),
+    [system, who, days, now],
+  )
+  const log = useOrgAuditLog(selectedOrg?.id, page, filters)
   const change = (set: (v: string) => void) => (v: string) => { set(v); setPage(0) }
 
-  // The endpoint cannot filter by system, person or time, so a filtered view narrows the loaded window here.
-  const cutoff = days ? now - Number(days) * 86_400_000 : 0
-  const rows = filtered
-    ? log.data.logs.filter((e) =>
-        (!system || e.resource_id === system || e.changes?.system_id === system) &&
-        (!who || e.user_id === who) &&
-        (!days || (e.created_at !== null && new Date(e.created_at).getTime() >= cutoff)))
-    : log.data.logs
-  const total = filtered ? rows.length : log.data.total
-  const shown = filtered ? rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : rows
+  const total = log.data.total
+  const shown = log.data.logs
   const last = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
 
-  const exportCsv = () => {
-    const header = ['Timestamp', 'User', 'Action', 'Resource type', 'Resource', 'Status']
-    const lines = rows.map((e) => [e.created_at, e.user_id, e.action, e.resource_type, e.resource_id, e.status])
-    const csv = [header, ...lines].map((r) => r.map(csvCell).join(',')).join('\n')
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
-    a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`
-    a.click()
-    URL.revokeObjectURL(a.href)
+  const exportCsv = async () => {
+    if (!selectedOrg) return
+    setExporting(true)
+    setExportError(null)
+    try {
+      const rows = await fetchAuditLog(selectedOrg.id, filters)
+      const header = ['Timestamp', 'User', 'Action', 'Resource type', 'Resource', 'Status']
+      const lines = rows.map((e) => [e.created_at, e.user_id, e.action, e.resource_type, e.resource_id, e.status])
+      const csv = [header, ...lines].map((r) => r.map(csvCell).join(',')).join('\n')
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+      a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`
+      a.click()
+      URL.revokeObjectURL(a.href)
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : 'The audit log could not be exported')
+    } finally {
+      setExporting(false)
+    }
   }
 
   const columns: TableColumn<AuditRow>[] = [
@@ -762,11 +770,9 @@ function AuditSection() {
           <Selector label="Who" value={who} onChange={change(setWho)} options={[{ value: '', label: 'Everyone' }, ...members.map((m) => ({ value: m.user_id, label: m.name || m.email || m.user_id }))]} />
           <Selector label="When" value={days} onChange={change(setDays)} options={[{ value: '', label: 'All time' }, ...RANGES.map((d) => ({ value: d, label: `Last ${d} days` }))]} />
         </HStack>
-        <Button label="Export CSV" size="sm" variant="secondary" isDisabled={rows.length === 0} onClick={exportCsv} />
+        <Button label={exporting ? 'Exporting' : 'Export CSV'} size="sm" variant="secondary" isDisabled={total === 0 || exporting} onClick={() => void exportCsv()} />
       </HStack>
-      {filtered && log.data.total > FILTERED_WINDOW && (
-        <Text color="secondary" size="sm">Filters look at the latest {FILTERED_WINDOW} of {log.data.total} entries.</Text>
-      )}
+      {exportError && <Banner status="error" title="Export failed" description={exportError} isDismissable onDismiss={() => setExportError(null)} />}
       {shown.length === 0 && <Text color="secondary">{filtered ? 'No entries match these filters.' : 'Nothing has been logged for this organisation yet.'}</Text>}
       {shown.length > 0 && <Table<AuditRow> data={shown as AuditRow[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />}
       <HStack gap={3} vAlign="center" hAlign="between">

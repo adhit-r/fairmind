@@ -431,3 +431,61 @@ async def test_invitation_preview_shows_only_pending_invitations(monkeypatch):
         with pytest.raises(HTTPException) as refused:
             await org_management.get_invitation_details(token)
         assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_audit_log_filters_by_system_person_and_time_in_the_database(monkeypatch):
+    """Settings filters the whole audit log on the server, not a loaded window, and stays in the caller's org."""
+    import uuid
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from api.routes import org_management
+    from tests import pg
+    from tests.test_registration_approval import _Db
+
+    engine = pg.fresh_engine()
+    db = _Db(engine)
+
+    @asynccontextmanager
+    async def connection():
+        yield db
+
+    monkeypatch.setattr(org_management, "get_db_connection", connection)
+    admin, other = str(uuid.uuid4()), str(uuid.uuid4())
+    org, elsewhere, system = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    with engine.begin() as conn:
+        for user in (admin, other):
+            conn.execute(text("INSERT INTO users (id, email, username, role, is_active) VALUES (:id, :e, :id, 'analyst', TRUE)"),
+                         {"id": user, "e": f"{user}@test.invalid"})
+        for o in (org, elsewhere):
+            conn.execute(text("INSERT INTO organizations (id, name, slug, owner_id) VALUES (:id, :id, :id, :o)"), {"id": o, "o": admin})
+        conn.execute(text("INSERT INTO org_members (id, org_id, user_id, role, status) VALUES (:id, :org, :u, 'owner', 'active')"),
+                     {"id": str(uuid.uuid4()), "org": org, "u": admin})
+        rows = [
+            (org, admin, system, "{}", now - timedelta(days=1)),                                  # system as resource
+            (org, other, None, f'{{"system_id": "{system}"}}', now - timedelta(days=2)),           # system named in changes
+            (org, other, None, "{}", now - timedelta(days=40)),                                   # old, no system
+            (elsewhere, admin, system, "{}", now),                                                # another org
+        ]
+        for o, user, resource, changes, at in rows:
+            conn.execute(text("INSERT INTO org_audit_logs (id, org_id, user_id, action, resource_type, resource_id, changes, status, created_at) "
+                              "VALUES (:id, :o, :u, 'update', 'system', :r, CAST(:c AS jsonb), 'success', :at)"),
+                         {"id": str(uuid.uuid4()), "o": o, "u": user, "r": resource, "c": changes, "at": at})
+
+    caller = SimpleNamespace(user_id=admin)
+
+    async def listed(**filters):
+        out = await org_management.list_org_audit_logs(org, None, caller, skip=0, limit=500, action=None,
+                                                       **{"system_id": None, "user_id": None, "since": None, **filters})
+        return out["total"], len(out["logs"])
+
+    assert await listed() == (3, 3)
+    assert await listed(system_id=system) == (2, 2)
+    assert await listed(user_id=other) == (2, 2)
+    assert await listed(since=now - timedelta(days=30)) == (2, 2)
+    assert await listed(system_id=system, user_id=other, since=(now - timedelta(days=30)).replace(tzinfo=None)) == (1, 1)

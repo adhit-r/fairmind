@@ -106,14 +106,37 @@ export const usePendingAccessRequests = (enabled: boolean) =>
   useGet<{ id: string }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
 
 export const PAGE_SIZE = 25
-/** The org audit endpoint only filters by action, so a filtered view loads the latest FILTERED_WINDOW rows and narrows them in the browser. */
-export const FILTERED_WINDOW = 500
-export function useOrgAuditLog(orgId: string | undefined, page: number, filtered = false) {
+/** Audit log filters; the endpoint applies them to the whole log. `since` is an ISO time. */
+export interface AuditFilters {
+  system?: string
+  who?: string
+  since?: string
+}
+const EXPORT_PAGE = 500
+const auditPath = (orgId: string | undefined, f: AuditFilters, skip: number, limit: number) => {
+  const q = new URLSearchParams({ skip: String(skip), limit: String(limit) })
+  if (f.system) q.set('system_id', f.system)
+  if (f.who) q.set('user_id', f.who)
+  if (f.since) q.set('since', f.since)
+  return orgPath(orgId, `audit-logs?${q}`)
+}
+export function useOrgAuditLog(orgId: string | undefined, page: number, filters: AuditFilters = {}) {
   return useGet<{ logs: AuditEntry[]; total: number }>(
-    orgPath(orgId, filtered ? `audit-logs?skip=0&limit=${FILTERED_WINDOW}` : `audit-logs?skip=${page * PAGE_SIZE}&limit=${PAGE_SIZE}`),
+    auditPath(orgId, filters, page * PAGE_SIZE, PAGE_SIZE),
     (r) => ({ logs: r.logs ?? [], total: r.total ?? 0 }),
     { logs: [], total: 0 },
   )
+}
+/** Every entry matching the filters, newest first, read a page at a time for export. */
+export async function fetchAuditLog(orgId: string, filters: AuditFilters): Promise<AuditEntry[]> {
+  const all: AuditEntry[] = []
+  for (let skip = 0; ; skip += EXPORT_PAGE) {
+    const res = await apiClient.get<{ logs?: AuditEntry[]; total?: number }>(auditPath(orgId, filters, skip, EXPORT_PAGE) as string)
+    if (!res.success || !res.data) throw new Error(res.error || 'The audit log could not be exported')
+    const logs = res.data.logs ?? []
+    all.push(...logs)
+    if (logs.length < EXPORT_PAGE || all.length >= (res.data.total ?? 0)) return all
+  }
 }
 
 export const inviteMember = (orgId: string, email: string, role: string) =>

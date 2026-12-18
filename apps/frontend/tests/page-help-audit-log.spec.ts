@@ -39,7 +39,12 @@ async function mock(page: Page, auditRequests: URL[] = []) {
         { id: '1', user_id: 'user-1', action: 'GET /api/v1/systems', resource_type: 'systems', resource_id: 'system-1', changes: {}, status: 'success', error_message: null, created_at: new Date().toISOString() },
         { id: '2', user_id: 'user-2', action: 'PUT /api/v1/systems', resource_type: 'systems', resource_id: 'system-2', changes: {}, status: 'success', error_message: null, created_at: new Date().toISOString() },
       ]
-      return json(route, { logs, total: 41 })
+      // The server applies the filters; unfiltered, the log is longer than one page.
+      const who = url.searchParams.get('user_id')
+      const system = url.searchParams.get('system_id')
+      if (!who && !system) return json(route, { logs, total: 41 })
+      const hits = logs.filter((e) => (!who || e.user_id === who) && (!system || e.resource_id === system))
+      return json(route, { logs: hits, total: hits.length })
     }
     return json(route, [])
   })
@@ -69,7 +74,7 @@ test.describe('page help', () => {
 })
 
 test.describe('audit log filters', () => {
-  test('filters narrow the entries and the export follows them', async ({ page }) => {
+  test('the server applies the filters and the export reads every match', async ({ page }) => {
     const requests: URL[] = []
     await mock(page, requests)
     await page.goto('/settings?section=audit-log')
@@ -78,7 +83,13 @@ test.describe('audit log filters', () => {
     await page.getByRole('combobox', { name: 'Who' }).click()
     await page.getByRole('option', { name: 'Analyst' }).click()
     await expect(page.getByRole('status').filter({ hasText: /entries$/ })).toHaveText('Page 1 of 1, 1 entries')
-    expect(requests[requests.length - 1].searchParams.get('limit')).toBe('500')
+    expect(requests[requests.length - 1].searchParams.get('user_id')).toBe('user-2')
+
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Export CSV' }).click()
+    expect((await download).suggestedFilename()).toMatch(/^audit-log-.*\.csv$/)
+    const exported = requests[requests.length - 1]
+    expect([exported.searchParams.get('user_id'), exported.searchParams.get('limit')]).toEqual(['user-2', '500'])
 
     await page.getByRole('combobox', { name: 'System' }).click()
     await page.getByRole('option', { name: 'Decisioning Agent' }).click()
