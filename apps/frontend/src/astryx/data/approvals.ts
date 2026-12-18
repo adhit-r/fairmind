@@ -42,3 +42,9 @@ export async function decideRequest(requestId: string, decision: 'approved' | 'r
   const res = await apiClient.post(API_ENDPOINTS.aiGovernance.approvalDecision(requestId), { decision, notes }, { enableRetry: false })
   return res.success ? null : res.error || 'Could not record the decision'
 }
+
+/** Ask for a release decision on a system, the same request its file makes. Returns an error message, or null on success. */
+export async function requestDecision(systemId: string): Promise<string | null> {
+  const res = await apiClient.post(API_ENDPOINTS.aiGovernance.systemApprovalRequest(systemId), {}, { enableRetry: false })
+  return res.success ? null : res.error || 'Could not request a decision'
+}

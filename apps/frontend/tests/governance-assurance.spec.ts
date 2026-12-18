@@ -1125,8 +1125,9 @@ test('submits a new approval request from the Decisions page and keeps it read-o
   await page.getByRole('radio', { name: /Rejected/ }).click()
   await page.getByRole('button', { name: /Claims Review Agent/ }).click()
   const approval = page.getByRole('region', { name: 'Approval decision' })
-  await approval.getByRole('button', { name: 'Submit for approval' }).click()
+  await approval.getByRole('button', { name: 'Request a new decision' }).click()
   await expect(approval).toContainText('Pending')
+  await expect(page.getByRole('radio', { name: /Pending/ })).toBeChecked()
 
   await page.unroute('**/api/proxy/**')
   await mockWorkbench(page, {
@@ -1140,6 +1141,18 @@ test('submits a new approval request from the Decisions page and keeps it read-o
   const readOnly = page.getByRole('region', { name: 'Approval decision' })
   await expect(readOnly).toContainText('Read-only access')
   await expect(readOnly.getByRole('button', { name: 'Approve request' })).toHaveCount(0)
+})
+
+test('lists systems with no release decision and requests one from Decisions', async ({ page }) => {
+  await mockWorkbench(page, { initiallyAssigned: true })
+  await page.goto('/decisions')
+  await page.getByRole('radio', { name: /Not requested 2/ }).click()
+  const list = page.getByRole('region', { name: 'Systems with no release decision requested' })
+  await expect(list).toContainText('Underwriting Copilot')
+  await list.getByRole('button', { name: 'Request release decision for Claims Review Agent' }).click()
+  await expect(list).not.toContainText('Claims Review Agent')
+  await expect(page.getByRole('radio', { name: /Pending 1/ })).toBeVisible()
+  await expect(list.getByRole('link', { name: 'Open file for Underwriting Copilot' })).toHaveAttribute('href', '/systems/system-2')
 })
 
 test('shows the environmental assessment on the system file from the scoped record', async ({ page }) => {
