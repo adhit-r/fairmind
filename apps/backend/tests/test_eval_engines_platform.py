@@ -3,6 +3,7 @@ the Managed Agents reader goes through the SDK (mocked here), and runs read from
 
 import copy
 import json
+import re
 from types import SimpleNamespace as ns
 
 import pytest
@@ -216,6 +217,12 @@ def test_exports_load_as_partial_snapshots():
     assert list(load_export(json.dumps(_agent()).encode())) == ["agents"]
     with pytest.raises(EngineError):
         load_export(b'{"rows": []}')
+    # A list or object where an id belongs is malformed input (422), not a crash in the check that keys on it.
+    for bad, where in ((_snap(sessions=[{"id": "s", "agent": ["a1"], "vault_ids": []}]), "sessions[0].agent"),
+                       (_snap(sessions=[{"id": "s", "agent": {"id": "a1"}, "vault_ids": [{"id": "v"}]}]), "sessions[0].vault_ids"),
+                       (_snap(vaults=[{"id": ["v1"], "credentials": []}]), "vaults[0].id")):
+        with pytest.raises(EngineError, match=re.escape(where)):
+            load_export(json.dumps(bad).encode())
     with pytest.raises(EngineError):
         _check("EV-SEC-27", {"agents": [_agent()]})  # an agent export holds no environment
 

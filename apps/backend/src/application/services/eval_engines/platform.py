@@ -36,9 +36,39 @@ EXPORT = Slot(
 
 # --- the snapshot ---------------------------------------------------------------------------------
 
+_PLAIN = (str, int, float, bool, type(None))
+
+
+def _misplaced_id(value: Any, path: str = "") -> Optional[str]:
+    """Where an upload holds a list or object in place of an id, or None. The checks key on ids (an item's id, a run's agent,
+    its vault_ids, a resource's memory_store_id), so such a value is malformed input, not a configuration to judge."""
+    if isinstance(value, list):
+        return next((bad for i, v in enumerate(value) if (bad := _misplaced_id(v, f"{path}[{i}]"))), None)
+    if not isinstance(value, dict):
+        return None
+    for key, v in value.items():
+        here = f"{path}.{key}" if path else str(key)
+        if key == "id" or key.endswith("_id") or (key == "agent" and not isinstance(v, dict)):
+            if not isinstance(v, _PLAIN):
+                return here
+        elif key.endswith("_ids") and isinstance(v, list):
+            if not all(isinstance(x, _PLAIN) for x in v):
+                return here
+        elif bad := _misplaced_id(v, here):
+            return bad
+    return None
+
+
 def load_export(raw: bytes) -> Dict[str, Any]:
     """An uploaded configuration as a snapshot holding only the collections it carries."""
-    doc = read_json(raw, "The platform configuration")
+    snap = _export_snapshot(read_json(raw, "The platform configuration"))
+    bad = _misplaced_id(snap)
+    if bad:
+        raise EngineError(f"{bad} must be a plain id (text or a number), not a list or an object")
+    return snap
+
+
+def _export_snapshot(doc: Any) -> Dict[str, Any]:
     if isinstance(doc, dict) and any(k in doc for k in COLLECTIONS):
         snap = {k: doc[k] for k in COLLECTIONS if k in doc}
         if not all(isinstance(v, list) for v in snap.values()):
