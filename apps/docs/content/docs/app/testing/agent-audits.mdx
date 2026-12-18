@@ -49,9 +49,11 @@ For the evaluation mechanics see [Evaluations](./evaluations.mdx). For how resul
 
 Agent audits inspect workspace configuration. For execution history, open the system's **Watch** panel and check **Live runs**. Its weekly counts depend on traces your application sends through the SDK. An empty week cannot establish that no errors occurred.
 
+Choose **Show trace history** to load the 50 most recently received trace summaries for that system. Filter locally by trace ID, status or truncation. Select **Review system evaluations** to see the system's checks. A check may cover a window of runs rather than a single trace.
+
 Use `/api/v1/packs/ai-systems/{system_id}/traces` as the base path. Include `org_id` in the query on every request.
 
-- Organisation members can `GET` the base path with `limit=200` for the newest records by receipt time (default 50, maximum 200). Filter the returned `traces` by `status` or `receivedAt` in your client. There is no pagination. Use `GET /summary` for weekly coverage and `GET /{trace_id}` for one trace and its steps. Check `truncated` before interpreting the record.
+- Organisation members can `GET` the base path with `limit=200` for the newest records by receipt time (default 50, maximum 200). Set `metadata_only=true` to exclude trace content, as Watch does. Filter the returned `traces` by `status` or `receivedAt` in your client. There is no pagination. Use `GET /summary` for weekly coverage and `GET /{trace_id}` for one trace and its steps. Check `truncated` before interpreting the record.
 - Owners, admins, editors and members with `model:write` can `POST` to the base path to record a trace. The same permission permits `DELETE /{trace_id}`, which removes the trace and its steps. Confirm the organisation, system and trace ID before deletion.
 - With the same write access, `POST /{trace_id}/explain` replays a decision using a directly connected target and the organisation's judge. This makes live provider calls. The trace needs an input, decision and stated reason. Runner-only systems cannot use this endpoint. A replay explanation is separate from a recorded evaluation result.
 

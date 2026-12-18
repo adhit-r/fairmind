@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { TraceHistory } from './TraceHistory'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { DOCS_ORIGIN } from '@/astryx/helpText'
 import type { MonitoringPolicy, MonitoringRunSummary } from '@/lib/api/hooks/useSystemFile'
 import type { LiveRunSummary } from '@/lib/api/hooks/usePacks'
@@ -85,6 +87,7 @@ fm.record_trace("${systemId}", run_id, steps=steps, status="ok")
 
 /** Live runs the system's own code sends: runs per day with errors, the last run, and the evaluations that read them. */
 function LiveRuns({ systemId, live, onCopy, copied }: { systemId: string; live: LiveRunSummary | null; onCopy: (text: string) => void; copied: boolean }) {
+  const orgId = useOrgId()
   const max = Math.max(1, ...(live?.days ?? []).map((d) => d.runs))
   const sending = !!live?.lastRunAt
   return (
@@ -95,9 +98,10 @@ function LiveRuns({ systemId, live, onCopy, copied }: { systemId: string; live: 
           <a className="text-xs underline" href={`${DOCS_ORIGIN}/docs/app/testing/agent-audits#sdk-trace-history`} target="_blank" rel="noreferrer">SDK trace history and permissions</a>
         </div>
         <div className="text-[12px] text-[var(--fm-ink2)]">
-          {sending ? <>Last run {age(live.lastRunAt as string)}. Evaluations read the last 7 days.</> : 'None sent yet. Add the code below where your agent finishes a run.'}
+          {!live ? 'Run counts are unavailable. Open trace history to check individual runs.' : sending ? <>Last run {age(live.lastRunAt as string)}. Evaluations read the last 7 days.</> : 'None sent yet. Add the code below where your agent finishes a run.'}
         </div>
       </div>
+      {orgId && <TraceHistory key={`${orgId}:${systemId}`} systemId={systemId} />}
       {sending && live && (
         <>
           <div className="flex flex-wrap gap-5 tabular-nums">
@@ -174,7 +178,14 @@ export function WatchPanel({
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'workflow' | 'code' | null>(null)
   const [now] = useState(() => Date.now())
-  if (!policy) return null
+  const liveRuns = <LiveRuns systemId={systemId} live={live} copied={copied === 'code'} onCopy={(text) => void copy(text, 'code')} />
+  if (!policy) return (
+    <div className="grid min-w-0 gap-4 sm:col-span-2 xl:col-span-3">
+      <p role="status">The monitoring cadence is unavailable. You can still review live runs.</p>
+      {error && <p role="alert">{error}</p>}
+      {liveRuns}
+    </div>
+  )
 
   const latest = runs[0]
   const stale = latest ? now - new Date(latest.createdAt).getTime() > STALE_AFTER_CADENCES * policy.cadenceHours * 3_600_000 : false
@@ -204,7 +215,7 @@ export function WatchPanel({
     }
   }
 
-  async function copy(text = snippet, which: 'workflow' | 'code' = 'workflow') {
+  async function copy(text: string, which: 'workflow' | 'code' = 'workflow') {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(which)
@@ -265,7 +276,7 @@ export function WatchPanel({
               Your workflow sends snapshots. Setting the expected cadence alone does not schedule uploads. {policy.driftWindow} consecutive snapshots outside thresholds open a finding.
             </div>
           </div>
-          <button type="button" onClick={() => void copy()} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">
+          <button type="button" onClick={() => void copy(snippet)} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">
             {copied === 'workflow' ? 'Copied' : 'Copy workflow'}
           </button>
         </div>
@@ -275,7 +286,7 @@ export function WatchPanel({
         </div>
       </div>
     </div>
-    <LiveRuns systemId={systemId} live={live} copied={copied === 'code'} onCopy={(text) => void copy(text, 'code')} />
+    {liveRuns}
     </div>
   )
 }

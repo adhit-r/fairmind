@@ -58,6 +58,46 @@ test.describe('System page tabs', () => {
     })
   })
 
+  test('trace history loads scoped metadata only on request and filters locally', async ({ page }) => {
+    const requests: URL[] = []
+    const entry = { receivedAt: date, stepCount: 2, rationaleCoverage: 0.5, truncated: false }
+    await page.route('**/packs/ai-systems/*/traces?**', (route) => {
+      requests.push(new URL(route.request().url()))
+      return json(route, {
+        systemId: requests.length === 1 ? 'another-system' : systemId,
+        traces: [
+          { ...entry, traceId: 'case-a', status: 'error', truncated: true, input: 'Hidden prompt', output: 'Hidden answer' },
+          { ...entry, traceId: 'case-b', status: 'ok' },
+          { ...entry, traceId: 'case-c', status: 'error' },
+        ],
+      })
+    })
+    await page.goto('/systems/sys-a?stage=operate')
+    await page.getByRole('button', { name: 'Monitoring and live runs' }).click()
+    const history = page.getByRole('region', { name: 'Trace history' })
+    await expect(history).toBeVisible()
+    expect(requests).toHaveLength(0)
+    await history.getByRole('button', { name: 'Show trace history' }).click()
+    await expect(history.getByRole('alert')).toContainText('Trace history unavailable')
+    await expect(history.getByText('case-a')).toHaveCount(0)
+    await history.getByRole('button', { name: 'Try again' }).click()
+    await expect(history.getByText('case-b')).toBeVisible()
+    await expect(history).not.toContainText('Hidden')
+    await history.getByLabel('Trace status').selectOption('error')
+    await expect(history.getByText('case-b')).toHaveCount(0)
+    await history.getByLabel('Truncated only').check()
+    await expect(history.getByText('case-c')).toHaveCount(0)
+    await expect(history.getByText('case-a')).toBeVisible()
+    await history.getByLabel('Search trace ID').fill('case-c')
+    await expect(history.getByRole('status')).toContainText('0 of 3')
+    await expect(history.getByRole('link', { name: 'Review system evaluations' })).toHaveAttribute('href', '/evaluations?system=sys-a')
+    expect(requests).toHaveLength(2)
+    for (const request of requests) {
+      expect(request.pathname).toMatch(/ai-systems\/sys-a\/traces$/)
+      expect(Object.fromEntries(request.searchParams)).toMatchObject({ org_id: 'org-1', metadata_only: 'true', limit: '50' })
+    }
+  })
+
   test('the system file, Requirements grid and Record retain their views through browser navigation', async ({ page }) => {
     await page.goto('/systems/sys-a')
     await expect(page.getByRole('heading', { level: 1, name: systemName })).toBeVisible({ timeout: 30_000 })
