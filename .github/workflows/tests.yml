@@ -41,7 +41,12 @@ jobs:
       - name: Lint (bug-class rules, pyproject.toml [tool.ruff.lint])
         run: uvx ruff@0.17.4 check .
       - name: Unit and Postgres tests
-        run: uv run --frozen --extra test pytest -q -rfEs tests --ignore=tests/e2e
+        run: uv run --frozen --extra test pytest -q -rfEs tests --ignore=tests/e2e -m "not quarantine"
+      - name: Quarantined tests (reported, never blocking)
+        # Mark a test @pytest.mark.quarantine the first time it fails on an unrelated change, and open
+        # an issue to fix it. Exit code 5 means no test is quarantined.
+        continue-on-error: true
+        run: uv run --frozen --extra test pytest -q -rfEs tests --ignore=tests/e2e -m quarantine || [ $? -eq 5 ]
       - name: FairMind-E research suite
         # The paper's results run through the backend's environmental gate.
         working-directory: research/fairmind-e
