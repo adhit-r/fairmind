@@ -9,7 +9,6 @@ import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { sharePack } from '@/astryx/data/packs'
 import { useEvidencePacks, type PackSummary } from '@/lib/api/hooks/useEvidencePacks'
 import type { Readiness } from '../parts'
 
@@ -37,7 +36,6 @@ export function PrepareAudit({
   const [picked, setPicked] = useState<string[]>(() => systems.map((s) => s.id))
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null)
   const mine = packs.filter((p) => p.frameworks.includes(frameworkKey))
 
   async function build(): Promise<PackSummary | null> {
@@ -56,17 +54,7 @@ export function PrepareAudit({
     if (pack) router.push(`/auditor-preview/${pack.id}`)
   }
 
-  async function shareNew() {
-    const pack = await build()
-    if (!pack) return
-    setBusy('share')
-    const res = await sharePack(pack.id)
-    setBusy(null)
-    if (res.success && res.data) setLink({ url: `${window.location.origin}/verify/${pack.id}?t=${encodeURIComponent(res.data.token)}`, expiresAt: res.data.expiresAt })
-    else setFailure(res.error || res.message || 'The pack was built but the link could not be made. Share it from Auditor packs.')
-  }
-
-  const canBuild = title.trim() !== '' && picked.length > 0 && busy === null
+  const canBuild = title.trim() !== '' && picked.length > 0 && picked.length <= 50 && title.trim().length <= 200 && busy === null
 
   return (
     <div className="fx-cols">
@@ -87,23 +75,12 @@ export function PrepareAudit({
             <Banner status="info" title="No system is in scope yet" description="Follow this framework from Frameworks, or confirm it on a system, before you build a pack." />
           )}
           <Text type="supporting">
-            Included: where each requirement stands, every evidence record and release decision for these systems, approved policies, attestations with who and when, and the Statement of Applicability for controls you excluded.
+            Preview creates a private pack. It contains all evidence and decision notes for the selected systems, plus organisation-wide workflows, attestations, published policies and the full ledger. Review the contents before sharing.
           </Text>
+          {(picked.length > 50 || title.trim().length > 200) && <Banner status="warning" title="Choose up to 50 systems and a title of 200 characters or fewer." />}
           {failure && <Banner status="error" title={failure} />}
-          {link && (
-            <Banner
-              status="success"
-              title="Link made. Copy it now: it is shown once."
-              description={
-                <span style={{ wordBreak: 'break-all' }}>
-                  {link.url} · works until {new Date(link.expiresAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                </span>
-              }
-            />
-          )}
           <HStack gap={2} hAlign="end" wrap="wrap">
-            <Button variant="secondary" label={busy === 'build' ? 'Building' : 'Preview as auditor'} isDisabled={!canBuild} onClick={() => void previewNew()} />
-            <Button variant="primary" label={busy === 'share' ? 'Making the link' : 'Build and share a link'} isDisabled={!canBuild} onClick={() => void shareNew()} />
+            <Button variant="primary" label={busy === 'build' ? 'Building' : 'Preview as auditor'} isDisabled={!canBuild} onClick={() => void previewNew()} />
           </HStack>
         </VStack>
       </section>
@@ -136,7 +113,7 @@ export function PrepareAudit({
                   <Link href="/systems">Assess</Link>
                 </li>
               )}
-              {counts.attention + counts.notstarted + notAssessed === 0 && <li><span>Nothing open. The auditor sees every requirement met.</span></li>}
+              {counts.attention + counts.progress + counts.notstarted + notAssessed === 0 && <li><span>Nothing open. Exclusions are listed separately.</span></li>}
             </ul>
           </VStack>
         </section>

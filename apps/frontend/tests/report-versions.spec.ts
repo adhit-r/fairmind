@@ -110,6 +110,8 @@ test('sends the version as an auditor pack and shows the link once', async ({ pa
   await expect(page.getByText('Auditor pack link', { exact: true }).first()).toBeVisible()
   await expect(page.getByText(/verify\/pack-1\?t=one-time-token/)).toBeVisible()
   await expect(page.getByText('Shared', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send as auditor pack' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Manage auditor link' })).toHaveAttribute('href', '/evidence/packs/pack-1')
   expect(calls.packCalls).toHaveLength(1)
 })
 
@@ -120,4 +122,79 @@ test('a viewer sees deliveries without send controls', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send as auditor pack' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send PDF' })).toHaveCount(0)
+})
+
+test('an auditor sees the approved snapshot without live system actions or a misleading empty ledger', async ({ page }) => {
+  const snapshot = report(currentId, '2026-07-31')
+  snapshot.narrative = 'These findings reflect the July inspection.'
+  await page.route('**/api/v1/public/packs/july?*', (route) => json(route, {
+    id: 'july', manifestHash: 'b'.repeat(64), manifest: {
+      version: 2, title: 'July inspection', frameworks: ['AIUC1'], systems: [], createdAt: snapshot.approvedAt,
+      approvedReport: snapshot,
+    },
+  }))
+  await page.goto('/verify/july?t=test')
+  await expect(page.getByRole('heading', { name: 'Approved report', exact: true })).toBeVisible()
+  await expect(page.getByText(snapshot.narrative)).toBeVisible()
+  await expect(page.getByText('2026-07-01 to 2026-07-31 UTC')).toBeVisible()
+  await expect(page.getByText(/0 AI systems|Systems in scope 0/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Download PDF|Approve version|DOCX/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open evidence' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save pack.json' })).toBeVisible()
+})
+
+test('auditor can see the published version, acknowledgement count and scoped outcome', async ({ page }) => {
+  await page.route('**/api/v1/public/packs/policy?*', (route) => json(route, {
+    id: 'policy', manifestHash: 'a'.repeat(64), manifest: {
+      version: 2, title: 'Policy inspection', frameworks: ['AIUC1'], systems: [], createdAt: '2026-08-01T12:00:00Z',
+      organisation: { attestations: [], policies: [{
+        id: 'policy-1', source: 'policy_centre', name: 'Named owner policy', version: 3, status: 'published',
+        approved_at: null, published_at: '2026-07-21T14:00:00Z', approver: 'Reviewer', acknowledged_count: 7,
+        rule_results: [{ system_id: 'sys-a', run_id: 'run-1', rule_id: 'named-owner', outcome: 'fail', severity: 'high', enforcement: 'block', evaluated_at: '2026-07-22T14:00:00Z' }],
+        versions: [],
+      }] },
+    },
+  }))
+  await page.goto('/verify/policy?t=test')
+  await expect(page.getByText(/1 approved policy/)).toBeVisible()
+  await page.getByText('Full record', { exact: true }).click()
+  await page.getByText('AI policies: 1', { exact: true }).click()
+  await expect(page.getByText('Named owner policy')).toBeVisible()
+  await expect(page.getByText('v3, published')).toBeVisible()
+  await expect(page.getByText('7', { exact: true })).toBeVisible()
+  await expect(page.getByText(/named-owner · high · block/)).toBeVisible()
+})
+
+test('the pack review shows scope before sharing and pins every action to the selected organisation', async ({ page }) => {
+  await install(page)
+  const actions: string[] = []
+  let shared = false
+  const snapshot = report(currentId, '2026-07-31')
+  await page.route('**/api/v1/ai-governance/packs/july**', async route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    expect(url.searchParams.get('org_id')).toBe('org-1')
+    if (url.pathname.endsWith('/share')) {
+      actions.push(req.method())
+      shared = req.method() === 'POST'
+      return json(route, { packId: 'july', token: 'one-time', shared, expiresAt: '2027-01-01T00:00:00Z' })
+    }
+    return json(route, {
+      id: 'july', title: 'July pack', manifestHash: 'a'.repeat(64), share: { shared, expiresAt: shared ? '2027-01-01T00:00:00Z' : null },
+      manifest: { version: 2, title: 'July pack', systems: [], frameworks: ['AIUC1'], createdAt: snapshot.approvedAt, approvedReport: snapshot },
+    })
+  })
+  await page.goto('/evidence/packs/july')
+  await expect(page.getByText(/Approved report only.*2026-07-31 UTC/)).toBeVisible()
+  await expect(page.getByText(/Anyone with the link can read and download/)).toBeVisible()
+  await page.getByRole('link', { name: 'Preview as auditor' }).click()
+  await expect(page.getByRole('heading', { name: 'Approved report', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Review and share' }).click()
+  expect(actions).toEqual([])
+  await page.getByRole('button', { name: 'Create auditor link' }).click()
+  await expect(page.getByRole('textbox', { name: 'Auditor link' })).toHaveValue(/verify\/july\?t=one-time$/)
+  await page.getByRole('button', { name: 'Revoke link' }).click()
+  await expect(page.getByRole('button', { name: 'Create auditor link' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Auditor link' })).toHaveCount(0)
+  expect(actions).toEqual(['POST', 'DELETE'])
 })

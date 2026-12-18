@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import '@/app/(dashboard)/reports/system/system-assurance.css'
+import { ReportReview } from '@/app/(dashboard)/reports/system/ReportReview'
 import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry } from '@/lib/api/hooks/useEvidencePacks'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -130,7 +132,14 @@ function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: Pa
             )],
             ['Framework', (p) => p.framework],
             ['Version', (p) => `v${p.version}, ${p.status}`],
-            ['Approved', (p) => (p.approver ? `${p.approver}, ${formatDate(p.approved_at)}` : 'Not approved')],
+            ['Approved', (p) => p.approver ? <>{p.approver}{p.approved_at ? `, ${formatDate(p.approved_at)}` : ''}</> : 'Not recorded'],
+            ['Acknowledgements', (p) => p.acknowledged_count ?? 'Not recorded'],
+            ['Enforcement', (p) => p.rule_results?.length ? p.rule_results.map((r) => (
+              <div key={r.run_id + r.rule_id} className="mb-1 text-xs">
+                <strong>{systemName(r.system_id)} · {r.outcome}</strong>
+                <div>{r.rule_id} · {r.severity} · {r.enforcement} · {formatDate(r.evaluated_at)}</div>
+              </div>
+            )) : 'No results in scope'],
             ['History', (p) => p.versions.map((v) => (
               <div key={`${v.version}-${v.created_at}`} className="text-xs">v{v.version} {v.status}{v.changed_by ? ` by ${v.changed_by}` : ''}, {formatDate(v.created_at)}</div>
             ))],
@@ -346,13 +355,14 @@ export function PackSummaryView({ manifest, manifestHash }: { manifest: PackMani
         <div className="grid gap-4 sm:grid-cols-3">
           <Stat label="Built">{formatDate(manifest.createdAt)}</Stat>
           <Stat label="Frameworks">{manifest.frameworks.join(', ')}</Stat>
-          <Stat label="Systems">{manifest.systems.length}</Stat>
+          <Stat label="Systems">{manifest.approvedReport ? 1 : manifest.systems.length}</Stat>
         </div>
         <div className="mt-4 border-t border-[var(--fm-line)] pt-4">
           <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--fm-ink3)]">Manifest hash (SHA-256)</div>
           <div className="mt-1 break-all font-mono text-xs text-[var(--fm-ink)]">{manifestHash}</div>
         </div>
       </Card>
+      {manifest.approvedReport && <div className="sar-page"><ReportReview report={manifest.approvedReport} showApproval={false} /></div>}
       {manifest.organisation && <OrganisationCard org={manifest.organisation} systems={manifest.systems} />}
       {manifest.systems.map((entry) => (
         <SystemCard key={entry.system.id} entry={entry} />
