@@ -18,3 +18,7 @@
 .fm-env th, .fm-env td { padding: 8px 12px 8px 0; text-align: start; font-weight: 400; border-bottom: 1px solid var(--color-border); }
 .fm-env thead th { font-size: 12px; color: var(--color-text-secondary); }
 @media (max-width: 800px) { .fm-env-row { grid-template-columns: minmax(0, 1fr); } }
+.fm-env-full { padding: 16px; border-radius: var(--radius-element); background: var(--color-background-muted); }
+.fm-env-full .fm-env-counts li { background: var(--color-background-card); }
+.fm-env-full ul:not(.fm-env-counts) { margin: 0; padding-left: 18px; font-size: 13.5px; }
+.fm-env-full td:first-child { color: var(--color-text-secondary); width: 180px; }

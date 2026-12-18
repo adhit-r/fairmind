@@ -238,6 +238,10 @@ function SystemFileBody({ id }: { id: string }) {
   const recordedOpen = (risks?.risks ?? []).filter(isOpenRisk)
   const envRec = env.data?.recommendation
   const envStatus = typeof envRec === 'string' ? envRec : envRec?.status
+  const envFigures = [
+    env.data?.totals?.energyKwh != null ? `${env.data.totals.energyKwh.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kWh` : null,
+    env.data?.totals?.carbonKgCo2e != null ? `${env.data.totals.carbonKgCo2e.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kg CO2e` : null,
+  ].filter(Boolean).join(', ')
   const canRequest = status === 'not_requested' || status === 'rejected'
 
   const stepButton = (step: GatePathStep): ReactNode => {
@@ -438,7 +442,12 @@ function SystemFileBody({ id }: { id: string }) {
               })()}</Text>
             </MetadataListItem>
           )}
-          <MetadataListItem label="Environmental"><Text type="body">{env.loading ? 'Checking' : env.data ? `Assessed${envStatus ? `, ${String(envStatus).replace(/_/g, ' ')}` : ''}` : 'No assessment yet'}</Text></MetadataListItem>
+          <MetadataListItem label="Environmental">
+            <Text type="body">
+              {env.loading ? 'Checking' : env.data ? `Assessed${envStatus ? `, ${String(envStatus).replace(/_/g, ' ')}` : ''}${envFigures ? ` · ${envFigures}` : ''}` : 'No assessment yet'}
+              {env.data && <> · <NextLink href={`/evaluations?category=environment&system=${encodeURIComponent(id)}`}>See the assessment</NextLink></>}
+            </Text>
+          </MetadataListItem>
           <MetadataListItem label="Audit reports"><Text type="body">{reports.length ? `${reports.length}, latest ${when(reports[0].createdAt)}` : 'None generated'}</Text></MetadataListItem>
         </MetadataList>
         {evidence?.recommendedNextStep && <Text type="supporting" color="secondary">{evidence.recommendedNextStep}</Text>}
