@@ -212,8 +212,21 @@ test.describe('Home board', () => {
     await page.route('**/api/v1/ai-governance/systems?**', route => route.fulfill({ json: [] }))
     await page.goto('/dashboard')
     await expect(page.getByRole('heading', { name: 'No registered AI systems yet' })).toBeVisible()
+    await expect(page.getByText(/attach a test result to the first open release check/)).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Find unregistered AI' })).toHaveAttribute('href', '/discovery')
     await expect(page.getByRole('link', { name: 'Register systems' })).toHaveAttribute('href', '/onboard')
     await expect(page.getByRole('region', { name: /failed release check/ })).toHaveCount(0)
+  })
+
+  test('links unfinished registration back to the specific system', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/systems?**', route => route.fulfill({ json: [
+      { id: 'sys-a', name: 'Support assistant', workspaceId: 'ws-1', owner: 'Support', lifecycleStage: 'onboard', riskTier: 'low', metadata: {} },
+    ] }))
+    await page.route('**/api/v1/ai-governance/estate/gates?**', route => route.fulfill({ json: [{
+      ...gridGates[0], checks: gridGates[0].checks.map(({ key, label }) => ({ key, label, state: 'open', confidence: 0, evidenceId: null, evidenceClass: null })),
+    }] }))
+    await page.goto('/dashboard')
+    await expect(page.getByRole('link', { name: 'Finish registering Support assistant' })).toHaveAttribute('href', '/systems/sys-a')
   })
 
   test('both pending release actions open the decision for the named system', async ({ page }) => {

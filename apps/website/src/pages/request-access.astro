@@ -2,6 +2,7 @@
 import Layout from '../layouts/Layout.astro';
 import PageHero from '../components/marketing/PageHero.astro';
 import '../styles/pages.css';
+const appUrl = import.meta.env.PUBLIC_APP_URL ?? 'https://app.fairmind.xyz';
 ---
 
 <Layout
@@ -19,19 +20,19 @@ import '../styles/pages.css';
         { label: 'Week two', value: 'A pack installed', note: 'Workflows running with your people at the gates.' },
         { label: 'Leave with', value: 'A sealed run', note: 'Or a clear not-yet, with the reason written down.' },
       ]}
-      primary={{ label: 'Describe your setup', href: '#access-form' }}
-      secondary={{ label: 'See the platform', href: '/features/' }}
+      primary={{ label: 'Discuss a pilot', href: '#access-form' }}
+      secondary={{ label: 'Request a workspace', href: `${appUrl}/register` }}
     />
 
     <section class="route-section" id="access-form" aria-labelledby="access-title">
       <header class="route-section-heading">
-        <h2 id="access-title">A few specifics are enough.</h2>
-        <p>No maturity questionnaire. These fields route you to the right first workflow.</p>
+        <h2 id="access-title">Discuss a pilot with FairMind</h2>
+        <p>We’ll reply by email about your pilot. This form goes to the FairMind team. To join or create a workspace, <a href={`${appUrl}/register`}>request access in the app</a> or use your invitation link.</p>
       </header>
 
       <div class="route-form-grid">
         <form class="route-form" action="https://formspree.io/f/xayzqjqw" method="POST">
-          <input type="hidden" name="_subject" value="New FairMind access request" />
+          <input type="hidden" name="_subject" value="New FairMind pilot inquiry" />
           <div class="route-field">
             <label for="firstName">First name</label>
             <input id="firstName" name="firstName" type="text" autocomplete="given-name" required />
@@ -81,7 +82,7 @@ import '../styles/pages.css';
           </div>
           <div class="route-form-footer">
             <p>We use what you send here only to reply to you. It goes to our form processor, Formspree, in the United States. <a href="/cookies/" data-olai-open="preferences">Your choices and rights</a> · <a href="/privacy/">Privacy Policy</a>.</p>
-            <button class="button button-primary" type="submit">Request access</button>
+            <button class="button button-primary" type="submit">Send pilot inquiry</button>
           </div>
         </form>
 

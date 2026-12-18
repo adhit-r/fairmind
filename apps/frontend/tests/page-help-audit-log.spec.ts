@@ -73,11 +73,26 @@ test.describe('page help', () => {
   })
 })
 
+test('platform workspace counts exclude requests to join an existing team', async ({ page }) => {
+  await mock(page)
+  await page.route('**/api/v1/auth/me', route => json(route, { id: 'user-1', username: 'reviewer', email: 'reviewer@acme.test', role: 'admin' }))
+  await page.route('**/api/v1/registrations?**', route => json(route, { requests: [{ id: 'new', join: false }, { id: 'team', join: true }] }))
+  await page.goto('/settings?section=access-requests')
+  await expect(page.getByText(/1 new workspace request is waiting/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Review platform requests' })).toHaveAttribute('href', '/admin/registrations')
+  await page.getByRole('link', { name: 'Team join requests' }).click()
+  await expect(page.getByRole('heading', { name: 'Team join requests' })).toBeVisible()
+  await expect(page.getByText('No team join requests are waiting.')).toBeVisible()
+  await expect(page.getByText('POST /api/v1/organizations/org-1/roles')).toBeVisible()
+})
+
 test.describe('audit log filters', () => {
   test('the server applies the filters and the export reads every match', async ({ page }) => {
     const requests: URL[] = []
     await mock(page, requests)
     await page.goto('/settings?section=audit-log')
+    await page.getByText('Additional audit report formats').click()
+    await expect(page.getByText('GET /api/v1/organizations/org-1/compliance/audit-report')).toBeVisible()
     await expect(page.getByRole('status').filter({ hasText: /entries$/ })).toHaveText('Page 1 of 2, 41 entries')
 
     await page.getByRole('combobox', { name: 'Who' }).click()
