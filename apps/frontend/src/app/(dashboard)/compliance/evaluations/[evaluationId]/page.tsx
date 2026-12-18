@@ -814,8 +814,9 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
       <Heading title={e.name} lead={e.measures} />
       <div className="flex flex-wrap gap-2">
         <Pill>{e.id}</Pill>
-        {!runnable ? <EnginePill engine={e.engine} /> : way && system ? <Pill tone="done" dot>{way === 'files' && live ? 'Runs live' : WAY_HEAD[way]}</Pill> : <Pill tone="done" dot>Runs in FairMind</Pill>}
-        {e.judgeNotValidated && <Pill>Judge not validated</Pill>}
+        {!runnable ? <EnginePill engine={e.engine} /> : way && system ? <Pill dot>{way === 'files' && live ? 'Runs live' : WAY_HEAD[way]}</Pill> : <Pill dot>Runs in FairMind</Pill>}
+        {/* the label belongs to the way that judges; before a way is chosen it stands for the evaluation */}
+        {e.judgeNotValidated && (!way || judged || !!runSpec?.fileJudge) && <Pill>Judge not validated</Pill>}
         {system && <Link className="font-semibold underline" href={`/systems/${encodeURIComponent(system.id)}`}>{system.name}</Link>}
         {!shown && current && <ResultPill status={current.status} />}
       </div>

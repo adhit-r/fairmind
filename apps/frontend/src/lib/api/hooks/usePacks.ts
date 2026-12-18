@@ -546,6 +546,8 @@ export interface EngineSpec extends SystemFit {
   platform: boolean
   platformMethod: string
   judge: boolean
+  /** The file run takes the organisation's model as judge (null when none is set). */
+  fileJudge?: boolean
   /** '' reads uploaded files; 'target' calls the AI system under test; 'agent' calls FairMind's own agent. */
   live: '' | 'target' | 'agent'
   /** A second way to run the same evaluation, against the live system. */
