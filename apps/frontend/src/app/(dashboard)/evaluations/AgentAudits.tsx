@@ -116,7 +116,7 @@ function ConnectionCard({ conn, reload }: { conn: PlatformConnection | null; rel
             </>
           )}
         </HStack>
-        <Text type="supporting" color="secondary">Only owners and admins can change this.</Text>
+        <Text type="supporting" color="secondary">Saving, testing and disconnecting require an owner, admin, editor or a member with model:write permission.</Text>
       </VStack>
     </section>
   )

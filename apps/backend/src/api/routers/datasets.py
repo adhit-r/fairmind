@@ -33,13 +33,10 @@ async def upload_dataset(
     m: OrgMembership = Depends(org_mutator),
 ):
     """
-    Upload a new dataset (CSV/Parquet file)
-    
-    This endpoint:
-    - Validates file type and size
-    - Extracts schema information
-    - Stores file metadata
-    - Returns dataset information
+    Store CSV or Parquet bytes on the API host and return metadata and inferred schema.
+
+    Organisation write access is required. This route offers no file download
+    or retention guarantee. Retain your original for future evaluations.
     """
     try:
         logger.info(f"Dataset upload started: {file.filename}")

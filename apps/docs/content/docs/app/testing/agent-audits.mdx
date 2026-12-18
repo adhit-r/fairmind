@@ -3,9 +3,9 @@ title: Agent audits
 description: Connect your agent platform with a read-only key and run configuration checks on your agents.
 ---
 
-<Status state="partial">Claude Managed Agents is the only platform supported. The page depends on that external provider and on a key you supply. Without a connection, each platform check can still run on an uploaded export.</Status>
+<Status state="partial">Claude Managed Agents is the only platform supported. The page depends on that external provider and on a key you supply. Open each check to see whether it also accepts a file.</Status>
 
-<Access status="partial" where="Testing › Agent audits" address="/agent-audits" change="Owner or admin of the organisation (saving, testing and removing the key)" />
+<Access status="partial" where="Testing › Agent audits" address="/evaluations?category=agent-audits" change="Organisation owner, admin, editor or model:write permission" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/testing/agent-audits" /></Tab>
@@ -29,7 +29,7 @@ With a key for the workspace, the audits read agents, environments, vaults, memo
 
 If the saved key can no longer be decrypted, a warning asks you to enter it again.
 
-Only owners and admins can save, test or disconnect. Other members see the card but FairMind refuses the change.
+Saving, testing and disconnecting require organisation write access. A successful connection test checks access to the platform. It does not verify judge agreement with human reviewers.
 
 ## Step by step
 
@@ -44,5 +44,15 @@ The checks table has columns Check, Reads, Latest result, Systems and Action. **
 The set of checks is a fixed list. If one is not in your organisation's catalogue, a line below the table names it.
 
 For the evaluation mechanics see [Evaluations](./evaluations.mdx). For how results become evidence see [Evidence review](../../journeys/evidence-review.mdx).
+
+## SDK trace history
+
+Agent audits inspect workspace configuration. For execution history, open the system's **Watch** panel and check **Live runs**. Its weekly counts depend on traces your application sends through the SDK. An empty week cannot establish that no errors occurred.
+
+Use `/api/v1/packs/ai-systems/{system_id}/traces` as the base path. Include `org_id` in the query on every request.
+
+- Organisation members can `GET` the base path with `limit=200` for the newest records by receipt time (default 50, maximum 200). Filter the returned `traces` by `status` or `receivedAt` in your client. There is no pagination. Use `GET /summary` for weekly coverage and `GET /{trace_id}` for one trace and its steps. Check `truncated` before interpreting the record.
+- Owners, admins, editors and members with `model:write` can `POST` to the base path to record a trace. The same permission permits `DELETE /{trace_id}`, which removes the trace and its steps. Confirm the organisation, system and trace ID before deletion.
+- With the same write access, `POST /{trace_id}/explain` replays a decision using a directly connected target and the organisation's judge. This makes live provider calls. The trace needs an input, decision and stated reason. Runner-only systems cannot use this endpoint. A replay explanation is separate from a recorded evaluation result.
 
 <PageAnatomy route="agent-audits" />

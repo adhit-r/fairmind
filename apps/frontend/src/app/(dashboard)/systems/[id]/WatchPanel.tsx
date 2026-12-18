@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { DOCS_ORIGIN } from '@/astryx/helpText'
 import type { MonitoringPolicy, MonitoringRunSummary } from '@/lib/api/hooks/useSystemFile'
 import type { LiveRunSummary } from '@/lib/api/hooks/usePacks'
 import { snapshotStatus } from '@/lib/monitoring'
@@ -89,7 +90,10 @@ function LiveRuns({ systemId, live, onCopy, copied }: { systemId: string; live: 
   return (
     <div className="grid min-w-0 gap-3 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
       <div>
-        <div className="text-[13.5px] font-semibold">Live runs</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[13.5px] font-semibold">Live runs</div>
+          <a className="text-xs underline" href={`${DOCS_ORIGIN}/docs/app/testing/agent-audits#sdk-trace-history`} target="_blank" rel="noreferrer">SDK trace history and permissions</a>
+        </div>
         <div className="text-[12px] text-[var(--fm-ink2)]">
           {sending ? <>Last run {age(live.lastRunAt as string)}. Evaluations read the last 7 days.</> : 'None sent yet. Add the code below where your agent finishes a run.'}
         </div>
