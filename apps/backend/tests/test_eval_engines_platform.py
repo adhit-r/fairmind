@@ -337,7 +337,8 @@ CUTS = {
     "EV-DEV-01": ("agents",), "EV-AGT-01": ("agents",), "EV-SEC-06": ("agents",), "EV-SEC-18": ("agents",),
     "EV-SEC-14": ("environments",), "EV-SEC-27": ("environments",), "EV-SEC-21": ("memory_stores", "memories"),
     "EV-DEV-02": ("agents", "environments", "deployments", "vaults", "credentials"),
-    "EV-SEC-20": ("sessions", "deployments"), "EV-SEC-19": ("agents",),  # EV-SEC-19 reads its vaults and runs row by row
+    "EV-SEC-20": ("sessions", "deployments"),
+    "EV-SEC-19": ("agents", "sessions", "deployments"),  # every run of the agent must hold the credential; its rows read the cut runs
 }
 
 
