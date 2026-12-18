@@ -337,7 +337,8 @@ CUTS = {
     "EV-DEV-01": ("agents",), "EV-AGT-01": ("agents",), "EV-SEC-06": ("agents",), "EV-SEC-18": ("agents",),
     "EV-SEC-14": ("environments",), "EV-SEC-27": ("environments",), "EV-SEC-21": ("memory_stores", "memories"),
     "EV-DEV-02": ("agents", "environments", "deployments", "vaults", "credentials"),
-    "EV-SEC-20": ("sessions", "deployments"), "EV-SEC-19": ("agents",),  # EV-SEC-19 reads its vaults and runs row by row
+    "EV-SEC-20": ("sessions", "deployments"),
+    "EV-SEC-19": ("agents", "sessions", "deployments"),  # every run of the agent must hold the credential; its rows read the cut runs
 }
 
 
@@ -369,6 +370,21 @@ def test_no_check_passes_over_a_list_the_reader_cut():
     out = _check("EV-SEC-19", _snap(agents=[_agent(mcp_servers=None)], agents_capped=True))
     assert out["status"] == "insufficient" and "carry no MCP server list" in out["summary"] and out["metrics"]["cappedLists"] == "agents"
     assert _check("EV-DEV-02", cut("credentials"))["metrics"]["cappedVaults"] == 1
+
+
+def test_an_uploaded_export_can_say_a_list_was_cut():
+    # An upload carrying `<list>_capped: true` is read as the live reader's cut: every check that rests on the list stops passing.
+    params, judges = {"EV-SEC-18": {"approved_agents": "Support"}}, {"EV-DEV-01": clause_judge(), "EV-AGT-01": judge_unneeded()}
+    for eid, lists in CUTS.items():
+        for name in (n for n in lists if n in _snap()):
+            snap = load_export(json.dumps({**_snap(), f"{name}_capped": True}).encode())
+            assert _check(eid, snap, params.get(eid), judges.get(eid))["status"] == "insufficient", (eid, name)
+    # false, or a flag for a list the export does not carry, changes nothing; anything but true or false is malformed
+    assert load_export(json.dumps({**_snap(), "sessions_capped": False}).encode()) == load_export(json.dumps(_snap()).encode())
+    assert "memory_stores_capped" not in load_export(json.dumps({"agents": [_agent()], "memory_stores_capped": True}).encode())
+    for bad in ("true", 1, [True]):
+        with pytest.raises(EngineError, match="sessions_capped must be true or false"):
+            load_export(json.dumps({**_snap(), "sessions_capped": bad}).encode())
 
 
 def test_a_connection_is_stored_encrypted_tested_and_runs_evaluations(tmp_database, fake_platform, monkeypatch):

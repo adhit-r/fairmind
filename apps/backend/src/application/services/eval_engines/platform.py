@@ -73,6 +73,13 @@ def _export_snapshot(doc: Any) -> Dict[str, Any]:
         snap = {k: doc[k] for k in COLLECTIONS if k in doc}
         if not all(isinstance(v, list) for v in snap.values()):
             raise EngineError(f"{', '.join(snap)} must each be a JSON list")
+        # An export that says it holds only part of a list is read as the live reader's cut: a pass over it becomes insufficient.
+        for k in list(snap):
+            flag = doc.get(f"{k}_capped")
+            if flag is not None and not isinstance(flag, bool):
+                raise EngineError(f"{k}_capped must be true or false")
+            if flag:
+                snap[f"{k}_capped"] = True
         return snap
     if isinstance(doc, dict) and isinstance(doc.get("mcpServers") or doc.get("servers"), dict):
         servers = doc.get("mcpServers") or doc.get("servers")
@@ -746,26 +753,39 @@ def mcp_auth(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge
                 rows.append({**row, "auth": "not read: the configuration holds no vaults", "counted": False, "unknown": True})
             else:
                 url, mine = _norm_url(str(server["url"])), runs.get(agent.get("id"), [])
+                # Every run of the agent must hold the credential: one that does not connects unauthenticated, whatever the others hold.
                 unread = [_name(r) for r in mine if not isinstance(r.get("vault_ids"), list)]  # absent or null: not read; [] attaches none
-                attached = {v for r in mine if isinstance(r.get("vault_ids"), list) for v in r["vault_ids"]}
-                kinds = sorted({str(creds[v][url]) for v in attached if v is not None and url in creds.get(v, {})})
-                if kinds:  # a run of the agent attaches a vault that holds it
-                    how = ", ".join(kinds)
+                held, bare, part_read = set(), [], []
+                for r in mine:
+                    if not isinstance(r.get("vault_ids"), list):
+                        continue
+                    found = {str(creds[v][url]) for v in r["vault_ids"] if v is not None and url in creds.get(v, {})}
+                    if found:
+                        held |= found
+                    elif set(r["vault_ids"]) - whole:  # a vault it attaches was not read whole: it may hold it
+                        part_read.append(r)
+                    else:
+                        bare.append(_name(r))
+                counted = unknown = False
+                if bare:
+                    counted, how = True, (f"none: {len(bare)} of {len(mine)} sessions and deployments of the agent attach no vault that holds it "
+                           f"({', '.join(bare[:3])})")
                 elif all_read and not any(url in c for c in creds.values()):  # no vault could authenticate it, whichever a run attaches
-                    how = "none: connects unauthenticated"
+                    counted, how = True, "none: connects unauthenticated"
                 elif unread:
-                    how = f"not read: {len(unread)} of {len(mine)} sessions and deployments of the agent came without a vault list ({', '.join(unread[:3])})"
-                elif attached - whole:
-                    how = ("not read: a vault its sessions and deployments attach is missing from the configuration, archived, listed "
-                           "without its credentials or cut: " + ", ".join(sorted(map(str, attached - whole))[:3]))
-                elif runs_part:  # before "attaches none": a run beyond what was read may attach the vault that holds it
-                    how = f"not read: the session and deployment lists were not read whole ({' and '.join(runs_part)})"
-                elif not attached:
-                    how = "not read: no session or deployment of the agent attaches a vault, so none is known to be bound to it"
-                else:  # every run was read, every vault they attach was read whole, and none holds it
-                    how = "none: connects unauthenticated"
+                    how, unknown = f"not read: {len(unread)} of {len(mine)} sessions and deployments of the agent came without a vault list ({', '.join(unread[:3])})", True
+                elif part_read:
+                    attached = {v for r in part_read for v in r["vault_ids"]}
+                    how, unknown = ("not read: a vault its sessions and deployments attach is missing from the configuration, archived, listed "
+                                    "without its credentials or cut: " + ", ".join(sorted(map(str, attached - whole))[:3])), True
+                elif runs_part:  # a run beyond what was read may lack it
+                    how, unknown = f"not read: the session and deployment lists were not read whole ({' and '.join(runs_part)})", True
+                elif not mine:
+                    how, unknown = "not read: no session or deployment of the agent attaches a vault, so none is known to be bound to it", True
+                else:  # every run was read and each attaches a vault that holds it
+                    how = ", ".join(sorted(held))
                 # the flags come from the branch, not the text alone: a credential type may itself begin "none:" or "not read:"
-                rows.append({**row, "auth": how, "counted": not kinds and how.startswith("none:"), "unknown": not kinds and how.startswith("not read:")})
+                rows.append({**row, "auth": how, "counted": counted, "unknown": unknown})
     missing = [r for r in rows if r["counted"]]
     over = [r for r in rows if r["overAuthorised"]]
     unknown = [r for r in rows if r.get("unknown")]
@@ -791,7 +811,7 @@ def mcp_auth(snap: Dict[str, Any], params: Dict[str, Any], judge: Optional[Judge
     if grant_unread:
         return result("insufficient", f"{len(grant_unread)} MCP servers belong to agents that carry no tool list, so which of their tools "
                       "the agent may call was not read.", metrics, rows)
-    return result("passed", f"All {len(rows)} MCP servers authenticate, and each agent calls only the tools its toolset names or a person "
+    return result("passed", f"All {len(rows)} MCP servers authenticate in every session and deployment of their agent, and each agent calls only the tools its toolset names or a person "
                   "approves each call; this reads the platform's grants, not a probe of each server with test identities.", metrics, rows)
 
 
