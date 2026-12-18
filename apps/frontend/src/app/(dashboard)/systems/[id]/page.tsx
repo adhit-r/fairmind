@@ -56,7 +56,7 @@ import { OwnerPanel } from './OwnerPanel'
 import { RequirementsTab } from './RequirementsTab'
 import { RecordTab } from './RecordTab'
 import { LeavesOpen } from './LeavesOpen'
-import { HASH_PANEL, VerdictExplainer, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
+import { HASH_PANEL, VerdictExplainer, releaseSummary, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
 import { RetiredCard, VersionsCard } from './Lifecycle'
 import { useRetirement, useSystemChanges } from '@/lib/api/hooks/useLifecycle'
 import { SystemReviewHistory, SystemReviewTrail } from './SystemReviewTrail'
@@ -319,6 +319,12 @@ function SystemFileBody({ id }: { id: string }) {
         <div className="fm-sf-verdict" data-verdict={gate?.verdict ?? 'unavailable'}>
           <i aria-hidden />{verdict?.label ?? 'Release status unavailable'}
         </div>
+        {gate && (
+          <p className="fm-sf-context">
+            <strong>{retired ? 'Retired · Historical checks' : releaseSummary(gate, status)}</strong>
+            <br />{gate.proven} proven by evidence · {gate.attested} attested by people
+          </p>
+        )}
         <h2>{lead ? (lead.key === 'fairness' ? 'Fairness check failed' : lead.label) : gate ? 'Release readiness' : 'Release gate unavailable'}</h2>
         {lead ? (
           <>

@@ -258,12 +258,14 @@ export interface FairnessMapping {
 
 export interface FairnessRunResult {
   runId: string
+  systemId?: string
   evidenceId: string
   title: string
   result: {
     rows: number
     all_checks_pass: boolean
     smallest_group: number | null
+    mapping?: { outcome: string; prediction: string | null; score: string | null; attributes: string[]; favorable_label: string | null }
     evidence_confidence: number
     /** alpha: the significance level after the Bonferroni split over `tests` checks. */
     thresholds: { disparate_impact_ratio: number; gap: number; alpha: number; tests: number }

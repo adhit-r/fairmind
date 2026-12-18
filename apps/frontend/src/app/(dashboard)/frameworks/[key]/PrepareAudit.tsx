@@ -31,7 +31,8 @@ export function PrepareAudit({
   notAssessed: number
 }) {
   const router = useRouter()
-  const { packs, create } = useEvidencePacks()
+  const { packs, create, frameworks, loading, error } = useEvidencePacks()
+  const supported = frameworks.some((f) => f.key === frameworkKey)
   const [title, setTitle] = useState(`${name} audit pack`)
   const [picked, setPicked] = useState<string[]>(() => systems.map((s) => s.id))
   const [busy, setBusy] = useState<string | null>(null)
@@ -54,7 +55,7 @@ export function PrepareAudit({
     if (pack) router.push(`/auditor-preview/${pack.id}`)
   }
 
-  const canBuild = title.trim() !== '' && picked.length > 0 && picked.length <= 50 && title.trim().length <= 200 && busy === null
+  const canBuild = supported && title.trim() !== '' && picked.length > 0 && picked.length <= 50 && title.trim().length <= 200 && busy === null
 
   return (
     <div className="fx-cols">
@@ -64,6 +65,9 @@ export function PrepareAudit({
             <Heading level={2} id="pa-what">What the auditor sees</Heading>
             <Text type="supporting">A frozen, hashed copy of where {name} stands now, readable without a FairMind account.</Text>
           </VStack>
+          {!loading && !supported && (
+            <Banner status={error ? 'error' : 'info'} title={error || 'This framework has no clause mapping for audit export.'} />
+          )}
           <TextInput label="Title" value={title} onChange={setTitle} />
           {systems.length ? (
             <CheckboxList label={`Systems in scope (${picked.length} of ${systems.length})`} value={picked} onChange={setPicked}>

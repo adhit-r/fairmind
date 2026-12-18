@@ -14,8 +14,12 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { useEstateFrameworks, type EstateFrameworks } from '@/lib/api/hooks/useEstate'
-import { useInstaller, useJourneys, type JourneySummary } from '@/lib/api/hooks/usePacks'
+import { useInstaller, useJourneys, useOrgResource, type JourneySummary } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
+import { useOrg } from '@/context/OrgContext'
+import { useGovernanceCatalog } from '@/lib/api/hooks/useGovernanceAssurance'
+import type { PackFramework } from '@/lib/api/hooks/useEvidencePacks'
+import { frameworkCapabilities } from './capabilities'
 import { packSystem } from '@/lib/assurance/packScope'
 import { Bundles } from './Bundles'
 import { Packs } from './Packs'
@@ -49,6 +53,11 @@ function scopeLine(f: Followed): string {
 function FrameworksView({ tabs }: { tabs: ReactNode }) {
   const journeys = useJourneys()
   const estate = useEstateFrameworks()
+  const { selectedOrg } = useOrg()
+  const mapping = useOrgResource<PackFramework[]>('/api/v1/ai-governance/packs/frameworks')
+  const reports = useGovernanceCatalog(selectedOrg?.id)
+  const mapped = mapping.error || mapping.loading || !Array.isArray(mapping.data) ? null : new Set(mapping.data.map((f) => f.key))
+  const reportable = reports.error || reports.loading || !Array.isArray(reports.frameworks) ? null : new Set(reports.frameworks.map((f) => f.frameworkKey))
   const plan = usePlan()
   const installer = useInstaller(() => journeys.reload())
   const [query, setQuery] = useState('')
@@ -133,6 +142,7 @@ function FrameworksView({ tabs }: { tabs: ReactNode }) {
                           <span className="fx-eyebrow">{GROUP_LABEL[groupOf(j)]}</span>
                           <Link href={href(f.key)} style={{ fontSize: 17, fontWeight: 600 }}>{j.name}</Link>
                           <Text type="supporting">{scopeLine(f)}</Text>
+                          <Text type="supporting">{frameworkCapabilities(f.key, mapped, reportable)}</Text>
                         </VStack>
                         <ReadinessBar counts={counts} />
                         <VStack gap={2} hAlign="start">
@@ -141,7 +151,7 @@ function FrameworksView({ tabs }: { tabs: ReactNode }) {
                           </Text>
                           <HStack gap={2} wrap="wrap">
                             <Button size="sm" variant="secondary" label="Open" href={href(f.key)} />
-                            <Button size="sm" variant="secondary" label="Prepare audit pack" href={href(f.key, 'audit')} />
+                            {mapped?.has(f.key) && <Button size="sm" variant="secondary" label="Prepare audit pack" href={href(f.key, 'audit')} />}
                             {packsToInstall && (
                               <Button size="sm" variant="ghost" label={installer.busy === f.key ? 'Installing' : 'Install its packs'} isDisabled={installer.busy !== null} onClick={() => installer.framework(f.key)} />
                             )}
@@ -210,7 +220,10 @@ function FrameworksView({ tabs }: { tabs: ReactNode }) {
                           <ul className="fx-grouplist" aria-labelledby={`fx-g-${g}`}>
                             {items.map((j: JourneySummary) => (
                               <li key={j.key}>
-                                <Link href={href(j.key)}>{j.name}</Link>
+                                <div>
+                                  <Link href={href(j.key)}>{j.name}</Link>
+                                  <div><Text type="supporting">{frameworkCapabilities(j.key, mapped, reportable)}</Text></div>
+                                </div>
                                 {following.has(j.key) ? (
                                   <Token size="sm" label="Following" />
                                 ) : (
