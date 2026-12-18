@@ -1,0 +1,104 @@
+[
+ {
+  "cause": "design-rule ratchet",
+  "runs": 19,
+  "caused_by_change": true,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "regression in the change",
+  "runs": 17,
+  "caused_by_change": true,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "flaky: concurrency timeout",
+  "runs": 10,
+  "caused_by_change": false,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "break on main: architecture boundary rule",
+  "runs": 7,
+  "caused_by_change": false,
+  "median_runs_to_green": 2
+ },
+ {
+  "cause": "new advisory against a dependency (npm audit)",
+  "runs": 6,
+  "caused_by_change": false,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "break on main: lint error",
+  "runs": 5,
+  "caused_by_change": false,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "architecture boundary rule",
+  "runs": 4,
+  "caused_by_change": true,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "runner: job cancelled before it started",
+  "runs": 2,
+  "caused_by_change": false,
+  "median_runs_to_green": 1
+ },
+ {
+  "cause": "type error",
+  "runs": 2,
+  "caused_by_change": true,
+  "median_runs_to_green": 1.5
+ },
+ {
+  "cause": "break on main: unknown role 'member'",
+  "runs": 2,
+  "caused_by_change": false,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "async-handler rule",
+  "runs": 2,
+  "caused_by_change": true,
+  "median_runs_to_green": 1.0
+ },
+ {
+  "cause": "run-level failure, no failed job log",
+  "runs": 1,
+  "caused_by_change": false,
+  "median_runs_to_green": 0
+ },
+ {
+  "cause": "frontend unit test",
+  "runs": 1,
+  "caused_by_change": true,
+  "median_runs_to_green": 2
+ },
+ {
+  "cause": "flaky: LLM judge routes rejected the test token",
+  "runs": 1,
+  "caused_by_change": false,
+  "median_runs_to_green": 1
+ },
+ {
+  "cause": "browser test",
+  "runs": 1,
+  "caused_by_change": true,
+  "median_runs_to_green": 1
+ },
+ {
+  "cause": "lint error",
+  "runs": 1,
+  "caused_by_change": true,
+  "median_runs_to_green": 1
+ },
+ {
+  "cause": "runner: apt mirror unreachable",
+  "runs": 1,
+  "caused_by_change": false,
+  "median_runs_to_green": 1
+ }
+]

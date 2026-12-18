@@ -9,6 +9,8 @@ cd research/fse-2027-industry/data
 python ../analysis/compute_metrics.py --start 2026-11-01 --end 2026-11-09 --tz +00:00
 # Root causes of the failed test runs
 mkdir -p logs && tail -n +2 failed_runs.csv | cut -d, -f1 | xargs -I{} sh -c 'gh run view {} -R adhit-r/fairmind --log-failed > logs/{}.log'
+# Optional, for a run whose log is empty: its job states (a job cancelled before it got a runner leaves no log)
+# gh run view <id> -R adhit-r/fairmind --json jobs > logs/<id>.jobs.json
 gh run list -R adhit-r/fairmind --workflow tests.yml --created 2026-10-31..2026-11-11 --limit 2000 \
   --json databaseId,headBranch,createdAt,conclusion > all_runs.json
 python ../analysis/classify_ci_failures.py --runs failed_runs.csv --logs logs --all-runs all_runs.json
@@ -21,6 +23,9 @@ python ../analysis/security_alerts.py > alerts_summary.json
 ```
 
 Needs `git` with `origin/main` fetched and an authenticated `gh`.
+
+`data-after/` holds the same figures for the follow-up window, 10 November to 17 December 2026, with a
+before-and-after table and what it can and cannot support.
 
 | File in `data/` | What it holds |
 |---|---|
