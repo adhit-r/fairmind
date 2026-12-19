@@ -184,9 +184,10 @@ def _attested_controls(db: Session, system_id: str) -> Dict[str, Dict[str, Any]]
             found.append((task_key.split(":", 1)[1], {"statement": statement, "by": by, "at": str(at), "source": "plan_attestation"}))
     for name, people, at in db.execute(
         text(
-            "SELECT p.name, COUNT(*), MAX(k.acknowledged_at) FROM org_policy_acknowledgements k "
+            "SELECT v.name, COUNT(*), MAX(k.acknowledged_at) FROM org_policy_acknowledgements k "
             "JOIN org_policies p ON p.id = k.policy_id AND p.org_id = k.org_id "
-            "WHERE k.org_id = :org AND p.status <> 'retired' AND k.version = p.published_version GROUP BY p.id, p.name"
+            "JOIN org_policy_versions v ON v.policy_id = p.id AND v.org_id = p.org_id AND v.version = k.version "
+            "WHERE k.org_id = :org AND p.status <> 'retired' AND k.version = p.published_version GROUP BY p.id, v.name"
         ),
         {"org": org},
     ).fetchall():
@@ -238,7 +239,8 @@ def _control_evidence(db: Session, system_id: str, records: List[Dict[str, Any]]
         if key:
             clause_of[assessment_id] = key
             by_clause.setdefault(key, []).append(
-                {"applicability": applicability, "status": status, "justification": justification, "confidence": ATTESTATION_CONFIDENCE}
+                {"assessmentId": assessment_id, "applicability": applicability, "status": status,
+                 "justification": justification, "confidence": ATTESTATION_CONFIDENCE}
             )
     outdated = GovernanceAssuranceService(db)._outdated_catalogue_runs(org, system_id)
     current = {r["id"]: r for r in records}
@@ -621,7 +623,17 @@ def get_clause_map(
     applicability, _ = _system_applicability(db, system_id)
     confirmed = [{"key": f["key"], "name": f.get("name") or f["key"]} for f in (applicability or {}).get("frameworks") or [] if isinstance(f, dict) and f.get("key")]
     keys = [f["key"] for f in confirmed]
-    payload = clause_map(_gate_payload(db, system_id, system.risk_tier), frameworks=keys or None)
+    gate = _gate_payload(db, system_id, system.risk_tier)
+    payload = clause_map(gate, frameworks=keys or None)
+    payload["gateChecks"] = [check["key"] for check in gate["checks"]]
+    # Explicit evidence links name control assessments. Resolve only active assignments
+    # in this system's confirmed scope, without turning those links into proof.
+    if keys:
+        for framework in payload["frameworks"]:
+            for clause in framework["clauses"]:
+                assessments = gate["controlAssessments"].get(clause["key"])
+                if assessments:
+                    clause["assessmentIds"] = [item["assessmentId"] for item in assessments]
     payload["systemId"] = system_id
     payload["scoped"] = bool(keys)
     # Every confirmed framework, including those with no crosswalk to the gate checks (absent from ``frameworks``).
@@ -780,7 +792,8 @@ def get_estate_failed_runs(
     return [{"weekStart": week, "failed": n} for week, n in weeks.items()]
 
 
-WEAKEST_FIRST = ("fails", "stale", "open", "none", "planned", "estimated", "partial", "attested", "excluded", "proven")  # none: nothing reaches the clause
+# A requirement is excluded only when every system excludes it.
+WEAKEST_FIRST = ("fails", "stale", "open", "none", "planned", "estimated", "partial", "attested", "proven", "excluded")
 
 
 def _weakness(state: str) -> int:

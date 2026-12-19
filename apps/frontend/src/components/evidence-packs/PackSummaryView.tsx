@@ -135,7 +135,7 @@ function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: Pa
             ['Approved', (p) => p.approver ? <>{p.approver}{p.approved_at ? `, ${formatDate(p.approved_at)}` : ''}</> : 'Not recorded'],
             ['Acknowledgements', (p) => p.acknowledged_count ?? 'Not recorded'],
             ['Enforcement', (p) => p.rule_results?.length ? p.rule_results.map((r) => (
-              <div key={r.run_id + r.rule_id} className="mb-1 text-xs">
+              <div key={`${r.system_id}:${r.run_id}:${r.rule_id}`} className="mb-1 text-xs">
                 <strong>{systemName(r.system_id)} · {r.outcome}</strong>
                 <div>{r.rule_id} · {r.severity} · {r.enforcement} · {formatDate(r.evaluated_at)}</div>
               </div>
@@ -187,6 +187,7 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
                 <th scope="col" className={`${TH} text-right`} title="Proven only through a weaker link than satisfies">Partial</th>
                 <th scope="col" className={`${TH} text-right`}>Attested</th>
                 <th scope="col" className={`${TH} text-right`}>Open</th>
+                <th scope="col" className={`${TH} text-right`}>Excluded</th>
                 <th scope="col" className="pb-2 text-right font-semibold">Clauses</th>
               </tr>
             </thead>
@@ -198,6 +199,7 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
                   <td className="py-2 pr-4 text-right tabular-nums text-[var(--fm-ink2)]">{fw.counts.partial ?? 0}</td>
                   <td className="py-2 pr-4 text-right tabular-nums text-[#a14d00]">{fw.counts.attested}</td>
                   <td className="py-2 pr-4 text-right tabular-nums text-[#b4232c]">{fw.counts.open}</td>
+                  <td className="py-2 pr-4 text-right tabular-nums text-[var(--fm-ink2)]">{fw.counts.excluded ?? 0}</td>
                   <td className="py-2 text-right tabular-nums text-[var(--fm-ink2)]">{fw.counts.total}</td>
                 </tr>
               ))}

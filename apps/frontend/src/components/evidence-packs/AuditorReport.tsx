@@ -24,19 +24,23 @@ type Row = {
 function statementOf(manifest: PackManifest) {
   const byFw = new Map<string, { name: string; rows: Map<string, Row> }>()
   for (const entry of manifest.systems) {
+    const records = new Set(entry.evidence.map((record) => record.id))
     for (const fw of entry.clauseMap?.frameworks ?? []) {
       const slot = byFw.get(fw.key) ?? { name: fw.name, rows: new Map<string, Row>() }
       byFw.set(fw.key, slot)
       for (const c of fw.clauses) {
         const row = slot.rows.get(c.key) ?? { key: c.key, control: c.control, title: c.title, state: 'excluded' as ReqState, evidence: 0, checks: [] }
         row.state = weaker(row.state, (c.cell ?? 'none') as ReqState)
+        // The gate and an accepted mapping can both cite the same evidence.
+        const sources = c.checks.flatMap((check) => check.fails ? check.failureEvidenceIds ?? [] : check.evidenceId ? [check.evidenceId] : [])
+        row.evidence += new Set(sources.filter((id) => records.has(id))).size
         row.checks.push(...c.checks.map((k) => ({ system: entry.system.name, label: k.label, state: k.fails ? 'failing' : k.stale ? 'out of date' : k.state, relation: k.relation })))
         slot.rows.set(c.key, row)
       }
     }
   }
   return [...byFw.entries()].map(([key, v]) => {
-    const rows = [...v.rows.values()].map((r) => ({ ...r, evidence: new Set(r.checks.map((c) => `${c.system}|${c.label}`)).size }))
+    const rows = [...v.rows.values()]
     const states: Partial<Record<ReqState, number>> = {}
     for (const r of rows) states[r.state] = (states[r.state] ?? 0) + 1
     return { key, name: v.name, rows, counts: readinessCounts(states) }

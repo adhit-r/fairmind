@@ -55,7 +55,11 @@ def published_policies(db: Session, org_id: str, system_ids: list[str]) -> list[
     for policy_id, publications in groupby(rows, key=lambda row: row.policy_id):
         history = list(publications)
         current = history[-1]
-        if current.id is None or current.version != current.published_version:
+        # Revisions start at 1 and only a published version can be revised.
+        # A gap would silently drop that version's acknowledgements.
+        if current.id is None or current.version != current.published_version or any(
+            row.version != number for number, row in enumerate(history, start=1)
+        ):
             raise PolicyExportError("Cannot export policies. A published version is missing or inconsistent.")
         snapshots.append(current.id)
         rules = json.loads(current.rules_json)
