@@ -556,8 +556,13 @@ def bind_postgresql_engine_search_path(engine, trusted_schema: str) -> None:
         return
 
     def _reset_search_path(dbapi_connection, _connection_record, _connection_proxy):
+        # Configure only the session search path at checkout. Leaving this SELECT
+        # in the next transaction prevents its caller from choosing an isolation
+        # level and causes a rollback to undo the path binding.
+        previous_autocommit = dbapi_connection.autocommit
         cursor = dbapi_connection.cursor()
         try:
+            dbapi_connection.autocommit = True
             cursor.execute(
                 "SELECT pg_catalog.set_config(" f"'search_path', '{runtime_path_literal}', false)"
             )
@@ -565,6 +570,7 @@ def bind_postgresql_engine_search_path(engine, trusted_schema: str) -> None:
             if configured is None or str(configured[0]) != runtime_path:
                 raise MigrationIntegrityError("PostgreSQL runtime search_path could not be fixed")
         finally:
+            dbapi_connection.autocommit = previous_autocommit
             cursor.close()
 
     event.listen(engine, "checkout", _reset_search_path)

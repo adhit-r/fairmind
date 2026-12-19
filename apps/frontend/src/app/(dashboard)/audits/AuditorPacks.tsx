@@ -173,7 +173,7 @@ function PackList() {
         <div className="fm-pk-body">
           <VStack gap={4}>
             <TextInput label="Title" value={title} onChange={setTitle} placeholder="For example, release review for Q4" />
-            <Text color="secondary">Frameworks filter the clause map. This pack includes all evidence and decision notes for the selected systems, organisation policies, workflow records, attestations and the full organisation ledger. Preview the contents before sharing.</Text>
+            <Text color="secondary">Frameworks filter the clause map. This pack includes all evidence and decision notes for the selected systems, organisation policies, workflow records, attestations and the full organisation ledger. Linked violations include any recorded reviewer IDs, verification notes and retest evidence IDs. Preview the contents before sharing.</Text>
             <CheckboxList label="Frameworks" value={pickedFrameworks} onChange={setPickedFrameworks}>
               {frameworks.map((f) => <CheckboxListItem key={f.key} value={f.key} label={f.name} />)}
             </CheckboxList>

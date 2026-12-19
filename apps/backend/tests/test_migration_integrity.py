@@ -551,6 +551,7 @@ def test_postgresql_checkout_binding_escapes_literal_metacharacters(
             pass
 
     class DBAPIConnection:
+        autocommit = False
         cursor_instance = Cursor()
 
         def cursor(self):
@@ -563,7 +564,9 @@ def test_postgresql_checkout_binding_escapes_literal_metacharacters(
     )
     engine = Engine()
     bind_postgresql_engine_search_path(engine, "tenant',public--")
-    callbacks[0](DBAPIConnection(), None, None)
+    connection = DBAPIConnection()
+    callbacks[0](connection, None, None)
+    assert connection.autocommit is False
 
     statement = DBAPIConnection.cursor_instance.statement
     assert "tenant'',public--" in statement
