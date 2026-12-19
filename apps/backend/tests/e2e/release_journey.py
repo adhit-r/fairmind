@@ -114,6 +114,11 @@ def exercise_exports(client: httpx.Client, workspace_id: str) -> None:
     api("DELETE", f"{path}/share")
     public(link, 404)
     print("Approved ISO, AIUC-1 and OECD snapshots, policy evidence, public hashes and revocation verified")
+    # Only ordinary record IDs cross the process boundary. The browser issues new links.
+    print("BROWSER_FIXTURE=" + json.dumps({
+        "report": f"/reports/{definition['id']}/versions/{approved['id']}",
+        "reportId": approved["id"], "packId": pack["id"], "systemId": sid, "policyId": policy["id"],
+    }))
 
 
 def exercise() -> None:
@@ -149,7 +154,8 @@ def exercise() -> None:
         seals = client.get(f"ai-governance/systems/{sid}/seals").raise_for_status().json()
         assert seals[0]["id"] == sealed["seal"]["id"]
         assert seals[0]["verification"]["status"] == "intact"
-        assert seals[0]["evidenceCount"] >= 1
+        assert seals[0]["evidenceCount"] == len(seals[0]["evidenceIds"]) >= 1
+        assert seals[0]["gate"]["systemVersion"] == "v2"
         exercise_exports(client, workspace["id"])
     print("Proxy login, evidence, change, gate refusal, rejection and seal verified")
 
