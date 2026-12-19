@@ -1,16 +1,20 @@
 import { expect, test } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
-test('unresolved compliance violations direct reviewers to Findings without substituting a model for a system', async ({ page }) => {
+test('the register links to the exact violation and only offers assignment on unresolved records', async ({ page }) => {
   await installGridFixtures(page)
-  const open = { id: 'violation-1', model_id: 'model-1', framework: 'GDPR', violation_type: 'Missing record', severity: 'high', status: 'open', resolved: false }
+  const open = { id: 'violation-1', model_id: 'model-1', framework: 'GDPR', violation_type: 'Missing record', severity: 'high', status: 'open', resolved: false, remediation: null }
   const resolved = { ...open, id: 'violation-2', status: 'resolved', resolved: true }
   await page.route('**/compliance/violations?**', (route) => route.fulfill({ json: { violations: [open, resolved], total: 2 } }))
+  await page.route('**/compliance/violations/violation-1?**', (route) => route.fulfill({ json: open }))
   await page.goto('/compliance-automation')
-  await expect(page.getByRole('button', { name: 'Remediation' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Violations' }).click()
-  await expect(page.getByText('Violation violation-1 · Model model-1')).toBeVisible()
-  await expect(page.getByText(/Changes in Findings do not close this violation/)).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Open Findings' })).toHaveAttribute('href', '/findings')
-  await expect(page.getByText(/coming soon/i)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Assign remediation' })).toHaveCount(1)
+  await page.getByRole('link', { name: 'Violation violation-1', exact: true }).click()
+  await expect(page).toHaveURL('/compliance-automation?violation=violation-1')
+  await expect(page.getByRole('link', { name: 'View recent violations' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Violation violation-2' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Assign remediation' }).click()
+  await expect(page.getByRole('combobox', { name: 'System', exact: true })).toHaveValue('')
+  await expect(page.getByRole('button', { name: 'Create task' })).toBeDisabled()
 })
