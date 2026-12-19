@@ -10,16 +10,19 @@ set -euo pipefail
 for attempt in $(seq "${CHECK_TRIES:-100}"); do
   pending=0
   for name in tests e2e-tests; do
-    result="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$name.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" |
+    # An API or network error is not a verdict: keep polling until the limit below.
+    if ! result="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$name.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" |
       jq -er --arg sha "$GITHUB_SHA" '
         .workflow_runs[0] |
         if . == null then "pending"
         elif .head_sha != $sha or .head_branch != "main" or .event != "push" then "mismatch"
         elif .status != "completed" then "pending"
-        else .conclusion // "unknown" end')"
+        else .conclusion // "unknown" end')"; then
+      result=unreadable
+    fi
     case "$result" in
       success) ;;
-      pending) pending=1 ;;
+      pending|unreadable) pending=1 ;;
       *) echo "$name for $GITHUB_SHA ended with $result, withholding release" >&2; exit 1 ;;
     esac
   done

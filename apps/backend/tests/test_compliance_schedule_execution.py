@@ -153,11 +153,14 @@ async def test_gate_error_on_second_system_retries_the_entire_schedule(ready, mo
     assert len(checked) == 2
     with ready() as session:
         assert session.query(ComplianceReport).count() == 0
-        assert session.get(ComplianceSchedule, "due").next_run == datetime(2026, 1, 2)
+        # tried again after SCHEDULE_RETRY, not on every sweep
+        assert session.get(ComplianceSchedule, "due").next_run == now + automation_module.SCHEDULE_RETRY
     assert not list(tmp_path.glob("*.pdf"))
     notify.assert_not_awaited()
 
     await service.run_due(now + timedelta(minutes=1))
+    assert len(checked) == 2  # not due yet
+    await service.run_due(now + automation_module.SCHEDULE_RETRY)
     with ready() as session:
         assert session.query(ComplianceReport).count() == 2
         assert session.get(ComplianceSchedule, "due").next_run > now
@@ -235,3 +238,33 @@ async def test_filtered_schedule_only_includes_open_matching_bias_violations(rea
     await service.run_due(datetime(2026, 10, 1, 12))
     notify.assert_awaited_once()
     assert notify.await_args.kwargs["critical_count"] == notify.await_args.kwargs["violation_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_that_keeps_failing_backs_off_then_stops(ready, monkeypatch):
+    from database.governance_models import ServiceRecord
+    import json
+
+    service = compliance_automation_service
+    monkeypatch.setattr(service, "gate_reader", lambda *_: {"checks": []})
+    notify = AsyncMock(return_value=False)
+    monkeypatch.setattr(automation_module.compliance_notifier, "notify_report_ready", notify)
+    now = datetime(2026, 10, 1, 12)
+    await service.run_due(now)
+    assert notify.await_count == 1
+    with ready.begin() as session:  # no further reports, so only the one delivery is retried
+        session.get(ComplianceSchedule, "due").next_run = datetime(2100, 1, 1)
+    await service.run_due(now + timedelta(minutes=5))  # first wait is 5 minutes
+    assert notify.await_count == 2
+    await service.run_due(now + timedelta(minutes=14))  # second wait is 10 minutes: not yet
+    assert notify.await_count == 2
+    t = now + timedelta(minutes=15)
+    while notify.await_count < automation_module.MAX_DELIVERY_ATTEMPTS:
+        t += automation_module.DELIVERY_RETRY_MAX
+        await service.run_due(t)
+    await service.run_due(t + timedelta(days=30))
+    assert notify.await_count == automation_module.MAX_DELIVERY_ATTEMPTS  # it gave up
+    with ready() as session:
+        job = session.query(ServiceRecord).filter_by(namespace=automation_module.DELIVERY_NAMESPACE).one()
+        payload = json.loads(job.payload_json)
+        assert payload["failed_at"] and payload["attempts"] == automation_module.MAX_DELIVERY_ATTEMPTS
