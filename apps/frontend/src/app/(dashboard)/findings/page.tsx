@@ -44,7 +44,7 @@ const words = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpper
 const sourceName = (s: string | undefined) => (!s ? 'Not recorded' : s === 'manual_assessment' ? 'Entered by a person' : s === 'fairmind.watch' ? 'Monitoring watch' : words(s.replace(/\./g, ' ')))
 const hasId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id === id.trim()
 
-function Tasks({ risk }: { risk: Risk }) {
+function Tasks({ risk, onStatusChange }: { risk: Risk; onStatusChange: () => void }) {
   const systemId = risk.systemId
   const { tasks, loading, saving, error, createTask, updateTaskStatus } = useRemediation(systemId)
   const [adding, setAdding] = useState(false)
@@ -103,7 +103,10 @@ function Tasks({ risk }: { risk: Risk }) {
                 options={TASK_STATUS}
                 value={t.status}
                 isDisabled={saving}
-                onChange={(v) => void act(() => updateTaskStatus(t.id, v as RemediationStatus))}
+                onChange={(v) => void act(async () => {
+                  await updateTaskStatus(t.id, v as RemediationStatus)
+                  onStatusChange()
+                })}
               />
             </div>
           ))}
@@ -411,7 +414,7 @@ function FindingsView() {
             </VStack>}
             {systems.some((system) => system.id === open.systemId && system.stage !== 'retired') &&
               <Treatment key={open.id + open.status} risk={open} treat={treatRisk} settle={settleAcceptance} />}
-            <Tasks key={open.id} risk={open} />
+            <Tasks key={open.id} risk={open} onStatusChange={reload} />
             <VStack gap={2}>
               <Heading level={3}>Retest</Heading>
               {systems.some((system) => system.id === open.systemId && system.stage === 'retired') && <Text color="secondary">This system is retired. Only recorded results are available.</Text>}

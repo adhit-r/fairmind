@@ -86,6 +86,14 @@ test('platform workspace counts exclude requests to join an existing team', asyn
   await expect(page.getByText('POST /api/v1/organizations/org-1/roles')).toBeVisible()
 })
 
+test('CI setup distinguishes the read-only gate, pending approval and fresh fairness evidence', async ({ page }) => {
+  await mock(page)
+  await page.goto('/settings?section=developers')
+  await expect(page.getByText(/read-only by default.*even if approval is pending/)).toBeVisible()
+  await expect(page.getByText(/require-approval: "true" to fail the job until a person approves/)).toBeVisible()
+  await expect(page.getByText(/set predictions and the column names.*fails if the gate does not use that result/)).toBeVisible()
+})
+
 test.describe('audit log filters', () => {
   test('the server applies the filters and the export reads every match', async ({ page }) => {
     const requests: URL[] = []
