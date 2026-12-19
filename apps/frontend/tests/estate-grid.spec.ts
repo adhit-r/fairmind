@@ -115,7 +115,8 @@ test.describe('Home board', () => {
     await expect(inventory).toHaveJSProperty('open', false)
 
     await directProof.click()
-    await expect(page).toHaveURL(/\/evidence\?system=sys-a&evidence=ev-standing-failure$/)
+    // The first visit also compiles the evidence route on the Playwright dev server.
+    await expect(page).toHaveURL(/\/evidence\?system=sys-a&evidence=ev-standing-failure$/, { timeout: 15_000 })
     await expect(page.getByRole('dialog', { name: failedEvidence.title }).getByText(failedEvidence.id, { exact: true })).toBeVisible()
     await page.goBack()
     await expect(review).toBeVisible()
