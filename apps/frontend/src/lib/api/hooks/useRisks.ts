@@ -21,6 +21,14 @@ export interface Risk {
   description: string
   mitigation: string
   timestamp: string
+  violationTasks?: Array<{
+    taskId: string
+    taskNumber: number
+    taskStatus: string
+    assigneeName: string | null
+    violationId: string
+    resolved: boolean
+  }>
   /** "manual_assessment" when a person typed it in; anything else was raised by FairMind. */
   source?: string
   metadata?: {
@@ -75,15 +83,16 @@ function validSummary(value: RiskSummary | undefined): value is RiskSummary {
     )].every((count) => Number.isInteger(count) && count >= 0))
 }
 
-export function useRisks(systemId?: string) {
+/** Omit the system for the organisation view. Pass null while waiting for an explicit choice. */
+export function useRisks(systemId?: string | null) {
   const { selectedOrg } = useOrg()
   const endpoint = API_ENDPOINTS.aiGovernance.riskDashboard
-  const path = systemId ? `${endpoint}?system_id=${encodeURIComponent(systemId)}` : endpoint
+  const path = systemId === null ? null : systemId ? `${endpoint}?system_id=${encodeURIComponent(systemId)}` : endpoint
   const response = useOrgResource<{ risks: Array<Risk & { system_id?: string }>; suggested?: SuggestedRisk[]; summary?: RiskSummary }>(path)
   const { reload } = response
   const result = useMemo(() => {
     const empty = { data: [] as Risk[], suggested: [] as SuggestedRisk[], summary: null }
-    if (response.loading) return { ...empty, error: null }
+    if (systemId === null || response.loading) return { ...empty, error: null }
     if (response.error) return { ...empty, error: new Error(response.error) }
     const payload = response.data
     if (!Array.isArray(payload?.risks)) return { ...empty, error: new Error('The findings response was incomplete.') }

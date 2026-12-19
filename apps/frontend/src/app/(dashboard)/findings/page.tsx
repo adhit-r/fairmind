@@ -62,18 +62,31 @@ function Tasks({ risk }: { risk: Risk }) {
     }
   }
   const mine = tasks.filter((t) => t.riskId === risk.id || t.linkedRiskIds.includes(risk.id))
+  const linked = risk.violationTasks ?? []
   const others = tasks.length - mine.length
 
   if (!systemId) return <Text color="secondary">This finding is not tied to a system, so it has no remediation tasks.</Text>
   return (
     <VStack gap={3}>
       <Heading level={3}>Remediation tasks</Heading>
+      {linked.map((task) => (
+        <div className="fm-fnd-task [overflow-wrap:anywhere]" key={task.taskId}>
+          <header>
+            <Link className="underline" href={`/plan?task=${encodeURIComponent(task.taskId)}`}>Task #{task.taskNumber}</Link>
+            <small>{words(task.taskStatus)} · {task.assigneeName ? `Assigned to ${task.assigneeName}` : 'Unassigned'}</small>
+          </header>
+          <small>
+            <Link className="underline" href={`/compliance-automation?violation=${encodeURIComponent(task.violationId)}`}>Violation {task.violationId}</Link>
+            {' · '}{task.resolved ? 'Resolved' : 'In remediation'}
+          </small>
+        </div>
+      ))}
       {(error || problem) && <Banner status="error" title="Remediation" description={problem ?? error?.message} />}
-      {loading ? (
-        <Skeleton height={48} />
-      ) : mine.length === 0 ? (
+      {loading && <Skeleton height={48} />}
+      {!loading && !error && !mine.length && !linked.length && (
         <Text color="secondary">No task is linked to this finding yet.{others > 0 ? ` The system has ${others} other task${others === 1 ? '' : 's'}.` : ''}</Text>
-      ) : (
+      )}
+      {!loading && mine.length > 0 && (
         <div>
           {mine.map((t) => (
             <div className="fm-fnd-task" key={t.id}>
@@ -209,6 +222,7 @@ function Treatment({ risk, treat, settle }: {
   const [problem, setProblem] = useState('')
   const [saving, setSaving] = useState(false)
   const pending = risk.metadata?.pendingAcceptance
+  const needsMitigation = risk.violationTasks?.some((task) => !task.resolved)
   const proposalId = pending?.proposalId || pending?.proposedAt
   const canWrite = selectedOrg && (['owner', 'admin', 'editor'].includes(selectedOrg.role) || selectedOrg.permissions?.includes('model:write'))
   if (!risk.systemId || !isOpenRisk(risk) || !canWrite) return null
@@ -229,6 +243,7 @@ function Treatment({ risk, treat, settle }: {
   return (
     <VStack gap={2}>
       <Heading level={3}>Risk decision</Heading>
+      {needsMitigation && <Text color="secondary">A linked compliance violation is still open. Mitigate this finding before verifying the violation.</Text>}
       {problem && <Banner status="error" title="Decision could not be saved" description={problem} />}
       {risk.status === 'acceptance_pending' ? <>
         {pending && <>
@@ -236,12 +251,12 @@ function Treatment({ risk, treat, settle }: {
           <p className="fm-fnd-prose">{pending.rationale}</p>
         </>}
         {proposalId ? <>
-          {pending?.proposedById && user?.id && pending.proposedById !== user.id
+          {!needsMitigation && (pending?.proposedById && user?.id && pending.proposedById !== user.id
             ? <Button label="Approve acceptance" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'approve', proposalId))} />
-            : <Text color="secondary">A different reviewer must approve this request. The finding stays open until then.</Text>}
+            : <Text color="secondary">A different reviewer must approve this request. The finding stays open until then.</Text>)}
           <Button label="Withdraw request" variant="secondary" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'withdraw', proposalId))} />
         </> : <Text>Proposal details are unavailable. Reload the finding before deciding.</Text>}
-      </> : mode ? <>
+      </> : mode && !(needsMitigation && mode === 'accepted') ? <>
         <Text color="secondary">{mode === 'accepted'
           ? 'Explain the remaining risk. Another reviewer must approve acceptance.'
           : 'Describe the change and how you verified it. Confirming closes this finding and records your reason.'}</Text>
@@ -254,7 +269,7 @@ function Treatment({ risk, treat, settle }: {
         <Button label="Cancel" variant="ghost" isDisabled={saving} onClick={() => { setMode(null); setProblem(''); setReason(''); setOwner('') }} />
       </> : <>
         <Button label="Record mitigation" variant="secondary" onClick={() => setMode('mitigated')} />
-        <Button label="Propose acceptance" variant="secondary" onClick={() => setMode('accepted')} />
+        {!needsMitigation && <Button label="Propose acceptance" variant="secondary" onClick={() => setMode('accepted')} />}
       </>}
     </VStack>
   )
