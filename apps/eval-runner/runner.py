@@ -6,7 +6,7 @@ read-only root and no arguments. stdin carries an uncompressed tar holding exact
   request.json        {"v": 1, "engine": "EV-TST-01", "params": {...}}
   inputs/<slot>       one regular file per slot the engine declares
 
-Anything else (links, directories, unknown or repeated names, oversize members) is refused.
+Anything else (links, directories, sparse members, unknown or repeated names, oversize members) is refused.
 stdout carries exactly one line, either
   {"v":1,"engine":"EV-TST-01","status":"passed|failed|insufficient","metrics":{...}}
 or
@@ -25,10 +25,10 @@ MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024
 MAX_PARAM_TEXT = 256
 
-# The static engine map: engine id -> the metrics allowed out of the sandbox.
+# The static engine map: engine id -> the metrics allowed out of the sandbox. Numbers only: no text leaves.
 METRICS = {
     "EV-TST-01": frozenset(
-        {"rows", "metric", "value", "accuracy", "macroF1", "mae", "rmse", "r2", "baseline", "lastRelease", "dropVsLastRelease"}
+        {"rows", "errors", "value", "accuracy", "macroF1", "mae", "rmse", "r2", "baseline", "lastRelease", "dropVsLastRelease"}
     ),
 }
 
@@ -54,7 +54,8 @@ def _read_tar(raw):
     try:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
             for info in archive:
-                if not info.isreg() or info.name in members or info.size > MAX_INPUT_BYTES:
+                # A sparse member reads as its declared size from a few stored bytes: refuse it before reading.
+                if not info.isreg() or info.issparse() or info.name in members or info.size > MAX_INPUT_BYTES:
                     raise Refused("input_invalid")
                 if info.name != "request.json" and not info.name.startswith("inputs/"):
                     raise Refused("input_invalid")
