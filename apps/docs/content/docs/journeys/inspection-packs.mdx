@@ -8,7 +8,7 @@ A standalone inspection pack freezes the release gate, evidence and decisions fo
 ## Build a pack
 
 1. Open **Records › Audits › Auditor packs** and press **Build a pack**.
-2. Give it a title, pick frameworks (EU AI Act, ISO/IEC 42001, NIST AI RMF and India AI Governance Guidelines are preselected) and pick the systems. You need access to every system you include.
+2. Give it a title and select at least one framework and one AI system. You need access to every system you include.
 3. Choose **Build pack**. Older packs keep their original contents. Build a new pack to capture later verification or evidence.
 
 ## Review remediation
@@ -17,7 +17,8 @@ Choose **Preview as auditor** and expand **Full record**. Under each system, loo
 
 Read the Plan task, finding and violation statuses separately. A task can be **Done** and a finding **Resolved** while the violation still awaits verification.
 
-- If a reviewer verified the fix with a retest, **Retest evidence ID** identifies the exact passing run they used, even if later runs exist.
+- Match **Finding ID** to the same ID in the **Risk register** to review the finding and its treatment.
+- For a verified retest, match **Retest evidence ID** to the same ID in **Evidence records**. This identifies the exact passing run the reviewer used, even if the same check ran again that day.
 - For **Manual review**, check the note and supporting records. A manual decision alone does not establish that a retest passed.
 
 ## Share a read-only link

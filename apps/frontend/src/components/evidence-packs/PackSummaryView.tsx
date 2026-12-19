@@ -87,6 +87,10 @@ function DataTable<T>({ rows, rowKey, columns }: { rows: T[]; rowKey: (row: T) =
 
 const RECORD_NAME = 'text-[var(--fm-ink)]'
 
+function LinkedRecordId({ label, id }: { label: string; id: string }) {
+  return <div className="mt-1 text-xs text-[var(--fm-ink2)] [overflow-wrap:anywhere]">{label} <code>{id}</code></div>
+}
+
 function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: PackSystemEntry[] }) {
   const workflows = org.workflows ?? []
   const policies = org.policies ?? []
@@ -201,6 +205,8 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
   const remediation = entry.remediation ?? []
   const tasks = remediation.filter((t) => t.source !== 'compliance_violation')
   const violations = remediation.filter((t) => t.source === 'compliance_violation')
+  const findingIds = new Set(violations.map((task) => task.finding_id))
+  const retestIds = new Set(violations.map((task) => task.retest_evidence_id).filter(Boolean))
   const links = entry.controlLinks ?? []
   return (
     <Card className="p-5">
@@ -295,7 +301,10 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
               {entry.evidence.map((e) => (
                 <tr key={e.id} className="border-t border-[var(--fm-line)]">
                   <td className={`${TD} whitespace-nowrap text-[var(--fm-ink2)]`}>{e.type.replace(/_/g, ' ')}</td>
-                  <td className={`${TD} text-[var(--fm-ink)]`}>{e.title || <span className="font-mono text-xs text-[var(--fm-ink3)]">{e.hash.slice(0, 16)}</span>}</td>
+                  <td className={`${TD} text-[var(--fm-ink)]`}>
+                    {e.title || <span className="font-mono text-xs text-[var(--fm-ink3)]">{e.hash.slice(0, 16)}</span>}
+                    {retestIds.has(e.id) && <LinkedRecordId label="Retest evidence ID" id={e.id} />}
+                  </td>
                   <td className={`${TD} text-[var(--fm-ink2)]`}>{resultOf(e)}</td>
                   <td className="whitespace-nowrap py-2 align-top text-[var(--fm-ink2)]">{formatDate(e.createdAt)}</td>
                 </tr>
@@ -352,7 +361,10 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
       {risks.length > 0 && (
         <Section title={`Risk register: ${risks.length}`}>
           <DataTable rows={risks} rowKey={(r) => r.id} columns={[
-            ['Risk', (r) => <span className={RECORD_NAME}>{r.title}</span>],
+            ['Risk', (r) => <>
+              <span className={RECORD_NAME}>{r.title}</span>
+              {findingIds.has(r.id) && <LinkedRecordId label="Finding ID" id={r.id} />}
+            </>],
             ['Severity', (r) => `${r.severity}, ${r.likelihood}`],
             ['Status', (r) => r.status],
             ['Treatment', (r) => <span className="whitespace-pre-line">{r.decision ? treatment(r.decision) : r.mitigation}</span>],

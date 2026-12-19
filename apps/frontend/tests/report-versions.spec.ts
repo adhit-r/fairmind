@@ -166,7 +166,16 @@ function remediationPack() {
       verification_note: 'Reviewed policy ' + 'P'.repeat(130),
     },
   ]
-  const entry = { system, gate: {}, evidence: [], seals: [], chainHead: '', clauseMap: { frameworks: [] }, remediation }
+  const run = { type: 'evaluation_run', title: 'EV-DAT-01 Data drift: passed', content: JSON.stringify({ status: 'passed', evaluationId: reviewedTask.evaluation_id }) }
+  const evidence = [
+    { ...run, id: reviewedTask.retest_evidence_id, createdAt: '2026-07-31T23:30:00Z' },
+    { ...run, id: 'later-run', createdAt: '2026-07-31T23:55:00Z' },
+  ]
+  const risks = [{
+    id: reviewedTask.finding_id, title: 'Distribution shift', status: reviewedTask.finding_status,
+    severity: 'high', likelihood: 'possible', mitigation: 'Updated the input sample.', created_at: '2026-07-28T10:00:00Z',
+  }]
+  const entry = { system, gate: {}, evidence, risks, seals: [], chainHead: '', clauseMap: { frameworks: [] }, remediation }
   return {
     id: 'work', title: 'Remediation review', manifestHash: 'a'.repeat(64),
     manifest: { version: 3, title: 'Remediation review', frameworks: ['AIUC1'], systems: [entry], ledger: [], createdAt: '2026-08-01T12:00:00Z' },
@@ -187,6 +196,23 @@ test('standalone pack discloses violation records before sharing and shows the s
   await page.getByText('Remediation: 4', { exact: true }).click()
   await expect(review.getByText(reviewedTask.verification_note)).toBeVisible()
   await expect(review.getByText(reviewedTask.retest_evidence_id)).toBeVisible()
+})
+
+test('auditor can match the finding and reviewed retest across sections after another same-day pass', async ({ page }) => {
+  await page.route('**/api/v1/public/packs/work?*', route => json(route, remediationPack()))
+  await page.goto('/verify/work?t=test')
+  for (const title of ['Full record', 'Remediation: 4', 'Evidence records: 2', 'Risk register: 1']) {
+    await page.getByText(title, { exact: true }).click()
+  }
+  const review = page.getByRole('article', { name: 'Plan task #25' })
+  await expect(review.getByText(reviewedTask.retest_evidence_id, { exact: true })).toBeVisible()
+  await expect(review.getByText(reviewedTask.finding_id, { exact: true })).toBeVisible()
+  const runs = page.getByRole('row').filter({ hasText: 'EV-DAT-01 Data drift: passed' })
+  await expect(runs).toHaveCount(2)
+  await expect(runs.first().getByText(reviewedTask.retest_evidence_id, { exact: true })).toBeVisible()
+  await expect(runs.last()).not.toContainText('Retest evidence ID')
+  const finding = page.getByRole('row').filter({ hasText: 'Distribution shift' })
+  await expect(finding.getByText(reviewedTask.finding_id, { exact: true })).toBeVisible()
 })
 
 test('mobile auditor separates pending, manual and retested violations alongside older tasks', async ({ page }) => {

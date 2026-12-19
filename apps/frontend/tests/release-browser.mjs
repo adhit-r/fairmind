@@ -219,6 +219,10 @@ try {
     for (const value of [work.task_id, fixture.violationId, finding.id, passed.id, note]) {
       await review.getByText(value, { exact: true }).waitFor()
     }
+    await page.getByText('Evidence records: 2', { exact: true }).click()
+    await page.getByRole('row').getByText(passed.id, { exact: true }).waitFor()
+    await page.getByText('Risk register: 1', { exact: true }).click()
+    await page.getByRole('row').getByText(finding.id, { exact: true }).waitFor()
   }
 
   step = 'preview the reviewed retest'
