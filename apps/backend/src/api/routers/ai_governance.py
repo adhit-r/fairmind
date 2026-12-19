@@ -671,6 +671,7 @@ def _serialize_evidence_row(row: Any, linked_entities: Optional[List[Dict[str, A
         "confidence": confidence,
         "metadata": metadata,
         "timestamp": row[6],
+        "source": row[7],
         "linkedEntityCount": len(linked_entities),
         "linkedEntities": linked_entities,
         "metadataSummary": _evidence_metadata_summary(metadata, content, len(linked_entities), confidence),
@@ -1053,8 +1054,8 @@ def _fetch_evidence_records(db: Session, system_id: str) -> List[Dict[str, Any]]
 def _evidence_by_system(db: Session, ids: list[str]) -> dict:
     rows = db.execute(
         text(
-            "SELECT id, system_id, evidence_type, content_json, confidence, metadata_json, created_at "
-            "FROM governance_evidence WHERE system_id = ANY(:ids) ORDER BY created_at DESC"
+            "SELECT id, system_id, evidence_type, content_json, confidence, metadata_json, created_at, source "
+            "FROM governance_evidence WHERE system_id = ANY(:ids) ORDER BY created_at DESC, id DESC"
         ),
         {"ids": ids},
     ).fetchall()

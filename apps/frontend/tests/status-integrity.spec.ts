@@ -106,6 +106,31 @@ test('monitoring distinguishes the first snapshot from a drift comparison and se
   await expect(page.getByRole('textbox', { name: 'monitoring data URL' })).toBeVisible()
 })
 
+test('monitoring hides obsolete comparisons until a new snapshot uses the current baseline', async ({ page }) => {
+  let comparison = 'baseline_changed'
+  await page.route('**/systems/sys-b/monitoring-runs**', (route) => route.fulfill({ json: [{
+    evidenceId: comparison === 'current' ? 'newer' : 'original',
+    createdAt: '2026-11-12T12:00:00Z', allChecksPass: true, recordedDriftStatus: 'stable',
+    driftStatus: comparison === 'current' ? 'stable' : 'unknown', comparisonStatus: comparison,
+    overallPsi: 0.015, attributes: [{ attribute: 'gender', maxRateDrift: 0.029 }],
+  }] }))
+  const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Grid system B', exact: true }) })
+  await page.goto('/monitoring')
+  await expect(row).toContainText('Snapshot received')
+  await expect(row).toContainText('Drift unknown · Baseline changed')
+  await expect(row).toContainText('Record a new snapshot against the latest fairness test.')
+  await expect(row).not.toContainText(/Stable|0\.015|0\.029/)
+  comparison = 'current'
+  await page.reload()
+  await expect(row).toContainText('Stable against the baseline')
+  await expect(row).toContainText('0.015')
+  await expect(row).toContainText('0.029')
+  comparison = 'stale'
+  await page.reload()
+  await expect(row).toContainText('Drift unknown · Snapshot stale')
+  await expect(row).not.toContainText(/Stable|0\.015|0\.029/)
+})
+
 test('policy alerts only show a scoped empty result after retry succeeds', async ({ page }) => {
   let denied = true
   await page.route('**/policies/alerts', (route) => denied

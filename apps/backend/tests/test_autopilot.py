@@ -119,6 +119,35 @@ def test_a_failing_fetch_is_recorded_and_the_step_stays_on_the_route(monkeypatch
     assert client.delete(f"{base}/data-sources/monitoring").json()["sources"]["monitoring"] is None
 
 
+def test_autopilot_needs_a_current_fairness_baseline_after_model_change(monkeypatch):
+    from database.connection import db_manager
+
+    client = _client()
+    sid = _system(client)
+    base = f"{ROOT}/systems/{sid}"
+    _confirmed_run(client, sid, _csv()).raise_for_status()
+    monkeypatch.setattr(llm, "_public_https", lambda url, what: url)
+    monkeypatch.setattr(autopilot, "_fetch", AsyncMock(return_value=_csv()))
+    source = {"url": "https://data.example.com/d.csv"}
+    client.put(f"{base}/data-sources/monitoring", json=source).raise_for_status()
+    client.post(f"{base}/changes", json={"parts": ["model"], "toVersion": "v2"}).raise_for_status()
+
+    def snapshot():
+        with db_manager.SessionLocal() as db:
+            system = autopilot._system(db, sid)
+            return asyncio.run(autopilot.RUNNERS["monitoring_snapshot"](db, system.org_id, sid))
+
+    with pytest.raises(autopilot.AutopilotError, match="fairness|baseline"):
+        snapshot()
+    assert client.get(f"{base}/monitoring-runs").raise_for_status().json() == []
+
+    replacement = _confirmed_run(client, sid, _csv()).raise_for_status().json()
+    evidence_id, _ = snapshot()
+    latest, = client.get(f"{base}/monitoring-runs").raise_for_status().json()
+    assert latest["evidenceId"] == evidence_id and latest["baselineEvidenceId"] == replacement["evidenceId"]
+    assert latest["comparisonStatus"] == "current" and latest["driftStatus"] == "stable"
+
+
 def test_retirement_stops_due_monitoring_and_queued_runs_but_preserves_the_trace(monkeypatch):
     from database.connection import db_manager
 

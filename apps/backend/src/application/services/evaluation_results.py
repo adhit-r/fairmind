@@ -15,7 +15,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.application.services.fairness_run_service import (
+    DEFAULT_CADENCE_HOURS,
     EVALUATION_RUN,
+    RUN_SOURCE,
+    monitoring_snapshot,
+    monitoring_measurement,
     MIN_GROUP_SIZE,
     PROOF_MAX_AGE,
     RATE_DRIFT_THRESHOLD,
@@ -181,10 +185,12 @@ def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[s
     rows = (
         db.execute(
             text(
-                "SELECT e.id, e.system_id, e.evidence_type, e.content_json, e.created_at, s.name AS system_name "
+                "SELECT e.id, e.system_id, e.evidence_type, e.content_json, e.created_at, s.name AS system_name, "
+                "e.source, e.metadata_json, p.cadence_hours "
                 "FROM governance_evidence e JOIN governance_ai_systems s ON s.id = e.system_id "
+                "LEFT JOIN governance_monitoring_policies p ON p.system_id = e.system_id "
                 "WHERE s.org_id = :org_id AND e.evidence_type IN ('fairness_test', 'monitoring', 'environmental_impact') "
-                "AND (CAST(:system_id AS text) IS NULL OR s.id = :system_id) ORDER BY e.created_at DESC"
+                "AND (CAST(:system_id AS text) IS NULL OR s.id = :system_id) ORDER BY e.created_at DESC, e.id DESC"
             ),
             {"org_id": org_id, "system_id": system_id},
         )
@@ -192,6 +198,10 @@ def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[s
         .all()
     )
     changed = _changed_at(db, org_id, system_id)
+    baselines: Dict[str, str] = {}
+    for row in rows:
+        if row["evidence_type"] == "fairness_test" and row["source"] == RUN_SOURCE and not _stale(row, changed, "fairness"):
+            baselines.setdefault(row["system_id"], row["id"])
     now = datetime.now(timezone.utc)
     out: Dict[str, Dict[str, Any]] = {}
     for ev_id, (evidence_type, rule) in RULES.items():
@@ -200,7 +210,21 @@ def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[s
             if row["evidence_type"] != evidence_type or row["system_id"] in latest or _stale(row, changed, RULE_CHECK[evidence_type]):
                 continue
             try:
-                verdict = rule(json.loads(row["content_json"] or "{}"))
+                content = json.loads(row["content_json"] or "{}")
+                verdict = rule(monitoring_measurement(content) if ev_id == "EV-FAI-07" else content)
+                if ev_id == "EV-FAI-07" and verdict and verdict[0] != "insufficient":
+                    # EV-FAI-07 measures impact ratio only. Require a current reference
+                    # without substituting the wider snapshot verdict for that metric.
+                    summary = monitoring_snapshot(
+                        evidence_id=row["id"], created_at=row["created_at"], content=content,
+                        baseline_id=json.loads(row["metadata_json"] or "{}").get("baseline_evidence_id"),
+                        current_baseline_id=baselines.get(row["system_id"]), reopened_at=None,
+                        cadence_hours=row["cadence_hours"] or DEFAULT_CADENCE_HOURS, now=now,
+                    )
+                    if summary["comparisonStatus"] == "stale":
+                        verdict = "insufficient", "Monitoring snapshot is out of date. Take a new snapshot."
+                    elif summary["comparisonStatus"] != "current":
+                        verdict = "insufficient", "Take a new snapshot against the current fairness baseline."
             except (KeyError, TypeError, ValueError):
                 verdict = None  # a run stored in an older shape is skipped, not guessed at
             if verdict and verdict[0] == "passed" and _aged(row["created_at"], now):

@@ -7,7 +7,7 @@ import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { DOCS_ORIGIN } from '@/astryx/helpText'
 import type { MonitoringPolicy, MonitoringRunSummary } from '@/lib/api/hooks/useSystemFile'
 import type { LiveRunSummary } from '@/lib/api/hooks/usePacks'
-import { snapshotStatus } from '@/lib/monitoring'
+import { historicalSnapshot, snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { cn } from '@/lib/utils'
 
 const CADENCES = [
@@ -65,10 +65,11 @@ jobs:
 const SNAPSHOT_CHECKS: Record<string, string> = { disparate_impact: 'impact ratio', selection_rate_stable: 'selection-rate drift', impact_ratio_stable: 'impact-ratio drift', score_stable: 'score drift' }
 
 /** A snapshot's bar label: the lowest impact ratio, then the checks it actually failed, which may be drift rather than the ratio. */
-export function snapshotLabel(run: Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes' | 'driftStatus'>, ratio: number | null): string {
+export function snapshotLabel(run: Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes' | 'driftStatus' | 'recordedDriftStatus' | 'recordedAllChecksPass'>, ratio: number | null): string {
   const lead = `Lowest impact ratio ${ratio === null ? 'not available' : ratio.toFixed(2)}`
-  if (run.allChecksPass === null) return `${lead}, check result not recorded`
-  if (run.allChecksPass) return `${lead}, ${snapshotStatus(run.driftStatus, run.allChecksPass).toLowerCase()}`
+  const passed = run.recordedAllChecksPass ?? run.allChecksPass
+  if (passed === null) return `${lead}, check result not recorded`
+  if (passed) return `${lead}, ${snapshotStatus(run.recordedDriftStatus ?? run.driftStatus, passed).toLowerCase()}`
   const failing = run.attributes.flatMap((a) => Object.entries(a.checks ?? {}).filter(([, ok]) => !ok).map(([k]) => `${a.attribute} ${SNAPSHOT_CHECKS[k] ?? k.replace(/_/g, ' ')}`))
   return `${lead}, outside thresholds: ${failing.length ? failing.join(', ') : 'at least one check'}`
 }
@@ -188,16 +189,22 @@ export function WatchPanel({
   )
 
   const latest = runs[0]
-  const stale = latest ? now - new Date(latest.createdAt).getTime() > STALE_AFTER_CADENCES * policy.cadenceHours * 3_600_000 : false
+  // Older APIs only supply the cadence and receipt date.
+  const elapsed = latest && now - new Date(latest.createdAt).getTime() > STALE_AFTER_CADENCES * policy.cadenceHours * 3_600_000
+  const comparison = latest?.comparisonStatus ?? (elapsed ? 'stale' : undefined)
+  const nextStep = snapshotNextStep(comparison)
   const options = CADENCES.some((c) => c.hours === policy.cadenceHours) ? CADENCES : [...CADENCES, { hours: policy.cadenceHours, label: `Every ${policy.cadenceHours} hours`, cron: cronFor(policy.cadenceHours) }]
   const trend = runs.slice(0, TREND_LENGTH).reverse().map((r) => {
     const ratio = r.attributes.length ? Math.min(...r.attributes.map((a) => a.disparateImpactRatio)) : null
+    const status = r === latest ? comparison : r.comparisonStatus
+    const historical = historicalSnapshot(status)
     return {
+      id: r.evidenceId,
       at: r.createdAt,
-      failed: r.allChecksPass === false,
-      stable: r.allChecksPass === true && r.driftStatus === 'stable',
+      failed: !historical && r.allChecksPass === false,
+      stable: (!status || status === 'current') && r.allChecksPass === true && r.driftStatus === 'stable',
       ratio,
-      label: snapshotLabel(r, ratio),
+      label: `At upload on ${shortDate(r.createdAt)} · ${snapshotLabel(r, ratio)}`,
       drift: r.attributes.reduce<number | null>((m, a) => (a.maxRateDrift === null || a.maxRateDrift === undefined ? m : Math.max(m ?? 0, a.maxRateDrift)), null),
     }
   })
@@ -233,11 +240,15 @@ export function WatchPanel({
           <div className="text-[13.5px] font-semibold">Watch</div>
           <div className="text-[12px] text-[var(--fm-ink2)]">
             {latest ? (
-              <>Last snapshot {age(latest.createdAt)} · {snapshotStatus(latest.driftStatus, latest.allChecksPass)}{stale && <> · <span className="font-semibold text-[#b4232c]">stale</span>, the gate no longer counts it as proven</>}</>
+              <>Snapshot received {age(latest.createdAt)} · {snapshotStatus(latest.driftStatus, latest.allChecksPass, comparison)}</>
             ) : (
               'No snapshot yet. Once one arrives the gate expects the next within one and a half cadences.'
             )}
           </div>
+          {nextStep && <p className="mt-1 text-[12.5px]">{nextStep}</p>}
+          {latest && historicalSnapshot(comparison) && latest.recordedDriftStatus && (
+            <p className="text-[12px] text-[var(--fm-ink2)]">At upload · {snapshotStatus(latest.recordedDriftStatus, latest.recordedAllChecksPass ?? latest.allChecksPass)}</p>
+          )}
         </div>
         <div>
           <label className="block text-[11.5px] font-medium text-[var(--fm-ink2)]" htmlFor="watch-cadence">Expected cadence</label>
@@ -250,10 +261,10 @@ export function WatchPanel({
 
       {trend.length > 0 && (
         <div>
-          <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--fm-ink3)]">Last {trend.length} snapshots, oldest to newest</div>
+          <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--fm-ink3)]">Results at upload, oldest to newest</div>
           <div className="mt-2 flex gap-2 overflow-x-auto">
             {trend.map((t) => (
-              <div key={t.at} className="grid w-[58px] shrink-0 justify-items-center gap-0.5 text-[11.5px] tabular-nums">
+              <div key={t.id} title={t.label} className="grid w-[58px] shrink-0 justify-items-center gap-0.5 text-[11.5px] tabular-nums">
                 <svg width="28" height="40" viewBox="0 0 28 40" role="img" aria-label={t.label}>
                   <rect x="0" y="0" width="28" height="40" rx="4" fill="var(--fm-line)" />
                   <rect x="0" y={40 - 40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} width="28" height={40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} rx="4" fill={t.failed ? '#b4232c' : t.stable ? '#1f7a4d' : 'var(--fm-ink3)'} />
@@ -264,7 +275,7 @@ export function WatchPanel({
               </div>
             ))}
           </div>
-          <div className="mt-1.5 text-[11.5px] text-[var(--fm-ink3)]">Per snapshot: lowest impact ratio across attributes (bar and first figure), then largest selection-rate drift, then the date.</div>
+          <div className="mt-1.5 text-[11.5px] text-[var(--fm-ink3)]">Each bar shows the lowest impact ratio, with the largest selection-rate drift and the date below. Grey bars have no current drift result.</div>
         </div>
       )}
 
@@ -273,7 +284,7 @@ export function WatchPanel({
           <div>
             <div className="text-[13px] font-semibold">Schedule snapshots with GitHub Actions</div>
             <div className="text-[12px] text-[var(--fm-ink2)]">
-              Your workflow sends snapshots. Setting the expected cadence alone does not schedule uploads. {policy.driftWindow} consecutive snapshots outside thresholds open a finding.
+              Your workflow sends snapshots. Setting the expected cadence alone does not schedule uploads. {policy.driftWindow} consecutive snapshots outside thresholds open a finding. A new baseline or system change starts a new sequence.
             </div>
           </div>
           <button type="button" onClick={() => void copy(snippet)} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">

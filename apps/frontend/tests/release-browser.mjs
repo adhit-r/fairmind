@@ -319,6 +319,52 @@ try {
   await owner.getByRole('option', { name: 'Require human approval' }).click()
   await owner.locator('pre code').filter({ hasText: 'require-approval: "true"' }).waitFor()
   console.log('Retirement blocks release in the register, API and CI setup while preserving the approved decision')
+
+  // Start outside the system file's rolling request window. Use the existing
+  // catalogue-test system, which has never had a CSV fairness baseline.
+  await sleep(proxyWindowMs)
+  step = 'check monitoring before a baseline exists'
+  const monitored = '/ai-governance/systems/' + systemId
+  async function decisions(kind, positives) {
+    const rows = ['gender,label,prediction']
+    for (const group of ['A', 'B']) {
+      for (let i = 0; i < 100; i++) rows.push(`${group},${i % 2},${Number(i < positives)}`)
+    }
+    const response = await owner.request.post(api + monitored + '/' + kind + '-runs', {
+      headers, failOnStatusCode: true, multipart: {
+        file: { name: 'decisions.csv', mimeType: 'text/csv', buffer: Buffer.from(rows.join('\n')) },
+        attributes: 'gender', prediction: 'prediction', ...(kind === 'fairness' ? { outcome: 'label' } : {}),
+      },
+    })
+    return response.json()
+  }
+
+  const cold = await decisions('monitoring', 50)
+  assert.equal(cold.gate.monitoringSnapshot.comparisonStatus, 'no_baseline')
+  await owner.goto('/monitoring')
+  const monitoredRow = owner.getByRole('listitem').filter({ has: owner.getByRole('link', { name: 'Drift check', exact: true }) })
+  await monitoredRow.getByText('Drift unknown · No baseline', { exact: true }).waitFor()
+  step = 'compare a fresh snapshot and invalidate it with a replacement baseline'
+  const initial = await decisions('fairness', 50)
+  const stable = await decisions('monitoring', 50)
+  assert.equal(stable.gate.monitoringSnapshot.baselineEvidenceId, initial.evidenceId)
+  assert.equal(stable.gate.monitoringSnapshot.driftStatus, 'stable')
+  await owner.reload()
+  await monitoredRow.getByText('Stable against the baseline', { exact: true }).waitFor()
+  const latest = await decisions('fairness', 50)
+  await owner.goto('/reports?role=engineering&system=' + systemId)
+  await owner.getByRole('listitem').filter({ hasText: 'Drift check · Drift unknown · Baseline changed' }).waitFor()
+  await owner.locator('a[href*="evidence=' + initial.evidenceId + '"]').first().waitFor()
+  step = 'detect an exactly five-point drop through the proxy'
+  const shifted = await decisions('monitoring', 45)
+  assert.equal(shifted.result.all_checks_pass, false)
+  assert.equal(shifted.gate.monitoringSnapshot.driftStatus, 'drifting')
+  assert.equal(shifted.gate.monitoringSnapshot.baselineEvidenceId, latest.evidenceId)
+  assert.equal(shifted.watch.consecutiveDrifting, 1)
+  await owner.reload()
+  await owner.getByRole('listitem').filter({ hasText: 'Drift check · Drift detected' }).waitFor()
+  await owner.locator('a[href*="evidence=' + shifted.evidenceId + '"]').first().waitFor()
+  console.log('Monitoring and technical report verified without a baseline, after replacement and at the five-point drift boundary')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')

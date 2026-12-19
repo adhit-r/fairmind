@@ -1,6 +1,9 @@
+import Link from 'next/link'
+import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { cellReadiness } from './geometry'
 import type { Engineering, GateSystem } from './types'
-import { Card, Empty, Hero, Pill, word } from './parts'
+import { Card, Empty, Hero, Pill, shortHash, when, word } from './parts'
 
 const verdict = (v: string | null): ['ok' | 'cond' | 'fail' | 'none', string] => {
   if (!v) return ['none', 'No verdict']
@@ -87,13 +90,44 @@ export function ToolsCard({ tools }: { tools: Engineering['toolExposure'] }) {
   )
 }
 
+export function MonitoringCard({ systems }: { systems: GateSystem[] }) {
+  const rows = systems.filter((s) => s.monitoringSnapshot !== undefined)
+  if (!rows.length) return null
+  return (
+    <Card span={12} title="Monitoring drift" sub="Latest snapshot for each system and its comparison with the fairness baseline.">
+      <ul className="rp-list">
+        {rows.map(({ id, name, monitoringSnapshot: snapshot }) => {
+          const next = snapshot ? snapshotNextStep(snapshot.comparisonStatus) : 'Record a monitoring snapshot.'
+          return (
+            <li key={id}>
+              <div>
+                <div className="t">
+                  <Link className="underline" href={`/systems/${encodeURIComponent(id)}#operate`}>{name}</Link>
+                  {' · '}{snapshot ? snapshotStatus(snapshot.driftStatus, snapshot.allChecksPass, snapshot.comparisonStatus) : 'No snapshot recorded'}
+                </div>
+                {snapshot && (
+                  <div className="s">
+                    {when(snapshot.createdAt)} · <Link className="underline" href={evidenceRecordHref(id, snapshot.evidenceId)}>Snapshot {shortHash(snapshot.evidenceId)}</Link>
+                    {snapshot.baselineEvidenceId && <> · <Link className="underline" href={evidenceRecordHref(id, snapshot.baselineEvidenceId)}>Baseline used {shortHash(snapshot.baselineEvidenceId)}</Link></>}
+                  </div>
+                )}
+                {next && <div className="s">{next}</div>}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
+  )
+}
+
 const DW = 600
 const DH = 170
 
-export function DriftCard({ drift }: { drift: Engineering['fairnessDrift'] }) {
-  const withPoints = drift.filter((d) => d.points.length > 0)
+export function FairnessHistoryCard({ history }: { history: Engineering['fairnessDrift'] }) {
+  const withPoints = history.filter((d) => d.points.length > 0)
   return (
-    <Card span={7} title="Fairness drift" sub="Each run of the fairness test, against the limit for that system.">
+    <Card span={7} title="Fairness test history" sub="Lowest disparate impact ratio across attributes for each of the last 26 tests, with the latest test’s limit.">
       {withPoints.length === 0 ? (
         <Empty title="No fairness runs yet" text="Run a fairness test and the trend shows here." />
       ) : (
@@ -116,8 +150,8 @@ export function DriftCard({ drift }: { drift: Engineering['fairnessDrift'] }) {
           return (
             <div key={d.systemId} className="rp-drift">
               <h4>{d.systemName}</h4>
-              <svg className="rp-svg" viewBox={`0 0 ${DW} ${DH}`} role="img" aria-label={`Fairness over time for ${d.systemName}`}>
-                {[a + pad, (a + b) / 2, b - pad].map((v) => (
+              <svg className="rp-svg" viewBox={`0 0 ${DW} ${DH}`} role="img" aria-label={`Fairness test history for ${d.systemName}`}>
+                {(lo === hi ? [lo] : [lo, (lo + hi) / 2, hi]).map((v) => (
                   <g key={v}>
                     <line x1={pl} x2={DW - pr} y1={y(v)} y2={y(v)} className="gridline" />
                     <text x={pl - 8} y={y(v) + 4} textAnchor="end">{fmt(v)}</text>
@@ -131,7 +165,7 @@ export function DriftCard({ drift }: { drift: Engineering['fairnessDrift'] }) {
                 ) : null}
                 <path d={line} className="trend" />
                 {d.points.map((p, i) => (
-                  <circle key={p.at} cx={x(i)} cy={y(p.value)} r={i === d.points.length - 1 ? 4.5 : 3} className={d.threshold != null && p.value < d.threshold ? 'pt bad' : 'pt'}>
+                  <circle key={p.evidenceId ?? p.at} cx={x(i)} cy={y(p.value)} r={i === d.points.length - 1 ? 4.5 : 3} className={d.threshold != null && p.value < d.threshold ? 'pt bad' : 'pt'}>
                     <title>{`${p.at.slice(0, 10)}: ${fmt(p.value)}`}</title>
                   </circle>
                 ))}

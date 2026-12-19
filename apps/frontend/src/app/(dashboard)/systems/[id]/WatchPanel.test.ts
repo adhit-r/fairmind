@@ -18,5 +18,6 @@ test('a snapshot label names the checks that failed, not just the impact ratio',
     snapshotLabel({ allChecksPass: false, attributes: attr({ disparate_impact: true, selection_rate_stable: false }) }, 0.9),
     'Lowest impact ratio 0.90, outside thresholds: gender selection-rate drift',
   )
+  assert.equal(snapshotLabel({ allChecksPass: true, driftStatus: 'unknown', recordedDriftStatus: 'stable', attributes: [] }, 0.9), 'Lowest impact ratio 0.90, stable against the baseline')
   assert.equal(snapshotLabel({ allChecksPass: null, attributes: [] }, null), 'Lowest impact ratio not available, check result not recorded')
 })

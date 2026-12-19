@@ -42,6 +42,12 @@ For each system, the row shows the latest snapshot time, the overall PSI, the wo
 
 **Outside thresholds** means a monitoring check failed. This can indicate a current disparity even if drift is unknown. **Out of date** means the latest measured snapshot is older than one and a half times the expected interval.
 
+## How to read drift
+
+**Snapshot received** means FairMind recorded the upload. Stable comparisons require matching attributes and groups in a current fairness test. A change of five percentage points in either direction triggers a selection-rate alert. For example, a drop from 50% to 45% triggers the alert even when both groups move together. The catalogue evaluation **EV-FAI-07** specifically checks the change in impact ratio. It can pass when both groups move together because their ratio stays the same.
+
+**Baseline changed** means the last snapshot used a different reference. Upload a new snapshot. If a system change reopened fairness, run the fairness test again first. **Snapshot stale** means the snapshot is older than one and a half expected intervals. An old comparison stays in the history. It cannot establish current stability. A new baseline starts a new sequence for drift alerts and leaves existing findings open for review.
+
 **Alerts** combines two sources: open policy rule alerts, each with policy name, severity and opening time, and open findings raised by the monitoring watch. The count says how many are open. A watch finding links to [Findings](./findings.mdx) filtered to that system.
 
 **Schedule compliance reports** controls reporting. It does not collect snapshots. Changing the expected cadence alone cannot start a workflow or enable Autopilot.

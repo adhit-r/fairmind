@@ -5,7 +5,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -685,16 +685,19 @@ def test_pack_and_workflow_read_latest_run_for_the_requested_system(tmp_database
             assert client.get(f"{PACKS}/{path}", params={"system": bad_id}).status_code == 404
 
 
-def _store(engine, org_id, system_id, evidence_type, content, at):
+def _store(engine, org_id, system_id, evidence_type, content, at, *, source=None, baseline_id=None):
     from database.governance_models import GovernanceEvidence
 
+    evidence_id = str(uuid.uuid4())
     with engine.begin() as conn:
         conn.execute(
             GovernanceEvidence.__table__.insert().values(
-                id=str(uuid.uuid4()), system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
-                content_json=json.dumps(content), status="collected", created_at=at,
+                id=evidence_id, system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
+                content_json=json.dumps(content), status="collected", created_at=at, source=source,
+                metadata_json=json.dumps({"baseline_evidence_id": baseline_id} if baseline_id else {}),
             )
         )
+    return evidence_id
 
 
 def _decisions(fair: bool, attribute="gender") -> bytes:
@@ -763,6 +766,37 @@ def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_data
     assert drift["status"] == "insufficient" and drift["systems"][0]["detail"] == "No baseline run to compare against"
     assert client.get(f"{PACKS}/evaluations/EV-SEC-22").json()["results"]["status"] == "not_run"  # engine since Nov 2026, not run yet
     assert client.get(f"{PACKS}/evaluations/EV-TST-01").json()["results"]["status"] == "not_run"  # has an engine, not run yet
+
+
+def test_drift_catalogue_needs_a_current_snapshot_and_the_same_measured_baseline(tmp_database):
+    from src.application.services.fairness_run_service import RUN_SOURCE, run_monitoring
+
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    now = datetime.now(timezone.utc)
+    baseline = _fairness(True)
+    stable = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+
+    def store(kind, content, age, baseline_id=None):
+        return _store(tmp_database, org_id, system, kind, content, (now - timedelta(days=age)).isoformat(),
+                      source=RUN_SOURCE if kind == "fairness_test" else "fairmind.monitoring", baseline_id=baseline_id)
+
+    def result():
+        return client.get(f"{PACKS}/evaluations/EV-FAI-07").raise_for_status().json()["results"]
+
+    first = store("fairness_test", baseline, 14)
+    store("monitoring", stable, 12, first)
+    assert result()["status"] == "insufficient"  # outside 1.5 cadences
+    store("monitoring", stable, 4, first)
+    assert result()["status"] == "passed"
+    replacement = store("fairness_test", baseline, 3)
+    assert result()["status"] == "insufficient"  # old result cannot prove today's baseline
+    store("monitoring", stable, 2, replacement)
+    assert result()["status"] == "passed"
+    shifted = run_monitoring(_decisions(False), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+    newest = store("monitoring", shifted, 1, replacement)
+    assert result()["status"] == "failed"
+    assert result()["systems"][0]["evidenceId"] == newest
 
 
 def test_deciding_on_your_own_proposal_is_recorded_not_blocked(tmp_database):

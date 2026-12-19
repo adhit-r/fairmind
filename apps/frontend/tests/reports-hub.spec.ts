@@ -64,12 +64,25 @@ const engineering = {
     ],
   },
   systems: [
-    { id: 's1', name: 'Acme loan model', tier: 'high', verdict: 'no_go', approvalStatus: null, confidence: 0.2, checks: [{ key: 'fairness', label: 'Fairness measured', state: 'open', fails: false, stale: false }] },
-    { id: 's2', name: 'Acme claims agent', tier: 'high', verdict: 'no_go', approvalStatus: null, confidence: 0.1, checks: [{ key: 'fairness', label: 'Fairness measured', state: 'open', fails: true, stale: false }] },
+    {
+      id: 's1', name: 'Acme loan model', tier: 'high', verdict: 'no_go', approvalStatus: null, confidence: 0.2,
+      checks: [{ key: 'fairness', label: 'Fairness measured', state: 'proven', fails: false, stale: false }],
+      monitoringSnapshot: {
+        evidenceId: 'snapshot-1', baselineEvidenceId: 'fairness-1', createdAt: '2026-11-21T11:00:00Z',
+        recordedDriftStatus: 'stable', driftStatus: 'unknown', comparisonStatus: 'baseline_changed', allChecksPass: true,
+      },
+    },
+    {
+      id: 's2', name: 'Acme claims agent', tier: 'high', verdict: 'no_go', approvalStatus: null, confidence: 0.1,
+      checks: [{ key: 'fairness', label: 'Fairness measured', state: 'open', fails: true, stale: false }], monitoringSnapshot: null,
+    },
   ],
   engineering: {
     toolExposure: [],
-    fairnessDrift: [],
+    fairnessDrift: [
+      { systemId: 's1', systemName: 'Acme loan model', threshold: 0.8, points: [{ at: '2026-11-20', value: 0.91 }, { at: '2026-11-22', value: 0.99 }] },
+      { systemId: 's2', systemName: 'Acme claims agent', threshold: 0.8, points: [{ at: '2026-11-22', value: 0.7 }] },
+    ],
     fixes: [{ title: 'EV-SEC-14 Model file and dependency scanning failed', systemName: 'Acme claims agent', priority: 'high', status: 'open', owner: null, kind: 'evaluation', evaluationId: 'EV-SEC-14', summary: '2 unpinned packages' }],
   },
 }
@@ -130,6 +143,19 @@ test.describe('Reports hub', () => {
     await expect(page.locator('.rp-cite', { hasText: '2' }).first()).toBeVisible()
     await expect(page.getByText('EV-SEC-14 Model file and dependency scanning failed')).toBeVisible()
     await expect(page.getByText('Run it again once fixed')).toBeVisible()
+  })
+
+  test('engineering separates monitoring from the history of fairness tests', async ({ page }) => {
+    await page.goto('/reports?role=engineering')
+    const monitoring = page.getByRole('region', { name: 'Monitoring drift' })
+    await expect(monitoring).toContainText('Drift unknown · Baseline changed')
+    await expect(monitoring).toContainText('Record a new snapshot against the latest fairness test')
+    await expect(monitoring).not.toContainText('Stable against the baseline')
+    await expect(monitoring).toContainText('Acme claims agent · No snapshot recorded')
+    await expect(monitoring.getByRole('link', { name: 'Snapshot snapshot-1' })).toHaveAttribute('href', '/evidence?system=s1&evidence=snapshot-1')
+    await expect(monitoring.getByRole('link', { name: 'Baseline used fairness-1' })).toHaveAttribute('href', '/evidence?system=s1&evidence=fairness-1')
+    const single = page.getByRole('img', { name: 'Fairness test history for Acme claims agent' })
+    await expect(single.locator('circle')).toHaveCount(1)
   })
 
   test('approving in the drawer shows the seal', async ({ page }) => {
