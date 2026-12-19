@@ -182,6 +182,9 @@ test('a violation on the second page keeps its position and can be assigned beyo
   await page.goto('/compliance-automation?tab=violations')
   await page.getByRole('link', { name: 'Next', exact: true }).click()
   await page.getByRole('link', { name: 'Violation violation-1', exact: true }).click()
+  // The list also has an Assign button. Only the detail view has this return link.
+  await expect(page).toHaveURL('/compliance-automation?violation=violation-1&offset=50')
+  await expect(page.getByRole('link', { name: 'View recent violations' })).toBeVisible()
   await page.getByRole('button', { name: 'Assign remediation' }).click()
   await page.getByRole('combobox', { name: 'Assignee', exact: true }).selectOption('user-50')
   await expect(page.getByRole('button', { name: 'Create task' })).toBeEnabled()
