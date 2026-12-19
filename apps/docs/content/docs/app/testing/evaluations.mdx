@@ -58,7 +58,19 @@ Results here are the latest per system. Full history sits with the evidence; see
 
 Omit `system_id` for a one-off calculation. Include it to save a result on a registered system. Saving requires owner, admin, editor or `model:write` access. A high-risk result can open a finding. These methods analyse the records or predictions you provide. They do not query your live model.
 
-Read the system history with `GET /systems/{system_id}/analyses` and the result with `GET /analyses/{stored_id}` under the same prefix. Check `systemId`, `kind`, `inputs` and `result`. Keep the original data version, exact request options, `stored_id` and any `finding_id`. The stored input summary omits raw rows and some options. An analysis ID alone does not establish release evidence.
+Read the system history with `GET /systems/{system_id}/analyses` under the same prefix. For a saved result, make an authenticated GET request to the returned `stored_url` on the API host. Keep that link, the source version and any `finding_id` with your evidence. Check `systemId`, `kind` and `result` before comparing analyses. An analysis ID alone does not establish release evidence.
+
+New records include the effective method settings in `inputs.options` and the input digest in `inputs.rows_sha256`. Retain the original rows in your own storage. To repeat the analysis, use those options and the same ordered rows. For example, this Python expression computes the digest of the parsed `data`, `model_predictions` or `time_series_data` array.
+
+```python
+import hashlib
+import json
+
+encoded = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+```
+
+The digest identifies the row array. It differs from a checksum of the uploaded file. Older records may lack both the digest and the full set of options.
 
 ## Dataset and model files
 
