@@ -1384,8 +1384,12 @@ def get_risk_dashboard(
     db: Session = Depends(get_db),
 ):
     if system_id:
+        from api.routes.violation_remediation import attach_tasks
+
         _require_system_access(db, system_id, current_user)
-        return _fetch_risk_dashboard_payload(db, system_id)
+        dashboard = _fetch_risk_dashboard_payload(db, system_id)
+        attach_tasks(db, membership.org_id, dashboard["risks"])
+        return dashboard
     else:
         rows = db.execute(
             text(
@@ -2893,6 +2897,13 @@ def treat_risk(
         ).rowcount:
             db.rollback()
             raise HTTPException(status_code=409, detail="This risk changed meanwhile; reload it")
+        # Check after the guarded UPDATE holds the same finding lock as violation assignment.
+        # An accepted risk cannot be mitigated, which would strand the open violation.
+        from api.routes.violation_remediation import has_open_violation
+
+        if has_open_violation(db, membership.org_id, risk_id):
+            db.rollback()
+            raise HTTPException(409, "Mitigate this finding to verify its linked compliance violation")
         db.commit()
         return {"riskId": risk_id, "title": row[1], "status": RISK_ACCEPTANCE_PENDING, **{k: v for k, v in pending.items() if k != "previousStatus"}}
     record = {
