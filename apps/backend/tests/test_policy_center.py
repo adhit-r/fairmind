@@ -170,6 +170,25 @@ def test_live_policy_facts_follow_the_system_stage_and_current_approval(assuranc
     assert [w["ruleId"] for w in changed["gate"]["policy"]["warnings"]] == ["operate"]
 
 
+def test_latest_policy_gate_distinguishes_empty_history_from_an_unknown_system(assurance_client):
+    client, session_factory, active = assurance_client
+    with session_factory() as session:
+        _seed_org(session, ORG_A, USER_A)
+        _seed_org(session, ORG_B, USER_B)
+        _seed_catalog_and_system(session)
+
+    url = f"{BASE}/gate/system-a/latest"
+    history = client.get(url)
+    assert history.status_code == 200, history.text
+    assert history.json() is None
+    assert client.get(f"{BASE}/gate/system-b/latest").status_code == 404
+    assert client.get(f"{BASE}/gate/system-missing/latest").status_code == 404
+    active["value"] = _token(USER_B)
+    assert client.get(url).status_code == 403
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(OrgPolicyEvaluation)) == 0
+
+
 def test_latest_policy_gate_reads_the_stored_run_without_recording(assurance_client):
     client, session_factory, _ = assurance_client
     with session_factory() as session:
@@ -224,8 +243,12 @@ def test_latest_policy_gate_reads_the_stored_run_without_recording(assurance_cli
         and latest["warnings"] == []
     )
 
-    # No stored run for an unknown system: 404.
-    assert client.get(f"{BASE}/gate/system-missing/latest").status_code == 404
+    # A retained evaluation must not make a deleted system visible.
+    with session_factory() as session:
+        session.execute(GovernanceAISystem.__table__.delete().where(GovernanceAISystem.id == "system-a"))
+        session.commit()
+    assert stored_rows() > 0
+    assert client.get(f"{BASE}/gate/system-a/latest").status_code == 404
 
 
 def test_members_without_mutation_rights_can_read_and_acknowledge_only(assurance_client):
