@@ -95,6 +95,9 @@ test('monitoring distinguishes the first snapshot from a drift comparison and se
   await expect(page.getByRole('link', { name: 'Schedule compliance reports' })).toHaveAttribute('href', '/compliance-automation')
   await row.getByRole('link', { name: 'Cadence and CI' }).click()
   const drawer = page.getByRole('dialog', { name: 'Monitoring and live runs' })
+  // The first visit compiles the system page under next dev. Give navigation
+  // its own budget while keeping the normal assertions for the fetched data.
+  await expect(drawer).toBeVisible({ timeout: 15_000 })
   await expect(drawer.getByText(/Drift unknown/)).toBeVisible()
   await expect(drawer.getByLabel('Expected cadence')).toHaveValue('24')
   await page.goto('/monitoring')
