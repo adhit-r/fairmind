@@ -121,7 +121,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     }
     for (const t of itemsFrom('Plan tasks', tasks, plan.error, planLoading)) {
       if (t.state !== 'needs_you' && t.state !== 'review') continue
-      out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open plan' })
+      out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open team tasks' })
     }
     for (const s of systemRows) {
       const a = s.applicability

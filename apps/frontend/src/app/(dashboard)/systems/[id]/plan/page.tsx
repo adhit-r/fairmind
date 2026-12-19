@@ -6,7 +6,7 @@ import { useParams, useSearchParams } from 'next/navigation'
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { CommandBar } from '@/components/layout/CommandBar'
-import { BTN, Crumbs, Empty, ErrorNote, Loading, Pill, lifecycleStage } from '@/components/packs/parts'
+import { Crumbs, Empty, ErrorNote, Loading, Pill, lifecycleStage } from '@/components/packs/parts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { KIND_TITLE, Matrix, cellKind, type Cell } from '@/components/ui/matrix'
 import { shortFrameworkName } from '@/lib/api/hooks/useApplicability'
@@ -157,17 +157,17 @@ function PlanBody({ id }: { id: string }) {
         : { label: 'Open system', href: `/systems/${encodeURIComponent(id)}` }
   const noFramework = <Empty>No framework is confirmed for this system yet. Confirm its tier and rules on the system file.</Empty>
   const body = (node: ReactNode) =>
-    jLoading ? <div className="px-[18px] pb-[18px]"><Loading label="Loading the plan" /></div>
+    jLoading ? <div className="px-[18px] pb-[18px]"><Loading label="Loading system setup" /></div>
       : jError ? <div className="px-[18px] pb-[18px]"><ErrorNote message={jError} onRetry={reloadAll} /></div>
         : node
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       {confirmed.map((f) => <JourneyFeed key={f.key} fw={f.key} onChange={onFeed} />)}
-      <Crumbs items={[{ label: 'Home', href: '/dashboard' }, { label: system?.name ?? 'System', href: `/systems/${encodeURIComponent(id)}` }, { label: 'Plan' }]} />
+      <Crumbs items={[{ label: 'Home', href: '/dashboard' }, { label: system?.name ?? 'System', href: `/systems/${encodeURIComponent(id)}` }, { label: 'System setup' }]} />
       <CommandBar
         stage="govern"
-        title={system ? `Plan for ${system.name}` : 'Plan'}
+        title={system ? `System setup for ${system.name}` : 'System setup'}
         reason={confirmed.length ? `${packs.length} pack${packs.length === 1 ? '' : 's'} cover ${short}` : 'No framework confirmed yet'}
         primary={primary}
       />
@@ -176,7 +176,7 @@ function PlanBody({ id }: { id: string }) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
         <Tabs defaultValue="packs" className="grid grid-cols-[minmax(0,1fr)] gap-4">
-          <TabsList aria-label="Plan" className={cn(TAB_LIST, 'justify-self-start')}>
+          <TabsList aria-label="System setup" className={cn(TAB_LIST, 'justify-self-start')}>
             <TabsTrigger value="packs" className={TAB}>Packs</TabsTrigger>
             <TabsTrigger value="requirements" className={TAB}>Requirements</TabsTrigger>
           </TabsList>
@@ -190,13 +190,12 @@ function PlanBody({ id }: { id: string }) {
                 body(
                   packs.length ? (
                     <>
+                      <p className="px-[18px] pb-3 text-[13px] text-[var(--fm-ink2)]">
+                        Selections preview coverage for this system and reset when you leave. Installing packs applies to the whole organisation.
+                      </p>
                       <ul>
                         {packs.map((p) => <PackRow system={id} key={p.pack} p={p} on={ticked.has(p.pack)} workflows={workflows.get(p.pack)} onToggle={() => toggle(p.pack)} />)}
                       </ul>
-                      <div className="flex flex-wrap items-center gap-3 border-t border-[var(--fm-line)] px-[18px] py-3">
-                        <button type="button" disabled className={BTN} title="Coming soon">Save plan for this system</button>
-                        <span className="text-[12px] text-[var(--fm-ink3)]">Coming soon</span>
-                      </div>
                     </>
                   ) : (
                     <div className="px-[18px] pb-[18px]"><Empty>No pack in the catalogue covers {short} yet.</Empty></div>
@@ -207,8 +206,8 @@ function PlanBody({ id }: { id: string }) {
           </TabsContent>
 
           <TabsContent value="requirements" className="mt-0">
-            <section className="fm-card overflow-hidden" aria-label="Requirements the plan covers">
-              <Head title="Requirements the plan covers" count={confirmed.length && !jLoading ? plan.shown : undefined}>
+            <section className="fm-card overflow-hidden" aria-label="Requirements these packs cover">
+              <Head title="Requirements these packs cover" count={confirmed.length && !jLoading ? plan.shown : undefined}>
                 {confirmed.length > 0 && !jLoading && plan.total > 0 && (
                   <button type="button" className={cn(LINK, 'ml-auto text-[12px]')} onClick={() => setAll((v) => !v)}>
                     {all ? 'Covered only' : `Show all ${plan.total}`}

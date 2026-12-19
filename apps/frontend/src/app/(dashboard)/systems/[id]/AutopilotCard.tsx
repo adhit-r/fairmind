@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Database, Loader2, Route, User, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { useAutopilot, type AutopilotMode, type AutopilotStep, type DataPurpose } from '@/lib/api/hooks/useAutopilot'
+import type { useAutopilot, AutopilotMode, AutopilotStep, DataPurpose } from '@/lib/api/hooks/useAutopilot'
 import { VERDICT_LABEL } from './VerdictExplainer'
 
 const MODES: Array<{ key: AutopilotMode; label: string; hint: string }> = [
@@ -36,13 +36,11 @@ const ago = (iso: string) => {
 }
 
 /** The release autopilot for one system: the route to its next verdict, who does each step, and what the agent did. */
-export function AutopilotCard({ systemId, reloadKey, onChanged, onPersonStep }: {
-  systemId: string
-  reloadKey: unknown
+export function AutopilotCard({ ap, onChanged, onPersonStep }: {
+  ap: ReturnType<typeof useAutopilot>
   onChanged: () => void
   onPersonStep: (step: AutopilotStep) => void
 }) {
-  const ap = useAutopilot(systemId, reloadKey)
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [urls, setUrls] = useState<Record<DataPurpose, string>>({ fairness: '', monitoring: '' })

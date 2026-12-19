@@ -18,7 +18,7 @@ import { LaptopsTab } from './_parts/LaptopsTab'
 import { ReadsTab, StoryCards, CoverageStrip } from './_parts/ReadsTab'
 import { ToolsTab } from './_parts/ToolsTab'
 import { UnknownAppsTab } from './_parts/UnknownAppsTab'
-import { CHECKS, size } from './_parts/shared'
+import { CHECKS } from './_parts/shared'
 
 function ShadowView() {
   const router = useRouter()
@@ -31,11 +31,13 @@ function ShadowView() {
   const open = useMemo(() => (data?.findings ?? []).filter((f) => f.status === 'open'), [data])
   const expected = useMemo(() => (data?.findings ?? []).filter((f) => f.status === 'expected'), [data])
   const storyKeys = view === 'open' ? data?.stories?.find((s) => s.key === story)?.findingKeys : undefined
-  const list = (view === 'expected' ? expected : open).filter((f) => (!type || f.type === type) && (!storyKeys || storyKeys.includes(f.key)))
+  const list = view === 'expected' ? expected : open.filter((f) => (!type || f.type === type) && (!storyKeys || storyKeys.includes(f.key)))
   const picked = params.get('f')
   const selected = list.find((f) => f.key === picked) ?? list[0] ?? null
   const go = (tab: string, f?: string) => router.replace(`/shadow-ai${tab === 'open' ? '' : `?view=${tab}`}${f ? `${tab === 'open' ? '?' : '&'}f=${encodeURIComponent(f)}` : ''}`)
   const off = data ? CHECKS.filter((c) => !c.on(data.coverage)).length : 0
+  const active = CHECKS.length - off
+  const filtering = view === 'open' && open.length > 0 && list.length === 0
 
   return (
     <div className="fm-page">
@@ -44,7 +46,7 @@ function ShadowView() {
           <Heading level={1}>Shadow AI</Heading>
           <Text color="secondary">AI used outside what you approved, worked out by comparing your connected sources with each other. It never reads prompts or file contents.</Text>
         </VStack>
-        {data && <CoverageStrip kinds={data.coverage.sourceKinds ?? []} browsers={data.coverage.browsers ?? 0} />}
+        {data && <CoverageStrip kinds={data.coverage.observedKinds ?? data.coverage.sourceKinds ?? []} browsers={data.coverage.browsers ?? 0} />}
         <TabList value={view} onChange={(t) => go(t)} hasDivider aria-label="Shadow AI view">
           <Tab value="open" label={`Open${open.length ? ` ${open.length}` : ''}`} />
           <Tab value="expected" label={`Expected${expected.length ? ` ${expected.length}` : ''}`} />
@@ -92,18 +94,29 @@ function ShadowView() {
               <Banner
                 status="info"
                 title={`${off} of ${CHECKS.length} checks are not running yet`}
-                description="Each check compares two sources. See which sources each one needs."
+                description="See which source data and tool settings each check needs."
                 endContent={<Button size="sm" variant="secondary" label="See what it needs" onClick={() => go('reads')} />}
               />
             )}
             {view === 'open' && <Tiles findings={open} type={type} onType={setType} />}
             {view === 'open' && <UsageMap map={data.map} />}
             {view === 'open' && <StoryCards stories={data.stories ?? []} showing={story} onShow={setStory} />}
-            {list.length === 0 ? (
+            {filtering ? (
               <EmptyState
-                title={view === 'expected' ? 'Nothing marked as expected' : 'No open findings'}
-                description={view === 'expected' ? 'Findings you mark as expected, with the reason, appear here.' : 'Nothing your sources show is outside what you approved.'}
+                title="No findings match these filters"
+                description="Clear the filters to see all open findings."
+                actions={<Button label="Clear filters" onClick={() => { setType(null); setStory(null) }} />}
               />
+            ) : list.length === 0 && view === 'expected' ? (
+              <EmptyState title="Nothing marked as expected" description="Findings you mark as expected, with the reason, appear here." />
+            ) : list.length === 0 && active === 0 ? (
+              <EmptyState
+                title="No checks are running"
+                description="Connect and sync the required sources before reviewing findings."
+                actions={<Button label="Review sources" href="/discovery/connect" />}
+              />
+            ) : list.length === 0 ? (
+              <EmptyState title="No open findings in active checks" description={`This result covers ${active} of ${CHECKS.length} checks.`} />
             ) : (
               <div className="dv-split">
                 <FindingList findings={list} selected={selected?.key ?? null} onPick={(k) => go(view, k)} />

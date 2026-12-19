@@ -19,7 +19,7 @@ from collections import Counter
 import csv
 from io import StringIO
 from typing import Any, Dict, Optional, List
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from fastapi import APIRouter, HTTPException, status, Depends, Request, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
@@ -1398,14 +1398,14 @@ async def create_org_role(
                 """
                 INSERT INTO org_roles
                 (id, org_id, name, description, permissions, is_system_role, created_at)
-                VALUES (:id, :org_id, :name, :description, :permissions, FALSE, :created_at)
+                VALUES (:id, :org_id, :name, :description, CAST(:permissions AS jsonb), FALSE, :created_at)
                 """,
                 {
                     "id": role_id,
                     "org_id": org_id,
                     "name": payload.name,
                     "description": payload.description,
-                    "permissions": payload.permissions,
+                    "permissions": json.dumps(payload.permissions),
                     "created_at": datetime.utcnow()
                 }
             )
@@ -1541,8 +1541,8 @@ class AuditReportResponse(BaseModel):
 @router.get("/{org_id}/compliance/audit-report", response_model=Optional[dict])
 async def get_audit_report(
     org_id: str,
-    start_date: str = Query(..., description="Start date (YYYY-MM-DD)"),
-    end_date: str = Query(..., description="End date (YYYY-MM-DD)"),
+    start_date: str = Query(..., description="First UTC day to include (YYYY-MM-DD)"),
+    end_date: str = Query(..., description="Last UTC day to include (YYYY-MM-DD)"),
     format: str = Query("json", description="Report format (json|csv|pdf)"),
     request: Request = None,
     current_user: TokenData = Depends(get_current_active_user),
@@ -1560,26 +1560,34 @@ async def get_audit_report(
 
             # Parse dates
             try:
-                start = datetime.strptime(start_date, "%Y-%m-%d")
-                end = datetime.strptime(end_date, "%Y-%m-%d")
+                start = datetime.strptime(start_date, "%Y-%m-%d").date()
+                end = datetime.strptime(end_date, "%Y-%m-%d").date()
             except ValueError:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Invalid date format. Use YYYY-MM-DD"
                 )
 
-            # Fetch audit logs for the period
+            if start > end:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Start date must be on or before end date",
+                )
+
+            # Bind both ends in UTC. PostgreSQL timestamps and datetime share
+            # microsecond precision, so time.max includes the full final day.
             logs = await db.fetch_all(
                 """
                 SELECT id, user_id, action, resource_type, resource_id, changes, status, error_message, created_at, ip_address
                 FROM org_audit_logs
-                WHERE org_id = :org_id AND created_at BETWEEN :start AND :end
+                WHERE org_id = :org_id
+                  AND created_at BETWEEN :start AND :end
                 ORDER BY created_at DESC
                 """,
                 {
                     "org_id": org_id,
-                    "start": start,
-                    "end": end
+                    "start": datetime.combine(start, time.min, tzinfo=timezone.utc),
+                    "end": datetime.combine(end, time.max, tzinfo=timezone.utc)
                 }
             )
 
@@ -1596,8 +1604,11 @@ async def get_audit_report(
             # Build audit log entries
             audit_log = []
             for log in logs:
+                timestamp = log["created_at"]
+                if timestamp is not None and timestamp.tzinfo is not None:
+                    timestamp = timestamp.astimezone(timezone.utc)
                 audit_log.append({
-                    "timestamp": log["created_at"].isoformat() if log["created_at"] else None,
+                    "timestamp": timestamp.isoformat() if timestamp else None,
                     "user_email": user_emails.get(log["user_id"], "unknown"),
                     "action": log["action"],
                     "resource_type": log["resource_type"],
@@ -1611,8 +1622,8 @@ async def get_audit_report(
 
             # Count events per day
             events_per_day = {}
-            for log in logs:
-                date_key = log["created_at"].strftime("%Y-%m-%d") if log["created_at"] else "unknown"
+            for entry in audit_log:
+                date_key = entry["timestamp"][:10] if entry["timestamp"] else "unknown"
                 events_per_day[date_key] = events_per_day.get(date_key, 0) + 1
 
             events_per_day_list = [

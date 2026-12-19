@@ -30,10 +30,20 @@ export interface EnvAssessment {
   blockers?: { code: string; severity?: string; message: string }[] | null
   evidenceRefs?: string[] | null
   metrics?: Record<string, number | null | undefined>
-  result?: { requires_mitigation?: boolean; mitigation_blocking?: boolean; approval_blocking?: boolean } | null
+  assessment?: Record<string, unknown> & {
+    mitigations_json?: { description: string; owner?: string; status?: string; measured_reduction_pct?: number | null }[]
+  }
+  exception?: { owner?: string; expiry?: string; rationale?: string } | null
+  result?: { requires_mitigation?: boolean; mitigation_blocking?: boolean; approval_blocking?: boolean; has_remeasured_mitigation?: boolean } | null
 }
 
+export interface EnvGate {
+  code: string
+  blocked: boolean
+  assessmentId: string | null
+}
 interface EnvPayload {
+  gate?: EnvGate
   latest: EnvAssessment | null
   versionTrail: EnvAssessment[]
   empty?: boolean
@@ -48,6 +58,7 @@ export function useEnvAssessments(orgId: string | undefined, systemId: string) {
   const error = resource.error || (!resource.loading && !valid ? 'The assessment response was incomplete.' : null)
   return {
     latest: valid && !error ? payload.latest : null,
+    gate: valid && !error && payload.gate?.assessmentId === payload.latest?.assessmentId ? payload.gate : undefined,
     history: valid && !error ? payload.versionTrail : [],
     loading: resource.loading,
     error,
@@ -57,9 +68,21 @@ export function useEnvAssessments(orgId: string | undefined, systemId: string) {
 
 /** POST /assess with the assessment body; throws the API's message on failure. */
 export async function runEnvAssessment(orgId: string, systemId: string, assessment: Record<string, unknown>) {
-  const res = await apiClient.post<unknown>(`${root(orgId, systemId)}/assess`, { assessment })
+  const res = await apiClient.post<unknown>(`${root(orgId, systemId)}/assess`, { assessment }, { enableRetry: false })
   if (!res.success) throw new Error(res.error || 'The assessment was not saved')
   return res
+}
+
+export async function recordEnvMitigation(orgId: string, systemId: string, assessmentId: string, description: string, owner: string) {
+  const res = await apiClient.put<EnvAssessment>(`${root(orgId, systemId)}/${encodeURIComponent(assessmentId)}/mitigation`,
+    { mitigation: { description, owner, status: 'proposed' } }, { enableRetry: false })
+  if (!res.success) throw new Error(res.error || 'The mitigation was not saved.')
+}
+
+export async function reviewEnvAssessment(orgId: string, systemId: string, assessmentId: string, attestation: string) {
+  const res = await apiClient.post<EnvAssessment>(`${root(orgId, systemId)}/${encodeURIComponent(assessmentId)}/approve`,
+    { attestation }, { enableRetry: false })
+  if (!res.success) throw new Error(res.error || 'The review was not saved.')
 }
 
 /** Fetches the CSRD (ESRS E1) disclosure and hands it to the browser as a JSON file. */

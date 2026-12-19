@@ -2,6 +2,11 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { evidenceContext } from '@/lib/assurance/evidenceLinks'
+import { evaluationHref } from '@/lib/assurance/evaluationLinks'
+import { useOrgResource } from '@/lib/api/hooks/usePacks'
+import type { ClauseMap } from '@/lib/api/hooks/useSystemFile'
+import { requirementHref } from '../../frameworks/parts'
 import { IconTrash, IconX } from '@tabler/icons-react'
 
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -15,6 +20,7 @@ import type { ControlAssessment } from '@/lib/api/hooks/useGovernanceAssurance'
 interface EvidenceDetailDrawerProps {
   evidence: Evidence | null
   systemName: string
+  retired: boolean
   open: boolean
   onClose: () => void
   onUpdate: (id: string, updates: EvidenceUpdateInput) => Promise<Evidence>
@@ -56,6 +62,7 @@ function formatDate(ts: string) {
 export function EvidenceDetailDrawer({
   evidence,
   systemName,
+  retired,
   open,
   onClose,
   onUpdate,
@@ -147,9 +154,17 @@ export function EvidenceDetailDrawer({
     }
   }
 
+  const map = useOrgResource<ClauseMap>(open && evidence && !retired
+    ? `/api/v1/ai-governance/systems/${encodeURIComponent(evidence.systemId)}/clause-map`
+    : null)
   if (!evidence) return null
 
   const displayTitle = evidence.title || evidence.type
+  const { check, clauses } = evidenceContext(evidence, map.error ? null : map.data)
+  const run = evidence.type === 'evaluation_run' ? evidence.content : null
+  const files = Object.values(run?.files ?? {}).filter((name): name is string => typeof name === 'string')
+  const version = evidence.metadata?.version
+  const systemPath = `/systems/${encodeURIComponent(evidence.systemId)}`
   const matchingControls = controlOptions.filter((control) => {
     const query = controlQuery.trim().toLowerCase()
     return !query || `${control.externalId} ${control.title}`.toLowerCase().includes(query)
@@ -165,8 +180,15 @@ export function EvidenceDetailDrawer({
                 {displayTitle}
               </SheetTitle>
               <SheetDescription>
-                AI system · <Link className="underline" href={`/systems/${encodeURIComponent(evidence.systemId)}`}>{systemName}</Link>
+                AI system · <Link className="underline" href={systemPath}>{systemName}</Link>
               </SheetDescription>
+              <nav className="flex flex-wrap gap-3 text-[13px]" aria-label="Evidence context">
+                {!retired && check && <Link className="underline" href={`${systemPath}?stage=assess#check-${check}`}>View current {check.replaceAll('_', ' ')} check</Link>}
+                {typeof run?.evaluationId === 'string' && run.evaluationId && (
+                  <Link className="underline" href={evaluationHref(run.evaluationId, evidence.systemId, evidence.id)}>Open recorded evaluation</Link>
+                )}
+                <Link className="underline" href={`${systemPath}?tab=requirements`}>View system requirements</Link>
+              </nav>
               <p className="m-0 text-[12px]">Evidence ID · <code className="break-all">{evidence.id}</code></p>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Pill>{evidence.type}</Pill>
@@ -272,12 +294,14 @@ export function EvidenceDetailDrawer({
                       <p className="m-0 mt-1 text-[13px] font-medium">{evidence.uploadedBy}</p>
                     </div>
                   )}
-                  {evidence.source && (
-                    <div className="col-span-2 rounded-xl bg-[var(--fm-bg)] p-3.5">
-                      <p className={cn('m-0', LABEL)}>Source</p>
-                      <p className="m-0 mt-1 text-[13px] font-medium">{evidence.source}</p>
-                    </div>
-                  )}
+                  <div className="col-span-2 rounded-xl bg-[var(--fm-bg)] p-3.5">
+                    <p className={cn('m-0', LABEL)}>Source</p>
+                    <p className="m-0 mt-1 text-[13px] font-medium">{evidence.source || 'Not recorded'}</p>
+                    {typeof run?.engine?.codeVersion === 'string' && <p className="break-all text-[13px]">Engine version · {run.engine.codeVersion}</p>}
+                    {typeof run?.engine?.catalogueVersion === 'string' && <p className="break-all text-[13px]">Catalogue version · {run.engine.catalogueVersion}</p>}
+                    {(typeof version === 'number' || typeof version === 'string') && <p className="break-all text-[13px]">Version · {version}</p>}
+                    {files.length > 0 && <p className="break-all text-[13px]">Input files · {files.join(', ')}</p>}
+                  </div>
                 </div>
               </section>
 
@@ -289,7 +313,7 @@ export function EvidenceDetailDrawer({
               </div>
 
               {/* Artifact */}
-              {evidence.artifactKind === 'file' && evidence.fileName && (
+              {evidence.fileName && (
                 <section className="grid gap-2">
                   <p className={cn('m-0', LABEL)}>File artifact</p>
                   <div className={PANEL}>
@@ -353,6 +377,23 @@ export function EvidenceDetailDrawer({
                 This artifact is more than 90 days old. Consider refreshing it before a governance review.
               </p>
             </div>
+          )}
+
+          {map.error && <p className="text-[13px]" role="status">Clause links unavailable. <button type="button" className="underline" onClick={map.reload}>Try again</button></p>}
+          {clauses.length > 0 && (
+            <nav aria-label="Related clauses" className="grid gap-2">
+              <p className={cn('m-0', LABEL)}>Related clauses ({clauses.length})</p>
+              <ul className="grid max-h-48 gap-2 overflow-y-auto text-[13px]">
+                {clauses.map((c) => (
+                  <li key={`${c.framework}|${c.control}`}>
+                    <Link className="underline" href={requirementHref(c.framework, c.control, evidence.systemId)}>
+                      {c.name} {c.control} · {c.title}
+                    </Link>
+                    <p className={MUTED}>{c.referenced ? 'Referenced by a current check' : 'Linked to a control'}</p>
+                  </li>
+                ))}
+              </ul>
+            </nav>
           )}
 
           {/* Cross-entity links */}

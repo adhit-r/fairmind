@@ -7,7 +7,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { useOrg } from '@/context/OrgContext'
-import { useMembers } from '@/astryx/data/settings'
+import { useAssignmentMembers } from '@/astryx/data/settings'
 import { useAgents, useTaskActions, type NewTask, type Task } from '@/lib/api/hooks/useTasks'
 
 export const personName = (m: { name: string | null; email: string | null; user_id: string }) => m.name || m.email || m.user_id
@@ -17,13 +17,13 @@ export const initials = (text: string) =>
 /** Who a task can go to: active members, and the agents that can work on the task's system. */
 export function useAssignees(systemId?: string | null) {
   const { selectedOrg } = useOrg()
-  const members = useMembers(selectedOrg?.id)
+  const members = useAssignmentMembers(selectedOrg?.id)
   const agents = useAgents()
   const people = members.data.filter((m) => m.status === 'active').map((m) => ({ value: `user:${m.user_id}`, label: `${personName(m)} (${m.role})` }))
   const robots = systemId
     ? (agents.data ?? []).flatMap((a) => a.actions.map((x) => ({ value: `agent:${a.key}:${x.key}`, label: `${a.name}: ${x.label.split(' from ')[0].toLowerCase()}` })))
     : []
-  return { options: [...people, ...robots], members: members.data, agents: agents.data ?? [] }
+  return { options: [...people, ...robots], members: members.data, agents: agents.data ?? [], membersUnavailable: members.loading || !!members.error }
 }
 
 /** "user:<id>" or "agent:<key>:<action>" as the create/patch fields. */

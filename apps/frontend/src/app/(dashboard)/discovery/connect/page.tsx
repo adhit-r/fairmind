@@ -20,6 +20,7 @@ import {
   SCHEDULES,
   SOURCES,
   createSource,
+  sourceMethod,
   updateSource,
   previewSource,
   syncSource,
@@ -72,7 +73,7 @@ function Catalog({ pick, onPick, connected }: { pick: IntegrationKind; onPick: (
           <section key={l.key} aria-label={l.label}>
             <h3>
               <span>{l.label}</span>
-              {!watched && <span className="gap">Not watched</span>}
+              {!watched && <span className="gap">Not configured</span>}
             </h3>
             {entries(kinds).map(({ k, vendor, all }) => {
               const sel = vendor ? SOURCES[pick].vendor === vendor : pick === k
@@ -84,7 +85,7 @@ function Catalog({ pick, onPick, connected }: { pick: IntegrationKind; onPick: (
                     <span className="nm" style={{ display: 'block' }}>{vendor ?? SOURCES[k].label}</span>
                     <span className="sub" style={{ display: 'block' }}>{vendor ? connectionNames(vendor).join(' and ') : SOURCES[k].reads}</span>
                   </span>
-                  {on && <span className="tag">Connected</span>}
+                  {on && <span className="tag">Configured</span>}
                 </button>
               )
             })}
@@ -283,7 +284,7 @@ function VendorTiles({ kind, onSwitch, connected }: { kind: IntegrationKind; onS
             <button key={c.name} type="button" className={`dv-conn${sel ? ' sel' : ''}${on ? ' on' : ''}`} aria-pressed={sel} onClick={() => onSwitch(c.kinds[0])}>
               <span className="cn">{c.name}</span>
               <span className="cs">{SOURCES[c.kinds[0]].reads}</span>
-              <span className="st">{on ? 'Connected' : sel ? 'Setting up' : 'Not connected'}</span>
+              <span className="st">{on ? 'Configured' : sel ? 'Setting up' : 'Not configured'}</span>
             </button>
           )
         })}
@@ -297,11 +298,6 @@ function VendorTiles({ kind, onSwitch, connected }: { kind: IntegrationKind; onS
                 {SOURCES[k].plan}
               </button>
             ))}
-            {vendor === 'OpenAI' && current.name === 'ChatGPT workspace' && (
-              <button type="button" disabled aria-disabled="true" title="Coming soon: reading the ChatGPT Enterprise Compliance and Analytics APIs">
-                Enterprise or Edu · coming soon
-              </button>
-            )}
           </div>
         </HStack>
       )}
@@ -396,6 +392,10 @@ function Setup({ kind, existing, onDone, onSwitch, connected }: { kind: Integrat
             </Text>
           </VStack>
         </HStack>
+        <Text size="sm" weight="semibold">{sourceMethod(kind)}</Text>
+        {(spec.vendor === 'OpenAI' || kind === 'chatgpt_enterprise') && (
+          <Text size="sm">ChatGPT Enterprise and Edu analytics are unavailable. SCIM imports workspace members only.</Text>
+        )}
         {spec.vendor && !existing && <VendorTiles kind={kind} onSwitch={onSwitch} connected={connected} />}
         {spec.managedIn ? (
           <VStack gap={2}>
@@ -516,7 +516,7 @@ function Setup({ kind, existing, onDone, onSwitch, connected }: { kind: Integrat
           <HStack gap={2}>
             <Button
               variant="primary"
-              label={busy === 'connect' ? 'Saving' : existing ? 'Save changes' : logs ? 'Connect and read the file' : 'Connect and start watching'}
+              label={busy === 'connect' ? 'Saving' : existing ? 'Save changes' : logs ? 'Connect and read the file' : 'Connect and sync'}
               isDisabled={!accessReady || !f('name') || busy !== null || (logs && !file && !existing)}
               onClick={() => void connect()}
             />

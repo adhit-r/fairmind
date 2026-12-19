@@ -7,12 +7,18 @@ import { useSearchParams, useParams, useRouter } from 'next/navigation'
 import { useMemo, useState, type ReactNode } from 'react'
 import ReactFlow, { Background, Controls } from 'reactflow'
 import 'reactflow/dist/style.css'
-import { needsPerson, usePackActions, useRun, useWorkflow, useWorkflowVersions, versionName } from '@/lib/api/hooks/usePacks'
+import { GATE_KINDS, type Step, usePackActions, useRun, useWorkflow, useWorkflowVersions, versionName } from '@/lib/api/hooks/usePacks'
 import { FitWhenReady, KIND_LABEL, KindIcon, flowGraph, nodeTypes, type NodeState } from '@/components/packs/flow'
 import { BTN, BTN_P, Crumbs, EnginePill, ErrorNote, Heading, LABEL, LINE, Loading, MUTED, Pill, StatusPill, StagePill, cap, when } from '@/components/packs/parts'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { SystemLink } from '@/components/workflow/SystemPicker'
 import { cn } from '@/lib/utils'
+
+function execution(step: Step) {
+  if (step.execution) return step.execution
+  if (GATE_KINDS.includes(step.kind)) return 'decision'
+  return ['trigger', 'file', 'escalate'].includes(step.kind) ? 'automatic' : 'input'
+}
 
 export default function WorkflowPage() {
   const system = packSystem(useSearchParams())
@@ -93,11 +99,14 @@ export default function WorkflowPage() {
     ['Gate', w.gate],
     ['Gate conditions', w.gateConditions],
     ['Separation of duties', w.separationOfDuties],
-    ['External write', w.externalWrite],
+    ['External writes', w.externalWrite ? 'Proposals only. Complete the action in the external system.' : 'No external writes run automatically.'],
     ['Triggers', w.triggers.length ? w.triggers.join('; ') : null],
   ] as Array<[string, ReactNode]>).filter(([, v]) => v)
   const byFramework = [...new Set(w.mappings.map((m) => m.framework))].map((f) => ({ framework: f, rows: w.mappings.filter((m) => m.framework === f) }))
-  const people = w.steps.filter(needsPerson).length
+  const inputs = w.steps.filter((s) => execution(s) === 'input')
+  const decisions = w.steps.filter((s) => execution(s) === 'decision')
+  const people = inputs.length + decisions.length
+  const external = [...new Set(w.steps.flatMap((s) => s.systems ?? []).filter((s) => !s.startsWith('FairMind')))]
 
   return (
     <div className="flex flex-col gap-[22px]">
@@ -119,6 +128,15 @@ export default function WorkflowPage() {
         </p>
       )}
       {failure && <ErrorNote message={failure} />}
+
+      <section aria-label="Before starting" className="pk-card flex flex-col gap-2 px-6 py-5 text-sm">
+        <h2 className="m-0 text-base font-semibold">Before starting · {versionName(w.version)}</h2>
+        <p className="m-0">{target ? `System · ${target.name}` : system ? 'The linked system is unavailable in the current list.' : 'No system selected. This run uses organisation records.'} System Autopilot settings do not control this workflow.</p>
+        <p className="m-0">Review and accept inputs · {inputs.map((s) => s.title).join(', ') || 'None'}</p>
+        <p className="m-0">Human decisions · {decisions.map((s) => s.title).join(', ') || 'None'}{decisions.length > 0 && w.approver ? ` (${w.approver})` : ''}. The selected branch determines which steps run.</p>
+        <p className="m-0">FairMind records steps and decisions on the run ledger.{w.steps.some((s) => s.kind === 'file') && ' Filing steps seal the ledger.'}{w.steps.some((s) => s.kind === 'escalate') && ' Escalation can email organisation reviewers.'}</p>
+        <p className="m-0">External actions are proposals only. Complete them separately and record a reference.{external.length > 0 && ` This workflow has no direct connection to ${external.join(', ')}.`}</p>
+      </section>
 
       <section aria-label="Workflow summary" className="pk-card grid grid-cols-2 gap-x-6 gap-y-4 px-6 py-5 sm:grid-cols-3 lg:grid-cols-[repeat(5,minmax(0,1fr))_minmax(240px,1.6fr)]">
         {facts.map(([k, v]) => (
@@ -195,7 +213,7 @@ export default function WorkflowPage() {
                   <th scope="col" className="py-2 pr-3 font-semibold">Step</th>
                   <th scope="col" className="py-2 pr-3 font-semibold">Kind</th>
                   <th scope="col" className="py-2 pr-3 font-semibold">Permission</th>
-                  <th scope="col" className="py-2 pr-3 font-semibold">Needs a person</th>
+                  <th scope="col" className="py-2 pr-3 font-semibold">Execution</th>
                   <th scope="col" className="py-2 pr-3 font-semibold">If it fails</th>
                   <th scope="col" className="py-2 font-semibold">Output</th>
                 </tr>
@@ -213,7 +231,7 @@ export default function WorkflowPage() {
                       <span className="inline-flex items-center gap-1.5"><KindIcon kind={s.kind} size={14} />{KIND_LABEL[s.kind] ?? s.kind}</span>
                     </td>
                     <td className="py-[10px] pr-3">{s.permission ?? <span className="text-[var(--fm-ink3)]">None</span>}</td>
-                    <td className="py-[10px] pr-3">{needsPerson(s) ? <Pill tone="you">Yes</Pill> : <Pill>No</Pill>}</td>
+                    <td className="py-[10px] pr-3">{execution(s) === 'automatic' ? <Pill>Automatic</Pill> : <Pill tone="you">{execution(s) === 'decision' ? 'Decision' : 'Review input'}</Pill>}</td>
                     <td className="max-w-[220px] py-[10px] pr-3">{s.failure ?? <span className="text-[var(--fm-ink3)]">Not set</span>}</td>
                     <td className="max-w-[220px] py-[10px]">{s.output ?? <span className="text-[var(--fm-ink3)]">None</span>}</td>
                   </tr>

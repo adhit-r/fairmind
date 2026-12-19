@@ -12,6 +12,8 @@ export interface Evidence {
   id: string
   systemId: string
   type: string
+  /** The related release check, including measured runs mapped through a common control. */
+  gateCheck?: string | null
   title: string
   source: string
   status: string

@@ -95,7 +95,7 @@ export function TasksCard({ t }: { t: Tasks }) {
   )
 }
 
-const TONE_WORD: Record<CellTone, string> = { met: 'Met', progress: 'In progress', attention: 'Needs attention', notstarted: 'Not started' }
+const TONE_WORD: Record<CellTone, string> = { excluded: 'Excluded', met: 'Met', progress: 'In progress', attention: 'Needs attention', notstarted: 'Not started' }
 
 export function GridCard({ g }: { g: Grid }) {
   const groups: { name: string; rows: Grid['requirements'] }[] = []
@@ -136,7 +136,7 @@ export function GridCard({ g }: { g: Grid }) {
               </tbody>
             </table>
           </div>
-          <Legend items={[['Met', 'f-ok'], ['In progress', 'f-cond'], ['Needs attention', 'f-err'], ['Not started', 'f-none']]} />
+          <Legend items={[['Met', 'f-ok'], ['In progress', 'f-cond'], ['Needs attention', 'f-err'], ['Not started', 'f-none'], ['Excluded', 'm-exc']]} />
         </>
       )}
     </Card>

@@ -163,6 +163,8 @@ def _latest_payload(db: Session, org_id: str, system_id: str) -> GenericResponse
             "orgId": org_id,
             "systemId": system_id,
             "latest": latest,
+            # An exception can expire after scoring, even when no new version is saved.
+            "gate": svc.env_gate_status(db, system_id, org_id=org_id),
             "versionTrail": history,
             "empty": latest is None,
         }

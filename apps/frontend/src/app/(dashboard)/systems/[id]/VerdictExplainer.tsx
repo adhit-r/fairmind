@@ -185,6 +185,16 @@ function StepRow({ step, n, primary, gate, tag, onAttest, onOpen }: StepRowProps
   )
 }
 
+/** A passing gate and a human decision are recorded independently. */
+export function releaseSummary(gate: ReleaseGate, status = gate.approvalStatus) {
+  const evidence = gate.verdict === 'go' ? 'Evidence ready' : gate.verdict === 'conditional_go' ? 'Conditions apply' : 'Release blocked'
+  const review = status === 'pending' ? 'Awaiting reviewer'
+    : status === 'approved' ? 'Approval recorded'
+    : status === 'rejected' ? 'Request rejected'
+    : status === 'not_requested' ? 'Approval not requested' : 'Approval status unavailable'
+  return `${evidence} · ${review}`
+}
+
 /**
  * The release gate explaining itself, entirely from what the gate returned: the tier it was computed on,
  * the confidence arithmetic, the tier's row of the decision matrix and the cheapest honest steps up.
@@ -198,6 +208,7 @@ export function VerdictExplainer({ gate, compact = false, onAttest, onOpen, deci
         <span className="text-[13px]">
           Release gate after this run: <span className={cn('font-semibold', VERDICT_TONE[gate.verdict])}>{VERDICT_LABEL[gate.verdict]}</span>
         </span>
+        <span className="text-[13px]">{releaseSummary(gate)}</span>
         {summary && <span className="text-[12.5px] text-[var(--fm-ink2)]">{summary}</span>}
         {/* only a caller that can act on the decision gets the link: no section on the page carries #decision */}
         {onOpen && <button type="button" onClick={() => onOpen('#decision')} className="ml-auto text-[12.5px] font-semibold text-[var(--fm-ink)] underline-offset-2 hover:underline">{decideLabel}</button>}
@@ -216,6 +227,7 @@ export function VerdictExplainer({ gate, compact = false, onAttest, onOpen, deci
     <div className="mt-4 grid gap-4">
       <div>
         <h3 className={cn('text-[18px] font-semibold tracking-[-.01em]', VERDICT_TONE[gate.verdict])}>Why {VERDICT_LABEL[gate.verdict]}</h3>
+        <p className="mt-1.5 text-[13px]">{releaseSummary(gate)}. The gate checks evidence. A reviewer records approval separately.</p>
         <p className="mt-1.5 text-[13px] leading-normal text-[var(--fm-ink2)]">{arithmetic(gate)}</p>
         {explain && explain.row.length > 0 && (
           <ol aria-label="The decision matrix for this tier" className="mt-2.5 grid max-w-[620px] gap-2 sm:grid-cols-3">

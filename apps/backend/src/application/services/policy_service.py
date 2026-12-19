@@ -862,8 +862,8 @@ class PolicyService:
     def _enforced(self, org_id: str, policy_id: str | None) -> list[dict]:
         p, v = OrgPolicy.__table__, OrgPolicyVersion.__table__
         query = (
-            select(p.c.id, p.c.name, v.c.version, v.c.rules_json)
-            .join(v, (v.c.policy_id == p.c.id) & (v.c.version == p.c.published_version))
+            select(p.c.id, v.c.name, v.c.version, v.c.rules_json)
+            .join(v, (v.c.org_id == p.c.org_id) & (v.c.policy_id == p.c.id) & (v.c.version == p.c.published_version))
             .where(p.c.org_id == org_id, p.c.status != "retired")
         )
         if policy_id:

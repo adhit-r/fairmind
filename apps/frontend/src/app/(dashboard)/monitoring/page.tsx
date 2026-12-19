@@ -18,6 +18,7 @@ import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { checkCell, type CellState } from '@/components/ui/matrix'
+import { snapshotStatus } from '@/lib/monitoring'
 import { useSystemMonitoring } from '@/astryx/data/monitoring'
 
 type Coverage = CellState | 'unknown'
@@ -28,7 +29,7 @@ const STATE: Record<string, { word: string; color: 'green' | 'blue' | 'orange' |
   attested: { word: 'Attested', color: 'green' },
   estimated: { word: 'Estimated', color: 'blue' },
   stale: { word: 'Out of date', color: 'orange' },
-  fails: { word: 'Drifting', color: 'red' },
+  fails: { word: 'Outside thresholds', color: 'red' },
   open: { word: 'No current gate evidence', color: 'default' },
 }
 
@@ -69,7 +70,7 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
               Worst attribute drift <b>{worst == null ? 'not scored' : worst.toFixed(3)}</b>
             </span>
             <span>
-              Checks <b>{latest.allChecksPass == null ? 'not scored' : latest.allChecksPass ? 'all pass' : 'some fail'}</b>
+              <b>{snapshotStatus(latest.driftStatus, latest.allChecksPass)}</b>
             </span>
           </>
         ) : (
@@ -84,7 +85,11 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
           </span>
         )}
       </div>
-      <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}#operate`} />
+      <VStack gap={1}>
+        <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}#operate`} />
+        <Button label="Cadence and CI" variant="ghost" size="sm" href={`/systems/${encodeURIComponent(id)}#watch`} />
+        <Button label="Set up Autopilot" variant="ghost" size="sm" href={`/systems/${encodeURIComponent(id)}?stage=assess#autopilot`} />
+      </VStack>
     </li>
   )
 }
@@ -123,9 +128,9 @@ export default function MonitoringPage() {
         <HStack gap={3} justify="between" align="start" wrap="wrap">
           <VStack gap={1}>
             <Heading level={1}>Monitoring</Heading>
-            <Text color="secondary">Is each active registered system still behaving the way it was released? Uploaded snapshots are compared against a baseline on a schedule.</Text>
+            <Text color="secondary">Run a fairness test to establish a baseline. Upload snapshots manually, schedule them in CI or connect a monitoring source in Autopilot. The expected cadence controls when evidence becomes stale.</Text>
           </VStack>
-          <Button label="Scheduled compliance checks" href="/compliance-automation" />
+          <Button label="Schedule compliance reports" variant="secondary" href="/compliance-automation" />
         </HStack>
 
         {registryError && <Banner status="error" title="The system register could not load" description={registryError} endContent={<Button label="Retry register" size="sm" onClick={() => void refreshSystems()} />} />}
@@ -157,7 +162,7 @@ export default function MonitoringPage() {
                 </li>
                 <li className="bad">
                   <b>{count('fails')}</b>
-                  <span>Drifting</span>
+                  <span>Outside thresholds</span>
                 </li>
                 <li>
                   <b>{count('unknown')}</b>

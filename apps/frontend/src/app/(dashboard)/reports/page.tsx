@@ -144,7 +144,7 @@ function ReportsHub() {
               {shown?.framework.name ? (
                 <>Framework: {shown.framework.name}</>
               ) : shown ? (
-                <>No framework followed. <Link href="/plan">Choose one in your plan</Link></>
+                <>No framework followed. <Link href="/plan">Choose one in Team tasks</Link></>
               ) : (
                 'Reading the record'
               )}

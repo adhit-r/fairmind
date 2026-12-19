@@ -34,9 +34,9 @@ const MARKETS: Array<{ key: Market; label: string }> = [
 
 const isTier = (t: string | null | undefined): t is Tier => !!t && (TIERS as string[]).includes(t)
 
-function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+function Toggle({ id, on, onClick, children }: { id?: string; on: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-pressed={on} onClick={onClick} className={cn(chip(on), 'px-3.5 py-1.5')}>
+    <button id={id} type="button" aria-pressed={on} onClick={onClick} className={cn(chip(on), 'px-3.5 py-1.5')}>
       {children}
     </button>
   )
@@ -49,6 +49,10 @@ function Question({ legend, children }: { legend: string; children: ReactNode })
       <div className="flex flex-wrap gap-1.5">{children}</div>
     </fieldset>
   )
+}
+
+export type RegistrationDraft = ApplicabilityDraft & {
+  missing: { id: string; label: string }[]
 }
 
 /**
@@ -73,7 +77,7 @@ export function ApplicabilityForm({
   submitLabel?: string
   onSubmit?: (body: ApplicabilityConfirmBody) => Promise<void>
   onCancel?: () => void
-  onChange?: (draft: ApplicabilityDraft) => void
+  onChange?: (draft: RegistrationDraft) => void
   autoFocus?: boolean
 }) {
   const ids = useId()
@@ -127,8 +131,19 @@ export function ApplicabilityForm({
   )
 
   useEffect(() => {
-    onChange?.(draft)
-  }, [draft, onChange])
+    if (!onChange) return
+    const missing: RegistrationDraft['missing'] = []
+    if (!failed && suggestion) {
+      if (!answers.use) missing.push({ id: `${ids}-use`, label: 'Choose what the system does' })
+      if (answers.decidesAboutPeople === null) {
+        missing.push({ id: `${ids}-people`, label: 'Answer the question about decisions affecting people' })
+      }
+      if (draft.needsReason && reason.trim().length < MIN_REASON) {
+        missing.push({ id: `${ids}-reason`, label: `Explain the change in at least ${MIN_REASON} characters` })
+      }
+    }
+    onChange({ ...draft, missing })
+  }, [draft, onChange, ids, failed, suggestion, answers, reason])
 
   const set = (patch: Partial<ApplicabilityAnswers>) => setAnswers((a) => ({ ...a, ...patch }))
   const toggleMarket = (m: Market) => set({ markets: answers.markets.includes(m) ? answers.markets.filter((x) => x !== m) : [...answers.markets, m] })
@@ -175,7 +190,7 @@ export function ApplicabilityForm({
       </div>
 
       <Question legend="Does it make or shape decisions about individual people?">
-        <Toggle on={answers.decidesAboutPeople === true} onClick={() => set({ decidesAboutPeople: true })}>Yes</Toggle>
+        <Toggle id={`${ids}-people`} on={answers.decidesAboutPeople === true} onClick={() => set({ decidesAboutPeople: true })}>Yes</Toggle>
         <Toggle on={answers.decidesAboutPeople === false} onClick={() => set({ decidesAboutPeople: false, humanReview: null })}>No</Toggle>
       </Question>
 

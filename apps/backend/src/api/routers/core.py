@@ -370,7 +370,7 @@ async def get_metrics_summary(m: OrgMembership = Depends(org_claim)):
         logger.error(f"Error fetching metrics summary: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/models")
+@router.post("/models", summary="Register model metadata only")
 async def create_model(
     name: str = Form(...),
     description: str = Form(...),
@@ -380,7 +380,7 @@ async def create_model(
     current_user: TokenData = Depends(require_permission(Permissions.MODEL_WRITE)),
     m: OrgMembership = Depends(org_mutator),
 ):
-    """Create a new model in the caller's organisation with database storage and cache invalidation"""
+    """Register metadata in the caller's organisation. The generated file path is a label. This handler does not store model bytes."""
     try:
         # Validate file size
         if file.size > 100 * 1024 * 1024:  # 100MB limit
@@ -443,14 +443,14 @@ async def create_model(
         logger.error(f"Error creating model: {e}")
         raise HTTPException(status_code=500, detail="Failed to create model")
 
-@router.post("/datasets")
+@router.post("/datasets", summary="Register dataset metadata only")
 async def create_dataset(
     name: str = Form(...),
     description: str = Form(...),
     file: UploadFile = File(...),
     m: OrgMembership = Depends(org_mutator),
 ):
-    """Create a new dataset in the caller's organisation"""
+    """Register metadata only. To store CSV or Parquet bytes, use POST /api/v1/datasets/upload where enabled."""
     try:
         dataset_id = str(uuid.uuid4())
         file_path = f"/datasets/{dataset_id}_{file.filename}"

@@ -2,9 +2,8 @@
 
 import '@/astryx/pages/systems.css'
 import { Suspense, useMemo, useState } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useSearchParams } from 'next/navigation'
 import { Bot, Box, Check, MessageSquare, Search, X } from 'lucide-react'
-import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -16,9 +15,10 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
-import { useIntegrations, type DiscoveredAsset } from '@/lib/api/hooks/useIntegrations'
+import { useOrgResource } from '@/lib/api/hooks/usePacks'
+import { waitingHref } from '@/astryx/data/review'
 import { checkCell } from '@/components/ui/matrix'
-import { KIND_LABEL, SOURCE_LABEL } from '@/astryx/data/discovery'
+import { KIND_LABEL, SOURCE_LABEL, type DiscoveredAsset } from '@/astryx/data/discovery'
 
 const HAND = 'hand'
 const SHOW = 4
@@ -57,17 +57,14 @@ type Item =
   | { type: 'system'; id: string; name: string; source: string; kind?: string; system: AISystemSummary; gate?: EstateGate }
 
 function Lanes() {
-  const router = useRouter()
   const params = useSearchParams()
   const stage = params.get('stage')
   const { systems, loading: sysLoading, error: sysError, refreshSystems } = useSystemContext()
   const gates = useEstateGates()
-  const integ = useIntegrations()
+  const sightings = useOrgResource<DiscoveredAsset[]>('/api/v1/integrations/discovered?status=new')
   const [query, setQuery] = useState('')
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
-  const [busy, setBusy] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
 
   const items = useMemo<Array<Item & { column: Column }>>(() => {
     const byId = new Map((gates.data ?? []).map((g) => [g.systemId, g]))
@@ -81,13 +78,13 @@ function Lanes() {
         const column: Column = gate?.approvalStatus === 'approved' ? 'approved' : 'registered'
         return { type: 'system' as const, id: s.id, name: s.name, source: src, kind, system: s, gate, column }
       })
-    const found = integ.discovered
+    const found = (Array.isArray(sightings.data) ? sightings.data : [])
       .filter((a) => a.status === 'new' && (!stage || a.suggestedStage === stage))
       .map((a) => ({ type: 'found' as const, id: a.id, name: a.name, source: a.source, kind: a.kind, asset: a, column: 'found' as Column }))
     const q = query.trim().toLowerCase()
     const all = [...found, ...registered]
     return q ? all.filter((i) => `${i.name} ${SOURCE_LABEL[i.source] ?? i.source} ${i.kind ? KIND_LABEL[i.kind] ?? '' : ''}`.toLowerCase().includes(q)) : all
-  }, [systems, gates.data, integ.discovered, stage, query])
+  }, [systems, gates.data, sightings.data, stage, query])
 
   const sources = useMemo(() => {
     const seen = Array.from(new Set(items.map((i) => i.source)))
@@ -100,7 +97,7 @@ function Lanes() {
   const count = (c: Column) => items.filter((i) => i.column === c).length
   const srcLabel = (s: string) => (s === HAND ? 'Added by hand' : SOURCE_LABEL[s] ?? s)
 
-  if ((sysLoading && systems.length === 0) || (integ.loading && !integ.error)) {
+  if ((sysLoading && systems.length === 0) || (sightings.loading && !sightings.data)) {
     return (
       <VStack gap={2} aria-busy="true">
         {[0, 1, 2, 3].map((i) => (
@@ -109,7 +106,7 @@ function Lanes() {
       </VStack>
     )
   }
-  const loadError = sysError ?? integ.error ?? gates.error
+  const loadError = sysError ?? sightings.error ?? gates.error ?? (!Array.isArray(sightings.data) ? 'Discovery returned an unreadable source inventory.' : null)
   if (loadError) {
     return (
       <EmptyState
@@ -121,7 +118,7 @@ function Lanes() {
             onClick={() => {
               void refreshSystems()
               gates.reload()
-              void integ.refresh()
+              sightings.reload()
             }}
           />
         }
@@ -141,32 +138,6 @@ function Lanes() {
         }
       />
     )
-  }
-
-  async function register(asset: DiscoveredAsset) {
-    setBusy(true)
-    setActionError(null)
-    try {
-      const out = await integ.promote(asset.id)
-      await refreshSystems()
-      router.push(`/systems/${encodeURIComponent(out.systemId)}`)
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : 'Could not register it')
-    } finally {
-      setBusy(false)
-    }
-  }
-  async function ignore(asset: DiscoveredAsset) {
-    setBusy(true)
-    setActionError(null)
-    try {
-      await integ.ignore(asset.id)
-      setOpenKey(null)
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : 'Could not ignore it')
-    } finally {
-      setBusy(false)
-    }
   }
 
   return (
@@ -246,7 +217,7 @@ function Lanes() {
         </details>
       )}
 
-      <Drawer isOpen={sel !== null} onOpenChange={(o) => { if (!o) { setOpenKey(null); setActionError(null) } }} label={sel?.name ?? 'System'} width={460} padding={5}>
+      <Drawer isOpen={sel !== null} onOpenChange={(o) => { if (!o) setOpenKey(null) }} label={sel?.name ?? 'System'} width={460} padding={5}>
         {sel && (
           <VStack gap={5}>
             <VStack gap={2} align="start">
@@ -275,11 +246,10 @@ function Lanes() {
                 </>
               )}
             </MetadataList>
-            {actionError && <Banner status="error" title="That did not work" description={actionError} />}
             {sel.type === 'found' ? (
               <VStack gap={2}>
-                <Button variant="primary" label="Register it" isDisabled={busy} onClick={() => register(sel.asset)} />
-                <Button label="Ignore" isDisabled={busy} onClick={() => ignore(sel.asset)} />
+                <Text color="secondary">Review matching sightings together. You can link an existing system, register a new one or ignore the group.</Text>
+                <Button variant="primary" label="Review in Discovery" href={waitingHref(sel.source, sel.id)} />
               </VStack>
             ) : (
               <Button variant="primary" label="Open the system file" href={`/systems/${encodeURIComponent(sel.id)}`} />

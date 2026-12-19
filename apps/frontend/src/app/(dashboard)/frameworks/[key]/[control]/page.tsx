@@ -17,6 +17,8 @@ import { CheckEvidenceLinks } from '@/components/workflow/CheckEvidenceLinks'
 import { shortFrameworkName } from '@/lib/api/hooks/useApplicability'
 import { useControls, useFrameworkSystems, type FrameworkCellCheck } from '@/lib/api/hooks/useEstate'
 import { useJourney, useJourneys } from '@/lib/api/hooks/usePacks'
+import { useTasks } from '@/lib/api/hooks/useTasks'
+import { personName, useAssignees } from '@/components/tasks/TaskForm'
 import { Glyph, STATE_LABEL, cellIndex, flatRequirements, orgState, requirementHref, type ReqState } from '../../parts'
 
 const RUN_LABEL: Record<string, string> = { queued: 'Queued', running: 'Running', waiting: 'Waiting for a person', blocked: 'Blocked', done: 'Done', failed: 'Failed' }
@@ -50,6 +52,24 @@ const Arrow = () => (
     </svg>
   </div>
 )
+
+function RequirementOwners({ system, requirement }: { system: string; requirement: string }) {
+  const tasks = useTasks({ status: 'open', subject_type: 'requirement', system_id: system })
+  const people = useAssignees()
+  const matching = (tasks.data?.tasks ?? []).filter((t) => t.systemId === system && t.subject.id === requirement)
+  if (tasks.error) return <Text type="supporting">Task owners unavailable</Text>
+  if (!matching.length) return null
+  return (
+    <HStack gap={2} wrap="wrap">
+      {matching.map((t) => {
+        const member = people.members.find((m) => m.user_id === t.assigneeUserId)
+        const owner = t.assigneeAgent ? people.agents.find((a) => a.key === t.assigneeAgent)?.name ?? 'Agent'
+          : member ? personName(member) : t.assigneeUserId ? 'Team member' : 'Unassigned'
+        return <Link className="fx-chip" key={t.id} href={`/plan?task=${encodeURIComponent(t.id)}`}>Task owner · {owner}</Link>
+      })}
+    </HStack>
+  )
+}
 
 function Trace() {
   const params = useParams<{ key: string; control: string }>()
@@ -152,6 +172,7 @@ function Trace() {
             {next && <Button variant="secondary" label={`Next: ${next.control}`} href={requirementHref(key, next.control, keep)} />}
           </HStack>
         </HStack>
+        {system && <RequirementOwners system={system.id} requirement={req.key} />}
         {systems.length > 0 ? (
           <nav className="fx-chips" aria-label="AI system">
             <Text type="supporting">For</Text>

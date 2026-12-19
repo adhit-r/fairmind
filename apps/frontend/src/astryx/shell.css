@@ -102,6 +102,10 @@
 .fm-main:focus { outline: none; }
 .fm-demo-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 12px 24px 0; padding: 10px 16px; border: 1px solid var(--color-border); border-radius: var(--radius-element); background: var(--color-background-muted); }
 .fm-demo-notice a { font-weight: 600; color: var(--color-text-primary); }
+.fm-demo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.fm-demo-practice { flex: 1 0 100%; display: grid; gap: 10px; border-top: 1px solid var(--color-border); padding: 16px 0 6px; }
+.fm-demo-practice > * { max-width: 72ch; }
+.fm-demo-practice [role="status"]:not(:empty) { display: grid; gap: 6px; border-left: 3px solid var(--fm-ink); padding-left: 12px; }
 .fm-search-row { display: flex; align-items: center; gap: 6px; }
 .fm-search-row > :first-child { flex: 1 1 auto; min-width: 0; }
 .fm-help { display: flex; flex-direction: column; gap: 14px; padding: 4px 16px 16px; }
