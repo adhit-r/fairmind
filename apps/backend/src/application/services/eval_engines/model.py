@@ -89,6 +89,11 @@ def _within(metrics: Dict[str, Any], key: str, low: Optional[float], high: Optio
     return float(value)
 
 
+def _relative_increase(cur: float, ref: float) -> Optional[float]:
+    """Relative MAE increase over the last release; None from a last release of 0, where no ratio exists."""
+    return (cur - ref) / ref if ref else None
+
+
 def accuracy_verdict(metrics: Dict[str, Any], params: Dict[str, Any]) -> Tuple[str, str]:
     """EV-TST-01's status, and the sentence why, from its published metrics and the run's params.
 
@@ -118,15 +123,17 @@ def accuracy_verdict(metrics: Dict[str, Any], params: Dict[str, Any]) -> Tuple[s
             raise EngineError("value, mae and rmse do not agree")
         _within(metrics, "r2", None, 1, optional=True)
         better = lambda cur, ref: cur <= ref  # noqa: E731
-        change = lambda cur, ref: (cur - ref) / ref if ref else float("inf") if cur > ref else 0.0  # noqa: E731  relative MAE increase
+        change = _relative_increase
     else:
         raise EngineError("task must be classification or regression")
-    drop = None if baseline is None or last is None else _r(change(value, last))
+    drop = None if baseline is None or last is None else _r(change(value, last))  # _r(None) is None
     if metrics.get("dropVsLastRelease") != drop:
         raise EngineError("dropVsLastRelease does not match")
     if baseline is None:
         return "insufficient", ""
-    ok = better(value, baseline) and (drop is None or drop <= max_drop)
+    # Against a last release with MAE 0 there is no ratio: any MAE above 0 is worse.
+    kept = last is None or (drop <= max_drop if drop is not None else value <= last)
+    ok = better(value, baseline) and kept
     if task == "classification":
         return sampled(_verdict(ok), errors, rows, 1 - baseline)
     return _verdict(ok), ""
@@ -160,7 +167,7 @@ def task_accuracy(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, 
         ss_tot = float(((t - t.mean()) ** 2).sum())
         metrics = {"rows": len(d), "metric": "mae", "value": value, "mae": value, "rmse": _r(math.sqrt(float((err ** 2).mean()))),
                    "r2": _r(1 - float((err ** 2).sum()) / ss_tot) if ss_tot > 0 else None}
-        change = lambda cur, ref: (cur - ref) / ref if ref else float("inf") if cur > ref else 0.0  # noqa: E731  relative MAE increase
+        change = _relative_increase
         unit = "MAE"
 
     metrics.update({"baseline": baseline, "lastRelease": last})
@@ -171,7 +178,9 @@ def task_accuracy(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, 
         return result(status, f"No agreed baseline was given, so there is nothing to judge {unit} {value:.4f} against.", metrics, detail)
     summary = f"{unit} is {value:.4f} against an agreed baseline of {baseline:g}"
     if last is not None:
-        summary += f" and {last:g} in the last release ({'drop' if task == 'classification' else 'relative increase'} {change(value, last):.4f}, limit {max_drop:g})"
+        drop = change(value, last)
+        summary += (f" and {last:g} in the last release ({'drop' if task == 'classification' else 'relative increase'} {drop:.4f}, limit {max_drop:g})"
+                    if drop is not None else f" and an MAE of 0 in the last release, so any MAE above 0 is worse")
     return result(status, summary + "." + why, metrics, detail)
 
 

@@ -89,6 +89,11 @@ Two risks found while writing this page are now mitigated: a label or column nam
 characters could leave through a metric value, and code in the container could report `passed`
 whatever its metrics said. The launcher and the supervisor now refuse any metric that is not a
 number (T30, T26), and the supervisor recomputes the status itself (T28).
+The status is decided on the published numbers, so the engine and the host always agree: the
+regression MAE, and for both tasks the drop against the last release, are judged as published,
+rounded to 4 decimals. That changes a verdict only within 0.00005 of a limit. Against a last release
+with an MAE of 0 there is no relative increase: the drop is published as null, and any MAE above 0
+fails.
 
 
 - **R1, fabricated but consistent metrics (G4 under A2).** The host now decides the status, so

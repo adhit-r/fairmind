@@ -106,3 +106,19 @@ def test_refuses_sparse_members_before_expanding_them():
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert caught.value.code == "input_invalid" and peak < 4 * 1024 * 1024
+
+
+@pytest.mark.parametrize("csv, status", [(b"y_true,y_pred\n" + b"1,1.5\n2,2\n" * 20, "failed"),
+                                         (b"y_true,y_pred\n" + b"1,1\n2,2\n" * 20, "passed")])
+def test_a_perfect_last_release_gives_a_verdict_the_supervisor_accepts(csv, status):
+    # Before: the relative increase from an MAE of 0 was inf, which the line cannot carry (engine_failed).
+    from src.application.evaluation_worker_adapters import ADAPTERS
+    from src.infrastructure.sandbox import parse_runner_output
+    from src.infrastructure.sandbox.launcher import SandboxResult
+    from src.infrastructure.worker.supervisor import Supervisor
+
+    params = {"task": "regression", "baseline": 1.0, "last_release": 0}
+    line = runner._line(runner.evaluate(tar(*ok({"v": 1, "engine": "EV-TST-01", "params": params}, csv))))
+    result = SandboxResult("completed", parse_runner_output(line))
+    assert result.output["status"] == status and result.output["metrics"]["dropVsLastRelease"] is None
+    assert Supervisor._result(None, ADAPTERS[("ev-tst-01", "1.0.0")], result, params)["evidenceResultStatus"] == status
