@@ -30,6 +30,10 @@ FRAMEWORK_KEYS = {
     "IEEE_7000": "IEEEAI",
 }
 GateReader = Callable[[Session, str, str], dict]
+# A failed delivery backs off from 5 minutes, doubling up to 6 hours; after MAX_DELIVERY_ATTEMPTS it stops and stays
+# recorded as failed. A schedule whose reports cannot be generated is tried again after SCHEDULE_RETRY.
+DELIVERY_RETRY, DELIVERY_RETRY_MAX, MAX_DELIVERY_ATTEMPTS = timedelta(minutes=5), timedelta(hours=6), 12
+SCHEDULE_RETRY = timedelta(hours=1)
 
 
 class ComplianceAutomationService:
@@ -189,6 +193,12 @@ class ComplianceAutomationService:
                     path.unlink(missing_ok=True)
                 except OSError:
                     logger.exception("Could not remove incomplete compliance report %s", path)
+            if due_at:  # a scheduled run that fails waits SCHEDULE_RETRY instead of failing again on every sweep
+                try:
+                    with db_manager.get_session() as db:
+                        db.query(ComplianceSchedule).filter_by(id=schedule_id).update({"next_run": now + SCHEDULE_RETRY})
+                except Exception:
+                    logger.exception("Could not postpone compliance schedule %s", schedule_id)
             return
         for job_id in pending:
             await self._deliver(job_id, now)
@@ -204,7 +214,10 @@ class ComplianceAutomationService:
                 if not job:
                     return
                 payload = json.loads(job.payload_json)
+                if payload.get("failed_at"):  # gave up; kept as the record of a delivery that never went out
+                    return
                 retry_at = payload.pop("retry_at", None)
+                attempts = payload.pop("attempts", 0)
                 if retry_at and datetime.fromisoformat(retry_at) > now:
                     return
                 # Respect cancellation and recipient changes, including while the provider was down.
@@ -222,11 +235,16 @@ class ComplianceAutomationService:
                     return
                 if await compliance_notifier.notify_report_ready(**payload):
                     db.delete(job)
-                else:
-                    job.updated_at = now.isoformat()
-                    payload["retry_at"] = (now + timedelta(minutes=5)).isoformat()
-                    job.payload_json = json.dumps(payload)
-                    logger.warning("Compliance report %s delivery remains pending", report_id)
+                    return
+                attempts += 1
+                job.updated_at = now.isoformat()
+                if attempts >= MAX_DELIVERY_ATTEMPTS:
+                    job.payload_json = json.dumps({**payload, "attempts": attempts, "failed_at": now.isoformat()})
+                    logger.error("Compliance report %s was not delivered after %d attempts; giving up", report_id, attempts)
+                    return
+                wait = min(DELIVERY_RETRY * 2 ** (attempts - 1), DELIVERY_RETRY_MAX)
+                job.payload_json = json.dumps({**payload, "attempts": attempts, "retry_at": (now + wait).isoformat()})
+                logger.warning("Compliance report %s delivery remains pending (attempt %d)", report_id, attempts)
         except Exception:
             logger.exception("Could not deliver compliance notification %s", job_id)
 

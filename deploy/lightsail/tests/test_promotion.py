@@ -29,6 +29,8 @@ class PromotionTests(unittest.TestCase):
         self.output = self.root / "release"
         for cmd, body in {
             "gh": """
+[ ! -f flaky ] || { rm flaky; exit 7; }
+[ ! -f down ] || exit 7
 case "$*" in
     *workflows/tests.yml/runs*) cat tests.json;;
     *workflows/e2e-tests.yml/runs*) cat e2e.json; [ ! -f retry.json ] || mv retry.json e2e.json;;
@@ -98,5 +100,15 @@ esac
         self.assertNotEqual(self.publish().returncode, 0)
         self.env["FRONTEND_DIGEST"] = FRONTEND
         (self.root / "tests.json").write_text('{"workflow_runs": []}')
+        self.assertNotEqual(self.publish().returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_an_api_error_is_retried_and_never_promotes_alone(self):
+        (self.root / "flaky").touch()
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.output.exists())
+        self.output.unlink()
+        (self.root / "down").touch()
         self.assertNotEqual(self.publish().returncode, 0)
         self.assertFalse(self.output.exists())

@@ -23,7 +23,7 @@ const SYSTEM_A = systemFileScopeKey('org-1', 'system-a')
 const SYSTEM_B = systemFileScopeKey('org-1', 'system-b')
 const SYSTEM_A_OTHER_ORG = systemFileScopeKey('org-2', 'system-a')
 
-/** Every governance GET answers with an empty success, except the system record, which waits until released. */
+/** The system record waits until released. Only system A has a recorded policy evaluation. */
 function harness(initialKey: string) {
   let state: SystemFileState = enterSystemFileScope({ scopeKey: '', value: null as never }, initialKey)
   const systems = new Map<string, ReturnType<typeof deferred<ApiResponse<unknown>>>>()
@@ -39,6 +39,7 @@ function harness(initialKey: string) {
     const gate = bare.match(/\/gate\/([^/]+)\/latest$/)
     if (gate) {
       gatePath = path
+      if (gate[1] === 'system-b') return Promise.resolve({ success: true, data: null as T })
       return Promise.resolve({
         success: true,
         data: {
@@ -126,6 +127,25 @@ describe('system file scope', () => {
     assert.equal(view.file.policyGate?.blocking.length, 1)
     assert.equal(view.file.policyGate?.blocking[0].ruleTitle, 'MFA required')
     assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-a/latest?org_id=org-1')
+    assert.equal(view.loading, false)
+  })
+
+  test('empty policy history clears the previous system’s result without reporting a pass', async () => {
+    const h = harness(SYSTEM_A)
+    const first = h.load('system-a', 'org-1', SYSTEM_A)
+    h.release('system-a')
+    await first
+    assert.equal(viewSystemFile(h.state, SYSTEM_A).file.policyGate?.allowed, false)
+
+    h.enter(SYSTEM_B)
+    const second = h.load('system-b', 'org-1', SYSTEM_B)
+    h.release('system-b')
+    await second
+    const view = viewSystemFile(h.state, SYSTEM_B)
+    assert.equal(h.gatePath, '/api/v1/ai-governance/organizations/org-1/policies/gate/system-b/latest?org_id=org-1')
+    assert.equal(view.file.system?.id, 'system-b')
+    assert.equal(view.file.policyGate, null)
+    assert.equal(view.error, null)
     assert.equal(view.loading, false)
   })
 

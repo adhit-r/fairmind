@@ -73,7 +73,8 @@ export async function installGridFixtures(page: Page, fwSystems: unknown = frame
     if (path === '/api/v1/organizations') return json(route, { organizations: [{ id: 'org-1', name: 'Grid org', slug: 'grid-org', owner_id: 'user-1', created_at: '2026-01-01T00:00:00Z', role: 'admin' }] })
     if (path === '/api/v1/plan') return json(route, { discovery: { suggested: [] } })
     if (path === '/api/v1/ai-governance/systems') return json(route, systems)
-    // No policy evaluation is stored for these systems; the [] fallback is not a gate.
+    // The system exists but has no recorded policy evaluation.
+    if (systems.some((s) => path === `/api/v1/ai-governance/organizations/org-1/policies/gate/${s.id}/latest`)) return json(route, null)
     if (path.includes('/policies/gate/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"Not found"}' })
     if (path === '/api/v1/ai-governance/estate/gates') return json(route, gridGates)
     if (path === '/api/v1/ai-governance/estate/frameworks') {

@@ -498,8 +498,8 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
   const q = `system_id=${encodeURIComponent(systemId)}`
   // The policy gate is a read of the latest stored evaluation: no run is recorded.
   const policyGateRequest = orgId
-    ? get<PolicyGate>(API_ENDPOINTS.aiGovernance.policyGate(orgId, systemId))
-    : Promise.resolve({ success: false, error: 'no organization' } as ApiResponse<PolicyGate>)
+    ? get<PolicyGate | null>(API_ENDPOINTS.aiGovernance.policyGate(orgId, systemId))
+    : Promise.resolve<ApiResponse<PolicyGate | null>>({ success: false, error: 'no organization' })
   const [evidence, approval, remediation, risks, reports, gate, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, liveRuns] = await Promise.all([
     get<EvidenceSummary>(`${GOV}/evidence/${systemId}/summary`),
     approvalRead,

@@ -639,6 +639,9 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
     if (path === `/api/v1/ai-governance/systems/${system.id}`) return fulfillJson(route, system)
     if (path.startsWith(`/api/v1/ai-governance/systems/${system.id}/`)) return fulfillJson(route, { detail: 'Not found' }, 404)
     if (path === `/api/v1/packs/ai-systems/${system.id}/traces/summary`) return fulfillJson(route, null)
+    if ([system, secondSystem].some((s) => path === `/api/v1/ai-governance/organizations/${organization.id}/policies/gate/${s.id}/latest`)) {
+      return fulfillJson(route, null)
+    }
     if (
       path.startsWith(`/api/v1/ai-governance/evidence/${system.id}/`)
       || path === '/api/v1/ai-governance/remediation'
