@@ -109,6 +109,11 @@ def create_pack(
     unknown = [f for f in body.frameworks if f not in known]
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown frameworks: {', '.join(unknown)}")
+    # The scope dependency may have opened a read transaction to resolve membership.
+    # Start a fresh snapshot before checking access or reading any gate, finding or
+    # decision, so a concurrent verification cannot split one pack across revisions.
+    db.rollback()
+    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     system_ids = list(dict.fromkeys(body.system_ids))
     systems = []
     for system_id in system_ids:

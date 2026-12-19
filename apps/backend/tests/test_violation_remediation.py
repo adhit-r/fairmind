@@ -11,7 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from config.migration_integrity import bind_postgresql_engine_search_path
 from database.models import ComplianceViolation
+from src.application.services import evidence_pack_service
 from src.application.services.evidence_pack_service import verify_manifest
 from tests.test_engine_runs_api import _run
 from tests.test_packs_routes import _org, _system, no_rate_limit  # noqa: F401
@@ -255,6 +257,34 @@ def test_pack_keeps_manual_verification_separate_from_legacy_tasks_and_freezes_e
     assert viewer.get(url + "/download").json() == before
 
 
+@pytest.mark.parametrize("schema_binding", [False, True], ids=["default", "assurance"])
+def test_pack_keeps_one_snapshot_when_verification_commits_after_reading_findings(case, monkeypatch, schema_binding):
+    owner, viewer, body, engine = case
+    if schema_binding:
+        bind_postgresql_engine_search_path(engine, "public")
+    system = body["system_id"]
+    link = owner.post(PATH + "/remediation", json=body).json()["remediation"]
+    assert viewer.patch("/api/v1/tasks/" + link["task_id"], json={"status": "done"}).status_code == 200
+    read_risks = evidence_pack_service._risks
+
+    def verify_after_read(db, system_id, entries):
+        risks = read_risks(db, system_id, entries)
+        # Separate requests commit the decision between the risk and remediation queries.
+        risk = "/api/v1/ai-governance/risks/" + link["finding_id"]
+        assert owner.patch(risk, json={"status": "mitigated", "rationale": NOTE}).status_code == 200
+        assert owner.post(PATH + "/verify", json={"task_id": link["task_id"], "note": NOTE}).json()["resolved"]
+        return risks
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_pack_service, "_risks", verify_after_read)
+        _, _, [pending] = _pack(owner, system)
+    assert pending["finding_status"] == "open" and pending["violation_status"] == "in_remediation"
+    assert pending["verification_note"] is None
+    _, _, [reviewed] = _pack(owner, system)
+    assert reviewed["finding_status"] == "mitigated" and reviewed["violation_status"] == "resolved"
+    assert reviewed["verification_note"] == NOTE
+
+
 @pytest.fixture
 def passing_retest(case):
     owner, viewer, body, engine = case
@@ -376,4 +406,17 @@ def test_pack_rejects_changed_retest_content_even_when_the_id_and_passing_status
         assert content["status"] == "passed"
         content["summary"] = "Revised after verification."
         db.execute(text("UPDATE governance_evidence SET content_json=:data WHERE id=:id"), {**params, "data": json.dumps(content)})
+    _assert_export_refused(owner, system)
+
+
+@pytest.mark.parametrize("days", [-1, 1], ids=["before-assignment", "after-verification"])
+def test_pack_rejects_retest_evidence_dated_differently_from_its_run(passing_retest, days):
+    owner, system, verify, engine = passing_retest
+    assert owner.post(PATH + "/verify", json=verify).json()["resolved"]
+    with engine.begin() as db:
+        params = {"id": verify["retest_evidence_id"]}
+        run_at = db.scalar(text("SELECT created_at FROM governance_evidence_runs WHERE evidence_id=:id"), params)
+        assert db.scalar(text("SELECT created_at FROM governance_evidence WHERE id=:id"), params) == run_at
+        changed = datetime.fromisoformat(run_at) + timedelta(days=days)
+        db.execute(text("UPDATE governance_evidence SET created_at=:at WHERE id=:id"), {**params, "at": changed.isoformat()})
     _assert_export_refused(owner, system)

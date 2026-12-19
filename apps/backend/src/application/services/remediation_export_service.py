@@ -11,10 +11,7 @@ from database.governance_models import GovernanceEvidence, GovernanceEvidenceRun
 from database.models import AuditLog, ComplianceViolation
 from src.application.services.fairness_run_service import proof_status
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA
-
-NAMESPACE = "compliance.violation.remediation"
-_ASSIGNED = "compliance.remediation_assigned"
-_VERIFIED = "compliance.violation_verified"
+from src.application.services.remediation_records import NAMESPACE, REMEDIATION_ASSIGNED, VIOLATION_LINKED, VIOLATION_VERIFIED
 
 
 class RemediationExportError(ValueError):
@@ -42,6 +39,8 @@ def _check_retest(link, record, run, entry, verified_at):
     if not (
         run.system_id == link["system_id"] and run.source_identifier == link["evaluation_id"]
         and run.result == "passed" and record.created_at < run.created_at <= record.updated_at
+        # Catalogue collection writes the evidence and run with one UTC timestamp.
+        and entry["createdAt"] == run.created_at
         and run.content_hash == hashlib.sha256(entry["content"].encode()).hexdigest()
         and entry["type"] == "evaluation_run" and entry["source"] == "fairmind.eval_engines"
         and content.get("evaluationId") == link["evaluation_id"]
@@ -51,8 +50,8 @@ def _check_retest(link, record, run, entry, verified_at):
 
 
 def _row(record, link, violation, task, risk, audit, run, entry):
-    assignment = audit.get((record.record_key, _ASSIGNED))
-    review = audit.get((record.record_key, _VERIFIED))
+    assignment = audit.get((record.record_key, REMEDIATION_ASSIGNED))
+    review = audit.get((record.record_key, VIOLATION_VERIFIED))
     if not (
         violation and task and risk and task.subject_type == "finding"
         and task.system_id == link["system_id"] and task.subject_id == risk["id"]
@@ -95,16 +94,16 @@ def append_violation_remediation(db: Session, org_id: str, systems: list[dict]) 
     # Start independently from both ends so a missing link or deleted task cannot silently drop work.
     events = db.execute(select(OrgTask, OrgTaskEvent.detail_json).join(OrgTaskEvent, OrgTaskEvent.task_id == OrgTask.id).where(
         OrgTask.org_id == org_id, OrgTask.system_id.in_(selected), OrgTaskEvent.org_id == org_id,
-        OrgTaskEvent.kind == "violation_linked",
+        OrgTaskEvent.kind == VIOLATION_LINKED,
     ))
     tasks = {task.id: (task, _object(detail).get("violationId")) for task, detail in events}
     audit = {(row.resource_id, row.action): row.details for row in db.execute(
         select(AuditLog.resource_id, AuditLog.action, AuditLog.details).where(
             AuditLog.org_id == org_id, AuditLog.resource_type == "compliance_violation",
-            AuditLog.action.in_([_ASSIGNED, _VERIFIED]), AuditLog.details["system_id"].as_string().in_(selected),
+            AuditLog.action.in_([REMEDIATION_ASSIGNED, VIOLATION_VERIFIED]), AuditLog.details["system_id"].as_string().in_(selected),
         )
     )}
-    assigned = {key for key, action in audit if action == _ASSIGNED}
+    assigned = {key for key, action in audit if action == REMEDIATION_ASSIGNED}
     if len(assigned) != len(tasks) or any(key not in assigned for key, _ in audit):
         raise RemediationExportError()
     if not assigned:
