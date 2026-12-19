@@ -46,7 +46,7 @@ export default function RetirePage() {
   const { id } = useParams<{ id: string }>()
   const router = useRouter()
   const file = useSystemFile(id)
-  const { systems } = useSystemContext()
+  const { systems, refreshSystems } = useSystemContext()
   const [reason, setReason] = useState<RetireReason>('replaced')
   const [replacedBy, setReplacedBy] = useState<string>('')
   const ret = useRetirement(id, reason, reason === 'replaced' ? replacedBy || undefined : undefined)
@@ -79,6 +79,7 @@ export default function RetirePage() {
     setError(null)
     try {
       await ret.retire({ reason, replacedBy: reason === 'replaced' ? replacedBy : undefined, lastDay, retainYears, confirmed, note: note.trim() || undefined })
+      await refreshSystems()
       router.push(`/systems/${id}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not retire the system')

@@ -117,7 +117,10 @@ def render_gate(gate: Dict[str, Any]) -> str:
         state = "fails" if check.get("fails") else check["state"]  # well evidenced, but the test failed
         lines.append(f"  {'x' if check.get('fails') else STATE_MARK.get(state, '?')} {check['label']:<22} {state}{conf}")
     if "approvalStatus" in gate:
-        lines.append(f"    {'Release decision':<22} {APPROVAL_WORD.get(gate['approvalStatus'], gate['approvalStatus'])}")
+        decision = APPROVAL_WORD.get(gate["approvalStatus"], gate["approvalStatus"])
+        if gate.get("retired") and gate["approvalStatus"] == "approved":
+            decision = "approved before retirement"
+        lines.append(f"    {'Release decision':<22} {decision}")
     if gate.get("reasons"):
         lines.append("")
         lines.extend(f"  {reason}" for reason in gate["reasons"])
@@ -905,8 +908,8 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--gate", action="store_true", help="exit by the release gate's verdict instead of the test's checks")
     test.set_defaults(func=cmd_test)
     for command in (gate, test):
-        command.add_argument("--allow-conditional", action="store_true", help="allow a conditional go when evaluating the gate")
-        command.add_argument("--require-approval", action="store_true", help="require an approved release decision (use --gate with test)")
+        command.add_argument("--allow-conditional", action="store_true", help="allow a conditional go without approval unless --require-approval is set")
+        command.add_argument("--require-approval", action="store_true", help="pass only an approved go or approved conditional go (use --gate with test)")
         command.add_argument("--github-output", metavar="PATH", help="append gate outputs to a GitHub Actions output file (use --gate with test)")
 
     monitor = sub.add_parser("monitor", parents=[common], help="record a monitoring snapshot from recent decisions; exit 1 on drift or disparity")

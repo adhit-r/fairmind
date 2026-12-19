@@ -97,6 +97,16 @@ def test_gate_require_approval(approval, verdict, expected, monkeypatch, capsys)
         assert "--require-approval" in capsys.readouterr().err
 
 
+def test_retired_gate_preserves_the_recorded_approval_in_json_but_blocks_release(monkeypatch):
+    body = {
+        **GATE, "systemId": "sys-1", "retired": True, "verdict": "no_go", "approvalStatus": "approved",
+        "reasons": ["This system is retired and cannot be released.", *GATE["reasons"]],
+    }
+    args = ["gate", "--system", "sys-1", "--json", "--allow-conditional", "--require-approval"]
+    code, text, _ = run_cli(args, lambda r: httpx.Response(200, json=body), monkeypatch=monkeypatch)
+    assert code == EXIT_NO_GO and json.loads(text) == body
+
+
 def test_gate_json_and_auth_errors(monkeypatch, capsys):
     code, text, _ = run_cli(["gate", "--system", "sys-1", "--json", "--api-key", "k"], lambda r: httpx.Response(200, json=GATE), monkeypatch=monkeypatch)
     assert code == EXIT_CONDITIONAL and json.loads(text)["verdict"] == "conditional_go"

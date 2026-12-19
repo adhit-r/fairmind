@@ -568,6 +568,48 @@ def test_a_rejected_release_decision_makes_the_gate_no_go():
     assert gate()["verdict"] == pending["reviewVerdict"]
 
 
+@pytest.mark.parametrize("active_verdict", ["conditional_go", "go"])
+def test_retirement_blocks_release_even_after_approval(active_verdict):
+    client = TestClient(app, client=(f"retire-{uuid.uuid4().hex[:8]}", 50000), headers=auth_headers())
+    api = "/api/v1/ai-governance"
+    ws = client.post(f"{api}/workspaces", json={"name": "Release ws", "owner": "owner"}).raise_for_status().json()
+    sid = client.post(f"{api}/systems", json={
+        "workspace_id": ws["id"], "name": "Scorer", "owner": "owner", "risk_tier": "low", "lifecycle_stage": "govern",
+    }).raise_for_status().json()["id"]
+    base = f"{api}/systems/{sid}"
+    client.post(f"{base}/attestations", json={
+        "check": "human_oversight", "statement": "A person checks every declined application.",
+    }).raise_for_status()
+    if active_verdict == "go":
+        scores = {"file": ("scores.csv", _csv(n=400, seed=11), "text/csv")}
+        columns = {"prediction": "prediction", "attributes": "gender"}
+        client.post(f"{base}/fairness-runs", files=scores, data={**columns, "outcome": "label"}).raise_for_status()
+        client.post(f"{base}/monitoring-runs", files=scores, data=columns).raise_for_status()
+    req = client.post(f"{api}/approval/system/{sid}/request", json={}).raise_for_status().json()["request"]
+    client.post(f"{api}/approval-requests/{req['id']}/decision", json={
+        "decision": "approved", "notes": "Review decisions monthly.",
+    }).raise_for_status()
+    before = client.get(f"{base}/gate").raise_for_status().json()
+    assert (before["verdict"], before["approvalStatus"]) == (active_verdict, "approved")
+    seal, = client.get(f"{base}/seals").raise_for_status().json()
+
+    client.post(f"{base}/retire", json={
+        "reason": "not_needed", "lastDay": "2026-12-01", "retainYears": 3,
+        "confirmed": ["stopped", "personal_data", "disconnected", "told"],
+    }).raise_for_status()
+    gate = client.get(f"{base}/gate").raise_for_status().json()
+    assert gate["verdict"] == "no_go" and gate["retired"]
+    assert "retired" in gate["reasons"][0]
+    assert client.get(base).json()["lifecycleSummary"]["releaseRecommendation"] == "No-Go"
+    path = gate["path"]
+    assert path["target"] is None and path["options"] == [] and path["toGo"] is None
+    assert path["ceiling"]["verdict"] == "no_go"
+    assert any(b["key"] == "retired" and not b["met"] for b in path["approvalBlockers"])
+    assert gate["approvalStatus"] == "approved" and gate["checks"] == before["checks"]
+    after, = client.get(f"{base}/seals").raise_for_status().json()
+    assert after["id"] == seal["id"] and after["gate"] == seal["gate"] and after["verification"]["status"] == "intact"
+
+
 def test_material_change_blocks_reapproval_until_reopened_check_has_fresh_evidence():
     client = TestClient(app, client=(f"renew-{uuid.uuid4().hex[:8]}", 50000), headers=auth_headers())
     api = "/api/v1/ai-governance"
