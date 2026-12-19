@@ -131,8 +131,12 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const canUpload = Boolean(selectedOrg?.permissions?.includes('evaluation:artifact:upload'))
   const canRun = Boolean(selectedOrg?.permissions?.includes('evaluation:run:create'))
   const [targets, setTargets] = useState<TargetVersion[] | null>(null)
-  const [hidden, setHidden] = useState(false)
-  const [plans, setPlans] = useState<EvaluationPlanSummary[]>([])
+  const [setupError, setSetupError] = useState<string | null>(null)
+  const [planError, setPlanError] = useState<string | null>(null)
+  const [historyFailed, setHistoryFailed] = useState(false)
+  const [scanFailed, setScanFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [plans, setPlans] = useState<EvaluationPlanSummary[] | null>(null)
   const [runs, setRuns] = useState<EvaluationRunSummary[]>([])
   const [states, setStates] = useState<Map<string, ArtifactState> | null>(null)
   const [local, setLocal] = useState<Record<string, RowState>>({})
@@ -153,7 +157,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       sha256: input.sha256,
       sizeBytes: input.sizeBytes ?? null,
       target: `${target.targetKey} ${target.version}`,
-      plans: plans.filter((plan) => plan.targetVersionId === target.id && plan.status !== 'archived').map((plan) => plan.name),
+      plans: (plans ?? []).filter((plan) => plan.targetVersionId === target.id && plan.status !== 'archived').map((plan) => plan.name),
     })))
   const digests = [...new Set(rows.map((row) => row.sha256))].slice(0, 32).join(',')
 
@@ -162,7 +166,9 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
     try {
       const found = await lookupArtifacts(orgId, digests.split(','))
       setStates(new Map(found.map((item) => [item.sha256, item])))
+      setScanFailed(false)
     } catch {
+      setScanFailed(true)
       setStates(null)
     }
   }, [orgId, digests])
@@ -170,24 +176,51 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   useEffect(() => {
     if (!UI_ENABLED || !orgId) return
     let current = true
-    fetchTargetVersions(orgId, systemId)
-      .then((value) => { if (current) setTargets(value) })
-      .catch((error) => {
-        // Off at the API, or not this person's to see: leave the system file as it was.
-        if (current && error instanceof AssuredRequestError && (error.status === 404 || error.status === 403)) setHidden(true)
-        else if (current) setTargets([])
-      })
-    fetchPlans(orgId, systemId).then((value) => { if (current) setPlans(value) }).catch(() => undefined)
+    fetchTargetVersions(orgId, systemId).then((versions) => {
+      if (current) { setTargets(versions); setSetupError(null) }
+    }).catch((error) => {
+      if (!current) return
+      const status = error instanceof AssuredRequestError ? error.status : undefined
+      setSetupError(status === 403
+        ? 'You need permission to read the sandboxed test setup. Ask an administrator for access.'
+        : status === 404
+          ? 'The sandboxed test service is unavailable for this system. Ask an administrator to check the deployment.'
+          : 'Could not load the sandboxed test setup. Try again.')
+    })
+    // Reading plans can require additional permissions. Keep declared input uploads available.
+    Promise.all([
+      fetchPlans(orgId, systemId),
+      RUN_UI_ENABLED ? fetchSuiteInputRoles(orgId) : null,
+    ]).then(([definitions, roles]) => {
+      if (!current) return
+      setPlans(definitions)
+      setSuiteRoles(roles)
+      setPlanError(null)
+    }).catch((error) => {
+      if (!current) return
+      setPlans([])
+      setPlanError(error instanceof AssuredRequestError && error.status === 403
+        ? 'You need permission to read the plans and suites. Ask an administrator for access.'
+        : 'Could not load the plans and suites.')
+    })
     if (RUN_UI_ENABLED) {
-      fetchRunSummaries(orgId, systemId).then((value) => { if (current) setRuns(value) }).catch(() => undefined)
-      fetchSuiteInputRoles(orgId).then((value) => { if (current) setSuiteRoles(value) }).catch(() => undefined)
+      fetchRunSummaries(orgId, systemId).then((value) => {
+        if (current) { setRuns(value); setHistoryFailed(false) }
+      }).catch(() => { if (current) setHistoryFailed(true) })
     }
     return () => { current = false }
-  }, [orgId, systemId])
+  }, [orgId, systemId, attempt])
 
   useEffect(() => { void loadStates() }, [loadStates])
 
-  if (!UI_ENABLED || hidden || !orgId) return null
+  if (!UI_ENABLED || !orgId) return null
+  if (setupError) return (
+    <section className="fm-card fm-sf-embed" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
+      <h2 className="text-base font-semibold">Inputs for sandboxed tests</h2>
+      <p role="alert">{setupError}</p>
+      <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry setup</button>
+    </section>
+  )
 
   const choose = async (row: InputRow, file: File | undefined) => {
     if (!file) return
@@ -217,7 +250,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
 
   const ready = rows.filter((row) => rowState(row, states, local).kind === 'admitted').length
 
-  const runnable = plans
+  const runnable = (plans ?? [])
     .filter((plan) => plan.status === 'active' && (plan.deliveryMode ?? 'fairmind_worker') === 'fairmind_worker')
     .map((plan) => {
       const roles = plan.suites?.map((suite) => suiteRoles?.get(suite.suiteVersionId))
@@ -242,7 +275,9 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
     }
     setStarted((s) => ({ ...s, ...results }))
     setStarting(false)
-    fetchRunSummaries(orgId, systemId).then(setRuns).catch(() => undefined)
+    fetchRunSummaries(orgId, systemId)
+      .then((value) => { setRuns(value); setHistoryFailed(false) })
+      .catch(() => setHistoryFailed(true))
   }
 
   return (
@@ -254,10 +289,13 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
           {rows.length > 0 && <span className="rounded-full bg-[#ebebe7] px-2 py-0.5 text-xs font-medium text-[#3c4048]">{ready} of {rows.length} ready</span>}
           <span className="ml-auto text-xs text-[var(--fm-ink3)]">CSV or JSON, up to 10 MB</span>
         </div>
+        {scanFailed && (
+          <p role="alert">Input scan status unavailable. <button type="button" className="underline" onClick={() => void loadStates()}>Retry scan status</button></p>
+        )}
         {targets === null ? (
           <div className="h-20 animate-pulse rounded-xl bg-[var(--fm-bg)] motion-reduce:animate-none" />
         ) : rows.length === 0 ? (
-          <p className="text-sm text-[var(--fm-ink2)]">No sandboxed test declares an input for this system yet.</p>
+          <p className="text-sm text-[var(--fm-ink2)]">No sandboxed test declares an input for this system yet. Ask an administrator to configure a target, suite and active plan for this system.</p>
         ) : (
           <ul className="flex flex-col gap-2.5">
             {rows.map((row) => {
@@ -279,7 +317,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                     {state.kind === 'unknown'
                       ? <span className="text-xs text-[var(--fm-ink3)]">Scan state unavailable</span>
                       : <Steps state={state} />}
-                    <span className="min-w-[120px] text-right text-xs text-[var(--fm-ink2)]">{row.plans.join(', ') || 'No plan uses it yet'}</span>
+                    <span className="min-w-[120px] text-right text-xs text-[var(--fm-ink2)]">{planError ? 'Plans unavailable' : !plans ? 'Loading plans' : row.plans.join(', ') || 'No plan uses it yet'}</span>
                   </div>
                   {(rejection || state.kind === 'rejected' || offerUpload || notes[row.key]) && (
                     <div className="flex flex-wrap items-center gap-2.5 sm:pl-[54px]">
@@ -322,9 +360,16 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
             ))}
           </ul>
         </div>
+        {planError && (
+          <p role="alert">{planError} <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry plans</button></p>
+        )}
+        {plans && !planError && rows.length > 0 && runnable.length === 0 && (
+          <p className="text-sm">No active worker plan uses these inputs. Ask an administrator to activate a plan and check its suite and target.</p>
+        )}
+        {!RUN_UI_ENABLED && <p className="text-sm">This workspace supports input setup only. Ask an administrator to enable sandboxed runs.</p>}
         {RUN_UI_ENABLED && runnable.length > 0 && (
           <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
-            <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Ready to run</span>
+            <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Plan inputs</span>
             <div aria-hidden="true" className="flex h-2.5 gap-[3px] overflow-hidden rounded-full">
               {runnable.map(({ plan, readiness }) => (
                 <span key={plan.id} className="flex-1" style={{ background: READINESS[readiness].colour }} />
@@ -381,7 +426,10 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
             )}
           </div>
         )}
-        {RUN_UI_ENABLED && runs.length > 0 && (
+        {historyFailed && (
+          <p role="alert">Recent runs unavailable. <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry loading runs</button></p>
+        )}
+        {RUN_UI_ENABLED && !historyFailed && runs.length > 0 && (
           <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
             <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Recent runs</span>
             <ul className="flex flex-col gap-1.5 text-[13px]">
@@ -389,7 +437,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                 <li key={run.id}>
                   <Link href={`/assurance/evaluations/${encodeURIComponent(run.id)}?system=${encodeURIComponent(systemId)}`} className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--fm-bg)]">
                     <span className="h-2 w-2 flex-none rounded-full" style={{ background: RUN_DOT[run.technicalStatus] ?? BLUE }} />
-                    <span className="flex-1 truncate">{plans.find((plan) => plan.id === run.planId)?.name ?? 'Evaluation run'}</span>
+                    <span className="flex-1 truncate">{plans?.find((plan) => plan.id === run.planId)?.name ?? 'Evaluation run'}</span>
                     <span className="text-xs text-[var(--fm-ink3)]">{new Date(run.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
                   </Link>
                 </li>

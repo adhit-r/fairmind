@@ -137,7 +137,8 @@ a.fx-node:hover { border-color: var(--color-text-primary); }
 .fx-grouplist li > :last-child { flex: none; }
 .fx-suggest { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
 @media (max-width: 900px) { .fx-follow { grid-template-columns: 1fr; } }
-.fx-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.fx-rk.r-excluded { background: #777e88; }
+.fx-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .fx-sbox { border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; background: #f6f6f4; color: var(--color-text-secondary); }
 .fx-sbox b { font-size: 26px; font-weight: 600; color: var(--color-text-primary); }
 .fx-sbox.r-met { background: #eef6f3; color: #33463f; }

@@ -11,7 +11,9 @@ test('the monitoring workflow installs the CLI from git, so it runs in any repos
 
 test('a snapshot label names the checks that failed, not just the impact ratio', () => {
   const attr = (checks: Record<string, boolean>) => [{ attribute: 'gender', disparateImpactRatio: 0.9, maxRateDrift: 0.2, worstPsi: null, checks }]
-  assert.equal(snapshotLabel({ allChecksPass: true, attributes: attr({ disparate_impact: true }) }, 0.9), 'Lowest impact ratio 0.90, all checks within thresholds')
+  assert.equal(snapshotLabel({ allChecksPass: true, attributes: attr({ disparate_impact: true }) }, 0.9), 'Lowest impact ratio 0.90, drift unknown')
+  assert.equal(snapshotLabel({ allChecksPass: true, driftStatus: 'unknown', attributes: attr({ disparate_impact: true }) }, 0.9), 'Lowest impact ratio 0.90, drift unknown')
+  assert.equal(snapshotLabel({ allChecksPass: true, driftStatus: 'stable', attributes: attr({ disparate_impact: true }) }, 0.9), 'Lowest impact ratio 0.90, stable against the baseline')
   assert.equal(
     snapshotLabel({ allChecksPass: false, attributes: attr({ disparate_impact: true, selection_rate_stable: false }) }, 0.9),
     'Lowest impact ratio 0.90, outside thresholds: gender selection-rate drift',

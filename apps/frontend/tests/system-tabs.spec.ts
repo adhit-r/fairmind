@@ -58,6 +58,66 @@ test.describe('System page tabs', () => {
     })
   })
 
+  test('opens the system once the organisation is known without duplicating lifecycle or automation reads', async ({ page }) => {
+    const reads: string[] = []
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => { release = resolve })
+    await page.route('**/api/v1/organizations', async (route) => {
+      await ready
+      return route.fallback()
+    })
+    page.on('request', (request) => {
+      const match = new URL(request.url()).pathname.match(/\/systems\/sys-a\/(changes|retirement|autopilot)$/)
+      if (match) reads.push(match[1])
+    })
+    const loadingOrg = page.waitForRequest((r) => new URL(r.url()).pathname.endsWith('/api/v1/organizations'))
+    await page.goto('/systems/sys-a', { waitUntil: 'domcontentloaded' })
+    await loadingOrg
+    release()
+    await expect(page.getByRole('region', { name: 'Release overview' })).toBeVisible()
+    await expect.poll(() => reads.slice().sort()).toEqual(['autopilot', 'changes', 'retirement'])
+  })
+
+  test('trace history loads scoped metadata only on request and filters locally', async ({ page }) => {
+    const requests: URL[] = []
+    const entry = { receivedAt: date, stepCount: 2, rationaleCoverage: 0.5, truncated: false }
+    await page.route('**/packs/ai-systems/*/traces?**', (route) => {
+      requests.push(new URL(route.request().url()))
+      return json(route, {
+        systemId: requests.length === 1 ? 'another-system' : systemId,
+        traces: [
+          { ...entry, traceId: 'case-a', status: 'error', truncated: true, input: 'Hidden prompt', output: 'Hidden answer' },
+          { ...entry, traceId: 'case-b', status: 'ok' },
+          { ...entry, traceId: 'case-c', status: 'error' },
+        ],
+      })
+    })
+    await page.goto('/systems/sys-a?stage=operate')
+    await page.getByRole('button', { name: 'Monitoring and live runs' }).click()
+    const history = page.getByRole('region', { name: 'Trace history' })
+    await expect(history).toBeVisible()
+    expect(requests).toHaveLength(0)
+    await history.getByRole('button', { name: 'Show trace history' }).click()
+    await expect(history.getByRole('alert')).toContainText('Trace history unavailable')
+    await expect(history.getByText('case-a')).toHaveCount(0)
+    await history.getByRole('button', { name: 'Try again' }).click()
+    await expect(history.getByText('case-b')).toBeVisible()
+    await expect(history).not.toContainText('Hidden')
+    await history.getByLabel('Trace status').selectOption('error')
+    await expect(history.getByText('case-b')).toHaveCount(0)
+    await history.getByLabel('Truncated only').check()
+    await expect(history.getByText('case-c')).toHaveCount(0)
+    await expect(history.getByText('case-a')).toBeVisible()
+    await history.getByLabel('Search trace ID').fill('case-c')
+    await expect(history.getByRole('status')).toContainText('0 of 3')
+    await expect(history.getByRole('link', { name: 'Review system evaluations' })).toHaveAttribute('href', '/evaluations?system=sys-a')
+    expect(requests).toHaveLength(2)
+    for (const request of requests) {
+      expect(request.pathname).toMatch(/ai-systems\/sys-a\/traces$/)
+      expect(Object.fromEntries(request.searchParams)).toMatchObject({ org_id: 'org-1', metadata_only: 'true', limit: '50' })
+    }
+  })
+
   test('the system file, Requirements grid and Record retain their views through browser navigation', async ({ page }) => {
     await page.goto('/systems/sys-a')
     await expect(page.getByRole('heading', { level: 1, name: systemName })).toBeVisible({ timeout: 30_000 })
@@ -85,7 +145,7 @@ test.describe('System page tabs', () => {
     await tabs.getByRole('button', { name: 'Record' }).click()
     await expect(page).toHaveURL('/systems/sys-a?tab=record')
     await expect(grid).toBeHidden()
-    await expect(page.getByRole('region', { name: 'Sealed decisions' }).getByText('abcdef012345')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Sealed decisions' }).getByText('abcdef012345', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Approval decisions' }).getByText('Approved')).toBeVisible()
     await page.reload()
     await expect(page.getByRole('region', { name: 'Approval decisions' }).getByText('· approver')).toBeVisible()
@@ -111,6 +171,8 @@ test.describe('System page tabs', () => {
     const record = page.getByRole('dialog', { name: evidenceTitle })
     await expect(record.getByText(originalEvidence, { exact: true })).toBeVisible()
     await page.reload()
+    await expect(record.getByRole('link', { name: 'View current fairness check' })).toHaveAttribute('href', '/systems/sys-a?stage=assess#check-fairness')
+    await expect(record.getByRole('link', { name: 'View system requirements' })).toHaveAttribute('href', '/systems/sys-a?tab=requirements')
     await expect(record.getByRole('link', { name: systemName })).toHaveAttribute('href', `/systems/${systemId}`)
     await page.goBack()
     await expect(openEvidence).toHaveAttribute('href', source)
@@ -140,6 +202,42 @@ test.describe('System page tabs', () => {
     await retestLink.click()
     await expect(page).toHaveURL(retestUrl)
     await expect(page.getByRole('region', { name: 'Recorded result' }).getByText(retestSummary)).toBeVisible()
+  })
+
+  test('the record distinguishes later additions from changes to sealed evidence', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/systems/sys-a/seals**', route => json(route, [
+      { ...seal, decisionId: 'decision-1', gate: { systemVersion: 'v1' }, evidenceIds: ['ev-1', 'ev-2', 'ev-3'], verification: { ...seal.verification, addedSince: 2 } },
+      { ...seal, id: 'broken', verification: { status: 'broken', addedSince: 1, changed: ['ev-changed'], missing: ['ev-removed'] } },
+    ]))
+    await page.goto('/systems/sys-a?tab=record')
+    const records = page.getByRole('region', { name: 'Sealed decisions' })
+    const intact = records.getByRole('listitem').filter({ hasText: 'Intact' })
+    await expect(intact).toContainText('3 sealed · 2 added later')
+    await intact.getByText('Decision identifiers and evidence hash').click()
+    await expect(intact.getByText('Request req-1 · Decision decision-1')).toBeVisible()
+    await expect(intact.getByText('System version · v1')).toBeVisible()
+    await expect(intact.getByText('Sealed evidence · ev-1, ev-2, ev-3')).toBeVisible()
+    const broken = records.getByRole('listitem').filter({ hasText: 'Broken' })
+    await expect(broken).toContainText('3 sealed · 1 added later · 1 changed, 1 missing')
+    await broken.getByText('Decision identifiers and evidence hash').click()
+    await expect(broken.getByText('System version · Not recorded')).toBeVisible()
+    await expect(broken.getByText('Changed records · ev-changed')).toBeVisible()
+    await expect(broken.getByText('Missing records · ev-removed')).toBeVisible()
+  })
+
+  test('a green gate still shows a pending decision and separates attestations from proof', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/systems/sys-a/gate**', (route) => json(route, {
+      ...gate, verdict: 'go', checks: [passingFairness, { ...checks[1], state: 'attested' }], reasons: [],
+      proven: 1, attested: 1, failing: 0, open: 0, approvalStatus: 'pending',
+    }))
+    await page.route('**/api/v1/ai-governance/approval/system/sys-a**', route => json(route, {
+      systemId, request: { id: 'req-2', status: 'pending' }, decisions: [],
+    }))
+    await page.goto('/systems/sys-a')
+    const overview = page.getByRole('region', { name: 'Release overview' })
+    await expect(overview.getByText('Evidence ready · Awaiting reviewer')).toBeVisible()
+    await expect(overview.getByText(/1 proven by evidence · 1 attested by people/)).toBeVisible()
+    await expect(overview.getByText('Approval recorded')).toHaveCount(0)
   })
 
   test('a gate with no failed check shows passing and unrecorded checks separately', async ({ page }) => {

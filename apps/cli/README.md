@@ -9,6 +9,10 @@ export FAIRMIND_API_URL=https://fairmind.example.com
 export FAIRMIND_API_KEY=...        # minted at POST /api/v1/auth/api-keys, valid 365 days
 ```
 
+## Confirm the destination
+
+Run `fairmind connection --system "$SYSTEM_ID" --expect-org "$ORG_ID" --json` before uploading evidence. This read-only check returns the active organisation, system name and ID, lifecycle stage and timestamp of the latest recorded evidence. A new system returns a null timestamp. A different organisation or system fails the command. It confirms the destination only. Run the release gate separately with `--require-approval` when a person must approve the release. The deployment step stays in your pipeline.
+
 ## Commands
 
 ```bash

@@ -5,7 +5,7 @@ Pydantic models for compliance schedule creation, violation tracking,
 and remediation planning APIs.
 """
 
-from pydantic import BaseModel, Field, EmailStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
 from src.application.services.compliance_schedule_service import schedule_filters
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -140,6 +140,37 @@ class ScheduleListResponse(BaseModel):
 # VIOLATION TRACKING SCHEMAS
 # ============================================================================
 
+class RemediationAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    system_id: str = Field(min_length=1, max_length=300)
+    assignee_user_id: str = Field(min_length=1, max_length=300)
+    finding_id: str | None = Field(default=None, min_length=1, max_length=300)
+
+
+class RemediationVerification(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    task_id: str = Field(min_length=1, max_length=300)
+    note: str = Field(min_length=10, max_length=2000)
+    retest_evidence_id: str | None = Field(default=None, min_length=1, max_length=300)
+
+
+class ViolationRemediation(BaseModel):
+    system_id: str
+    finding_id: str
+    finding_title: str
+    finding_status: str
+    task_id: str
+    task_number: int
+    task_status: str
+    assignee_user_id: str | None
+    assignee_name: str | None
+    evaluation_id: str | None
+    retest_evidence_id: str | None
+    verification_note: str | None
+    verified_by: str | None
+    verified_by_name: str | None = None
+
+
 class ViolationResponse(BaseModel):
     """Response model for compliance violation"""
     id: str
@@ -156,6 +187,7 @@ class ViolationResponse(BaseModel):
     resolved: bool
     resolved_at: Optional[datetime]
     remediation_plan_id: Optional[str]
+    remediation: ViolationRemediation | None = None
 
     class Config:
         from_attributes = True

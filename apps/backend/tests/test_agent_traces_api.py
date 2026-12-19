@@ -31,6 +31,13 @@ def test_a_run_is_extended_and_resent_steps_update(tmp_database):
     listed = client.get(_url(system)).json()["traces"]
     assert [(t["traceId"], t["stepCount"], t["rationaleCoverage"]) for t in listed] == [("run-1", 3, 0.5)]
 
+    assert listed[0]["input"] == first["input"]  # existing API callers still receive full content
+    history = client.get(_url(system), params={"metadata_only": "true"}).json()
+    assert history == {"systemId": system, "traces": [{
+        "traceId": "run-1", "status": "ok", "receivedAt": listed[0]["receivedAt"],
+        "truncated": False, "stepCount": 3, "rationaleCoverage": 0.5,
+    }]}
+
     assert client.delete(_url(system, "run-1")).status_code == 200
     assert client.get(_url(system, "run-1")).status_code == 404
 
@@ -51,10 +58,12 @@ def test_other_organisations_and_viewers_are_refused(tmp_database):
     _, outsider = _org(tmp_database)
     assert outsider.post(_url(system), json={"traceId": "run-3"}).status_code == 404
     assert outsider.get(_url(system)).status_code == 404
+    assert outsider.get(_url(system), params={"metadata_only": "true"}).status_code == 404
     viewer_org, viewer = _org(tmp_database, role="viewer")
     own = _system(tmp_database, viewer_org)
     assert viewer.post(_url(own), json={"traceId": "run-4"}).status_code == 403
     assert viewer.get(_url(own)).status_code == 200
+    assert viewer.get(_url(own), params={"metadata_only": "true"}).json() == {"systemId": own, "traces": []}
 
 
 def test_a_later_call_keeps_what_it_leaves_out(tmp_database):

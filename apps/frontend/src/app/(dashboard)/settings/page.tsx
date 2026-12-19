@@ -69,7 +69,7 @@ const SECTIONS = [
   { id: 'developers', label: 'Developers' },
   { id: 'audit-log', label: 'Audit log' },
   // Shown to platform admins only: approving a request creates a new organisation.
-  { id: 'access-requests', label: 'Access requests' },
+  { id: 'access-requests', label: 'Platform access' },
   { id: 'platform-users', label: 'User accounts' },
   { id: 'release-emails', label: 'Release emails' },
 ] as const
@@ -93,7 +93,8 @@ function Settings() {
   const requested = useSearchParams().get('section')
   const platformAdmin = useSession().user?.role === 'admin'
   const sections = SECTIONS.filter((s) => !['access-requests', 'platform-users', 'release-emails'].includes(s.id) || platformAdmin)
-  const [active, setActive] = useState<SectionId>(SECTIONS.find((s) => s.id === requested)?.id ?? 'organisation')
+  const active = sections.find((s) => s.id === requested)?.id ?? 'organisation'
+  const setActive = (id: SectionId) => window.history.pushState(null, '', `/settings?section=${id}`)
   const title = sections.find((s) => s.id === active)?.label
 
   return (
@@ -137,15 +138,18 @@ function AccessRequestsSection() {
   const pending = usePendingAccessRequests(true)
   if (pending.loading) return <Skeleton height={80} />
   if (pending.error) return <Problem message={pending.error} retry={pending.reload} />
-  const n = pending.data.length
+  const n = pending.data.filter((r) => !r.join).length
   return (
     <VStack gap={3}>
       <Text color="secondary">
         {n === 0
-          ? 'No requests are waiting. New requests also arrive by email.'
-          : `${n} ${n === 1 ? 'request is' : 'requests are'} waiting. Approving one creates the organisation and emails the requester a link to choose a password.`}
+          ? 'No new workspace requests are waiting. Check this queue even if email notifications are unavailable.'
+          : `${n} new workspace ${n === 1 ? 'request is' : 'requests are'} waiting. Platform approval creates a new organisation.`}
       </Text>
-      <HStack><Button label="Review access requests" variant={n ? 'primary' : 'secondary'} href="/admin/registrations" /></HStack>
+      <HStack gap={2} wrap="wrap">
+        <Button label="Review platform requests" variant={n ? 'primary' : 'secondary'} href="/admin/registrations" />
+        <Button label="Team join requests" href="/settings?section=team#join-requests" />
+      </HStack>
     </VStack>
   )
 }
@@ -450,11 +454,14 @@ function TeamSection() {
         )}
       </VStack>
 
-      {canManage && joins.data.length > 0 && (
+      {canManage && (
         <VStack gap={2}>
-          <Heading level={3}>Asking to join</Heading>
-          <Text color="secondary">They signed up with an address on one of this organisation&rsquo;s domains.</Text>
-          <List>
+          <Heading level={3} id="join-requests">Team join requests</Heading>
+          <Text color="secondary">Owners and admins review requests from people using a domain registered to {selectedOrg?.name}.</Text>
+          {me?.role === 'admin' && <Button label="Review platform requests" variant="ghost" href="/admin/registrations" />}
+          {joins.loading ? <Skeleton height={60} /> : joins.error ? <Problem message={joins.error} retry={joins.reload} /> : !joins.data.length ? (
+            <Text color="secondary">No team join requests are waiting.</Text>
+          ) : <List>
             {joins.data.map((j) => (
               <ListItem
                 key={j.id}
@@ -471,7 +478,7 @@ function TeamSection() {
                 }
               />
             ))}
-          </List>
+          </List>}
         </VStack>
       )}
 
@@ -495,6 +502,12 @@ function TeamSection() {
 
       <VStack gap={2}>
         <Heading level={3}>Roles</Heading>
+        {canManage && (
+          <p className="text-sm break-words">
+            Assign existing roles here. Owners and admins can create custom roles through the API using{' '}
+            <code>POST /api/v1/organizations/{orgId}/roles</code>.
+          </p>
+        )}
         <ul className="fm-st-roles">
           {BUILT_IN_ROLES.map((r) => (
             <li key={r.value}>
@@ -772,6 +785,12 @@ function AuditSection() {
         </HStack>
         <Button label={exporting ? 'Exporting' : 'Export CSV'} size="sm" variant="secondary" isDisabled={total === 0 || exporting} onClick={() => void exportCsv()} />
       </HStack>
+      <details className="text-sm break-words">
+        <summary>Additional audit report formats</summary>
+        Owners and admins can request a date-based report as JSON, PDF or CSV through the API using{' '}
+        <code>GET /api/v1/organizations/{selectedOrg.id}/compliance/audit-report</code>{' '}
+        with <code>start_date</code> and <code>end_date</code> in YYYY-MM-DD format, plus <code>format</code> set to json, pdf or csv.
+      </details>
       {exportError && <Banner status="error" title="Export failed" description={exportError} isDismissable onDismiss={() => setExportError(null)} />}
       {shown.length === 0 && <Text color="secondary">{filtered ? 'No entries match these filters.' : 'Nothing has been logged for this organisation yet.'}</Text>}
       {shown.length > 0 && <Table<AuditRow> data={shown as AuditRow[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />}
@@ -802,14 +821,24 @@ function CiGate() {
           system: \${{ vars.FAIRMIND_SYSTEM_ID }}
           api-url: \${{ vars.FAIRMIND_API_URL }}
           api-key: \${{ secrets.FAIRMIND_API_KEY }}
-          # Pass on a conditional go, or fail until a person approves:
+          # For fresh fairness evidence, supply your CSV and column names
+          # predictions: artifacts/predictions.csv
+          # outcome: repaid
+          # prediction: approved
+          # attributes: gender,region
+          # Pass on a conditional go
           # allow-conditional: "true"
+          # Require a recorded approval
           # require-approval: "true"`
   return (
     <VStack gap={3}>
       <Heading level={3}>Gate releases in CI</Heading>
       <Text color="secondary">
-        Add this step to a GitHub workflow and the job fails unless the system&apos;s release gate says go. Set the repository variables and secret below.
+        Set the repository variables and secret below. This GitHub Action is read-only by default. It checks the current gate once and passes only on a go verdict, even if approval is pending.
+        Set <code>require-approval: &quot;true&quot;</code> to fail the job until a person approves the release. An approved conditional go then passes too.
+      </Text>
+      <Text color="secondary">
+        For fresh fairness evidence, set <code>predictions</code> and the column names below. The Action uploads the CSV, runs the test and fails if the gate does not use that result.
       </Text>
       {systems.length > 0 && (
         <Selector label="System" value={chosen} onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.name }))} />

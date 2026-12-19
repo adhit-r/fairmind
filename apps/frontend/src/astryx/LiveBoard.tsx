@@ -159,7 +159,7 @@ function EstateBoard() {
       <section className="fm-board">
         <EmptyState
           title={systems.length ? 'No active AI systems' : 'No registered AI systems yet'}
-          description="Register systems by hand or from a CSV, or connect a source and let discovery find them. Each registered system gets a row here."
+          description="Start with one system. Register it manually, import a CSV or review a discovery. Confirm the tier and rules, then attach a test result to the first open release check."
           actions={
             <>
               <Button variant="primary" label="Register systems" href="/onboard" />
@@ -191,6 +191,7 @@ function EstateBoard() {
   const blank = (gate: EstateGate) => COLS.every((c) => ['open', 'planned'].includes(stateOf(gate, c)))
   const empty = rows.filter((r) => blank(r.gate))
   const shown = rows.filter((r) => !blank(r.gate))
+  const unfinished = active.find((s) => !s.metadata?.applicability && (s.stage === 'onboard' || s.metadata?.created_from === 'csv_import'))
   const pending = rows.filter((r) => r.gate.approvalStatus === 'pending')
   const noEvidence = (gate: EstateGate) => COLS.filter((c) => c.key !== 'decision').every((c) => stateOf(gate, c) === 'open')
 
@@ -258,6 +259,13 @@ function EstateBoard() {
             <h1>{active.length} AI {active.length === 1 ? 'system' : 'systems'} under governance</h1>
             <p className="fm-home-intro">{pending.length ? 'A human release decision is pending.' : !shown.length ? 'These systems are waiting for their first release evidence.' : outOfDate ? 'Release evidence needs refreshing.' : 'Review the recorded checks for each active system.'}</p>
             {partial && <p className="fm-home-note">Some release checks could not be read.</p>}
+            {!pending.length && unfinished && (
+              <p className="fm-home-note">
+                <Link href={`/systems/${encodeURIComponent(unfinished.id)}`} className="underline">
+                  Finish registering {unfinished.name}
+                </Link> · Confirm the tier and rules on the system file.
+              </p>
+            )}
             <Link className="fm-home-secondary" href={pending.length ? '#bd-needs' : '/systems'}>{pending.length ? 'Review release requests' : 'View system register'} <ArrowRight size={16} aria-hidden /></Link>
           </section>
         )}

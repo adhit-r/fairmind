@@ -42,7 +42,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -245,12 +245,19 @@ def cmd_test(args: argparse.Namespace, factory: ClientFactory, out: Callable[[st
 def render_monitoring(run: Dict[str, Any]) -> str:
     result = run["result"]
     base = result["baseline"]
+    drift = result.get("drift_status")
+    if drift == "drifting":
+        verdict = "Drift detected"
+    elif drift == "stable" and base.get("present"):
+        verdict = "Stable against the baseline" if result["all_checks_pass"] else "Disparity outside thresholds"
+    else:
+        verdict = "Drift unknown" if result["all_checks_pass"] else "Outside thresholds, drift unknown"
     lines = [
-        f"{'Stable against the baseline' if result['all_checks_pass'] else 'Drift or disparity outside thresholds'}  "
+        f"{verdict}  "
         f"{result['rows']} rows  overall score PSI {('%.3f' % result['overall_psi']) if result.get('overall_psi') is not None else 'n/a'}  "
         f"baseline {'present' if base.get('present') else 'none (run a fairness test first)'}  evidence {run['evidenceId']}",
         "",
-        f"  {'attribute':<14}{'max rate drift':>15}{'impact ratio':>13}{'worst PSI':>11}",
+        f"  {'attribute':<14}{'max rate drift':>15}{'impact ratio':>13}{'ratio change':>14}{'worst PSI':>11}",
     ]
     for attr in result["attributes"]:
         checks = attr["checks"]
@@ -258,8 +265,8 @@ def render_monitoring(run: Dict[str, Any]) -> str:
             if value is None:
                 return f"{'n/a':>{width}}"
             return f"{value:.3f}{'' if ok in (None, True) else '!'}".rjust(width)
-        lines.append(f"  {attr['attribute']:<14}" + cell(attr.get("max_rate_drift"), checks.get("selection_rate_stable"), 15) + cell(attr["disparate_impact_ratio"], checks.get("disparate_impact"), 13) + cell(attr.get("worst_psi"), checks.get("score_stable"), 11))
-    lines += ["", "  ! marks a check outside its threshold (rate drift above 0.05, impact ratio below 0.80, PSI at or above 0.10)", "", render_gate(run["gate"])]
+        lines.append(f"  {attr['attribute']:<14}" + cell(attr.get("max_rate_drift"), checks.get("selection_rate_stable"), 15) + cell(attr["disparate_impact_ratio"], checks.get("disparate_impact"), 13) + cell(attr.get("impact_ratio_change"), checks.get("impact_ratio_stable"), 14) + cell(attr.get("worst_psi"), checks.get("score_stable"), 11))
+    lines += ["", "  ! marks a check outside its threshold (rate drift or ratio change at or above 0.05, impact ratio below 0.80, PSI at or above 0.10)", "", render_gate(run["gate"])]
     return "\n".join(lines)
 
 
@@ -283,6 +290,21 @@ def cmd_monitor(args: argparse.Namespace, factory: ClientFactory, out: Callable[
 # ---------------------------------------------------------------------------
 # systems
 # ---------------------------------------------------------------------------
+
+def cmd_connection(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
+    with _client(args, factory) as client:
+        record = _call(client, "GET", f"{GOV}/systems/{quote(args.system, safe='')}/connection")
+    if not isinstance(record, dict) or record.get("systemId") != args.system or not record.get("orgId"):
+        raise CliError("The server could not confirm the selected organisation and system")
+    if args.expect_org and args.expect_org != record["orgId"]:
+        raise CliError(f"Expected organisation {args.expect_org}, connected to {record['orgId']}")
+    if args.json:
+        out(json.dumps(record, indent=2))
+    else:
+        out(f"Organisation {record['orgId']} · {record.get('systemName')} ({args.system}) · {record.get('lifecycleStage')}")
+        out(f"Latest evidence recorded: {record.get('latestEvidenceAt') or 'none'}")
+    return EXIT_GO
+
 
 def cmd_systems(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
     with _client(args, factory) as client:
@@ -897,6 +919,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     systems = sub.add_parser("systems", parents=[common], help="list the AI systems your key can see")
     systems.set_defaults(func=cmd_systems)
+
+    connection = sub.add_parser("connection", parents=[common], help="confirm the destination and latest evidence without writing")
+    connection.add_argument("--system", required=True, help="AI system id")
+    connection.add_argument("--expect-org", help="fail if the server selects a different organisation id")
+    connection.set_defaults(func=cmd_connection)
 
     def group(name: str, help: str, actions: Dict[str, str], func: Callable[..., int]) -> Dict[str, argparse.ArgumentParser]:
         parent = sub.add_parser(name, help=help)

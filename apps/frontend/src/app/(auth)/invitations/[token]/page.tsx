@@ -59,7 +59,7 @@ export default function InvitationPage() {
         setError(
           msg.includes('expired')
             ? 'This invitation has expired. Ask your organization admin for a new one.'
-            : 'This invitation link is not valid. It may have been revoked or already used.'
+            : 'This invitation may have been revoked or already used. Sign in to check your team or ask an admin for a new invitation.'
         )
         setState('error')
       })

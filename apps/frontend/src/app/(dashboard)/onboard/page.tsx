@@ -4,8 +4,10 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useRef, useState, type FormEvent } from 'react'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
-import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
-import { confirmApplicability, type ApplicabilityDraft } from '@/lib/api/hooks/useApplicability'
+import { ApplicabilityForm, type RegistrationDraft } from '@/components/workflow/ApplicabilityForm'
+import { confirmApplicability } from '@/lib/api/hooks/useApplicability'
+import { withOrg } from '@/lib/api/hooks/usePacks'
+import { useOrg, type Organization } from '@/context/OrgContext'
 import { STAGES } from '@/components/layout/AppShell'
 import { PlanDemo } from '@/components/stageshow/PlanDemo'
 import { Illustration } from '@/components/stageshow/fm'
@@ -18,24 +20,47 @@ const field =
   'h-10 w-full rounded-[10px] border border-[rgba(21,23,26,.14)] bg-white px-3 text-[14px] outline-none focus:border-[var(--fm-ink)]'
 const label = 'block text-[12.5px] font-medium text-[var(--fm-ink2)]'
 
+const requiredFields = [
+  { id: 'name', label: 'System name' },
+  { id: 'owner', label: 'System owner' },
+  { id: 'workspace', label: 'Workspace name' },
+  { id: 'workspaceOwner', label: 'Workspace owner' },
+]
+
+export default function OnboardPage() {
+  const { selectedOrg, isLoading, error, refreshOrgs } = useOrg()
+  if (isLoading) return <p role="status">Loading organisation…</p>
+  if (!selectedOrg || error) return (
+    <div role="alert">
+      {error || 'Select an organisation before registering systems.'}{' '}
+      <button type="button" className="underline" onClick={() => void refreshOrgs()}>Try again</button>
+    </div>
+  )
+  // Import IDs and partially completed registrations belong only to this organisation.
+  return <Registration key={selectedOrg.id} org={selectedOrg} />
+}
+
 /**
  * Register one AI system. Creates a workspace and the system, records the confirmed tier and frameworks,
  * then opens the system file. If recording the tier fails, a retry records it on the system already created.
  * Both creates carry ids chosen once per visit, so a retry after a timeout or a failed step replays them
  * and gets back the workspace and system already made rather than new ones.
  */
-export default function OnboardPage() {
+function Registration({ org }: { org: Organization }) {
   const { createWorkspaceAndSystem } = useSystemContext()
   const router = useRouter()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [draft, setDraft] = useState<ApplicabilityDraft | null>(null)
+  const [draft, setDraft] = useState<RegistrationDraft | null>(null)
+  const [emptyFields, setEmptyFields] = useState(requiredFields)
+  const missing = [...emptyFields, ...(draft?.missing ?? [])]
+  const canRegister = missing.length === 0 && (draft?.ready || draft?.failed)
   const [registeredId, setRegisteredId] = useState<string | null>(null)
   const ids = useRef<{ workspace: string; system: string } | null>(null)
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!draft) return
+    if (!draft || !canRegister || busy) return
     const f = new FormData(e.currentTarget)
     const v = (k: string) => String(f.get(k) ?? '').trim()
     setBusy(true)
@@ -66,7 +91,7 @@ export default function OnboardPage() {
     }
     try {
       // Without answers (suggestions could not load) the tier is confirmed later on the system file.
-      if (draft.body) await confirmApplicability(id, draft.body)
+      if (draft.body) await confirmApplicability(id, draft.body, org.id)
       router.push(`/systems/${id}`)
     } catch (err) {
       setError(`System registered. The tier and rules were not recorded: ${err instanceof Error ? err.message : 'request failed'}`)
@@ -87,7 +112,14 @@ export default function OnboardPage() {
         <Link href="/discovery" className="font-medium text-[var(--fm-ink)] underline-offset-2 hover:underline">Discovery</Link>.
       </p>
 
-      <form onSubmit={submit} className="fm-card mt-6 grid gap-6 p-7">
+      <form
+        onSubmit={submit}
+        onInput={(e) => {
+          const values = new FormData(e.currentTarget)
+          setEmptyFields(requiredFields.filter(({ id }) => !String(values.get(id) ?? '').trim()))
+        }}
+        className="fm-card mt-6 grid gap-6 p-7 [&_[id]]:scroll-mt-40"
+      >
         <section className="grid gap-3">
           <h2 className="text-[11px] font-semibold uppercase tracking-[.08em] text-[var(--fm-ink3)]">System</h2>
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px]">
@@ -162,11 +194,26 @@ export default function OnboardPage() {
           </p>
         )}
 
+        {!busy && !canRegister && (
+          <div id="registration-needed" className="text-[13px] text-[var(--fm-ink2)]" aria-live="polite">
+            {missing.length ? (
+              <>
+                <p className="font-medium">Complete these fields to register</p>
+                <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                  {missing.map(({ id, label }) => (
+                    <li key={id}><a href={`#${id}`} className="underline underline-offset-2">{label}</a></li>
+                  ))}
+                </ul>
+              </>
+            ) : 'Checking the risk tier and rules…'}
+          </div>
+        )}
         <div className="flex items-center justify-end gap-3">
           <Link href="/dashboard" className="text-[13px] font-medium text-[var(--fm-ink2)] hover:text-[var(--fm-ink)]">Cancel</Link>
           <button
             type="submit"
-            disabled={busy || !draft || !(draft.ready || draft.failed)}
+            disabled={busy || !canRegister}
+            aria-describedby={!busy && !canRegister ? 'registration-needed' : undefined}
             className="h-10 rounded-full bg-[var(--fm-ink)] px-5 text-[13px] font-semibold text-white disabled:opacity-60"
           >
             {busy ? 'Registering' : registeredId ? 'Record tier and rules' : 'Register system'}
@@ -174,7 +221,7 @@ export default function OnboardPage() {
         </div>
       </form>
 
-      <CsvImport />
+      <CsvImport org={org} />
       </div>
 
       <aside className="hidden xl:block">
@@ -195,7 +242,7 @@ type Outcome = { row: SystemRow; id?: string; error?: string }
  * Register many systems from one CSV into one workspace. Rows go one at a time so each gets its own result;
  * ids are fixed per file, so running it again after a failure skips nothing and duplicates nothing.
  */
-function CsvImport() {
+function CsvImport({ org }: { org: Organization }) {
   const { refreshSystems } = useSystemContext()
   const [file, setFile] = useState<{ name: string; rows: SystemRow[]; problems: { line: number; message: string }[] } | null>(null)
   const [outcomes, setOutcomes] = useState<Outcome[]>([])
@@ -213,12 +260,13 @@ function CsvImport() {
 
   async function register(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!file || !ids.current) return
-    const form = new FormData(e.currentTarget)
+    if (!file || !ids.current || busy) return
+    const element = e.currentTarget
+    const form = new FormData(element)
     const v = (k: string) => String(form.get(k) ?? '').trim()
     setBusy(true)
     setError(null)
-    const ws = await apiClient.post<{ id: string }>(API_ENDPOINTS.aiGovernance.workspaces, {
+    const ws = await apiClient.post<{ id: string }>(withOrg(API_ENDPOINTS.aiGovernance.workspaces, org.id), {
       id: ids.current.workspace,
       name: v('importWorkspace'),
       owner: v('importOwner'),
@@ -230,11 +278,12 @@ function CsvImport() {
     }
     const done: Outcome[] = []
     for (const row of file.rows) {
+      if (!element.isConnected) return
       const already = outcomes.find((o) => o.row.line === row.line && o.id)
       if (already) { done.push(already); continue }
       const id = ids.current.rows.get(row.line) ?? crypto.randomUUID()
       ids.current.rows.set(row.line, id)
-      const res = await apiClient.post<{ id: string }>(API_ENDPOINTS.aiGovernance.systems, {
+      const res = await apiClient.post<{ id: string }>(withOrg(API_ENDPOINTS.aiGovernance.systems, org.id), {
         id,
         workspace_id: ws.data.id,
         name: row.name,
@@ -262,6 +311,9 @@ function CsvImport() {
     <form id="import" onSubmit={register} className="fm-card mt-6 grid gap-4 p-7">
       <div>
         <h2 className="text-[18px] font-semibold tracking-[-.01em]">Register many from a CSV</h2>
+        <p className="mt-1 text-[13.5px]">
+          Import into <strong>{org.name}</strong>. After import, confirm the tier and rules on each system file.
+        </p>
         <p className="mt-1 text-[13.5px] text-[var(--fm-ink2)]">
           One system per row. Columns: <code>name</code> and <code>risk_tier</code> (low, medium, high or critical) are required;{' '}
           <code>owner</code>, <code>stage</code>, <code>business_line</code> and <code>version</code> are optional.{' '}
@@ -276,7 +328,7 @@ function CsvImport() {
       </div>
       <div>
         <label className={label} htmlFor="importFile">CSV file</label>
-        <input id="importFile" type="file" accept=".csv,text/csv" onChange={(e) => void read(e.target.files?.[0])} className="mt-1 block text-[13px]" />
+        <input id="importFile" disabled={busy} type="file" accept=".csv,text/csv" onChange={(e) => void read(e.target.files?.[0])} className="mt-1 block text-[13px]" />
       </div>
       {file && (
         <div className="grid gap-2 text-[13px]">
