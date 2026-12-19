@@ -75,7 +75,8 @@ The digest identifies the row array. It differs from a checksum of the uploaded 
 ## Dataset and model files
 
 - `POST /api/v1/core/datasets` and `POST /api/v1/core/models` register metadata only. A generated path does not contain the submitted file. Both require organisation write access, and model registration also checks the caller's `model:write` permission.
-- When enabled, `POST /api/v1/datasets/upload` accepts multipart `file` (CSV or Parquet, up to 100 MiB), optional `name` and `description`. Organisation writers can save bytes on the API host and inspect `dataset.id`, `file_size` and `schema_json`. The API offers no matching file download or guaranteed retention. Platform administrators can clean up old uploads.
-- Keep the source file and checksum in your own storage. Supply the file directly to the relevant fairness check or evaluation. A registry ID cannot substitute for those inputs.
+- When enabled, `POST /api/v1/datasets/upload` accepts multipart `file` (CSV or Parquet, up to 100 MiB), optional `name` and `description`. The API saves bytes on the API host. Inspect `dataset.id`, `file_size` and `schema_json`.
+- For a new upload, save `dataset.download_url` and `dataset.sha256`. The original uploader with write access in the same organisation can make an authenticated GET request to that path on the API host. Compare the SHA-256 of the response bytes with the saved value before supplying the file to a fairness check or evaluation. A registry ID cannot substitute for the file.
+- Keep the source and checksum in your own storage. Files are host-local and can be removed during cleanup or redeployment. If the file is unavailable, upload the original again. Previous uploads with no recorded organisation and uploader cannot be downloaded by ID.
 
 <PageAnatomy route="evaluations" />
