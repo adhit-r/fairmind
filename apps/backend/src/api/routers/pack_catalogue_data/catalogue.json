@@ -33459,7 +33459,7 @@
    "gateConditions": null,
    "approver": "Security lead",
    "separationOfDuties": "Red team is independent of the build team",
-   "externalWrite": false,
+   "externalWrite": true,
    "systems": [
     "System under test (sandbox)",
     "vulnerability tracker"
@@ -33731,7 +33731,7 @@
    "gateConditions": null,
    "approver": "CISO",
    "separationOfDuties": "Process owner cannot approve their own exception",
-   "externalWrite": false,
+   "externalWrite": true,
    "systems": [
     "Email and call-centre gateways",
     "media detection service",
@@ -33853,7 +33853,7 @@
      "kind": "act",
      "type": "Act",
      "title": "Record procedures and results",
-     "detail": "Saves the approved procedures, thresholds and drill results.",
+     "detail": "Writes the approved procedures, thresholds and drill results to the email and call-centre gateways, the media detection service and the HRIS.",
      "systems": [
       "Email and call-centre gateways",
       "media detection service",
@@ -33968,7 +33968,7 @@
    "gateConditions": null,
    "approver": "Application security lead",
    "separationOfDuties": "Reviewer outside the build team",
-   "externalWrite": false,
+   "externalWrite": true,
    "systems": [
     "Code repository",
     "application configuration"
@@ -34088,7 +34088,7 @@
      "kind": "act",
      "type": "Act",
      "title": "Record the sink register",
-     "detail": "Saves the approved sink register and fix tasks.",
+     "detail": "Writes the approved sink register and fix tasks to the code repository and application configuration.",
      "systems": [
       "Code repository",
       "application configuration"
@@ -34207,7 +34207,7 @@
    "gateConditions": null,
    "approver": "Agent platform owner",
    "separationOfDuties": "Security approves; agent owner cannot approve alone",
-   "externalWrite": false,
+   "externalWrite": true,
    "systems": [
     "Agent registry",
     "orchestration configuration"
@@ -34328,7 +34328,7 @@
      "kind": "act",
      "type": "Act",
      "title": "Record the trust map",
-     "detail": "Saves the approved trust map and change tasks.",
+     "detail": "Writes the approved trust map and change tasks to the agent registry and orchestration configuration.",
      "systems": [
       "Agent registry",
       "orchestration configuration"
@@ -34443,7 +34443,7 @@
    "gateConditions": null,
    "approver": "Agent owner",
    "separationOfDuties": "Security approves limit increases",
-   "externalWrite": false,
+   "externalWrite": true,
    "systems": [
     "Orchestration configuration",
     "monitoring"
@@ -34564,7 +34564,7 @@
      "kind": "act",
      "type": "Act",
      "title": "Record limits",
-     "detail": "Saves the approved limits and circuit-breaker settings.",
+     "detail": "Writes the approved limits and circuit-breaker settings to the orchestration configuration and monitoring.",
      "systems": [
       "Orchestration configuration",
       "monitoring"
