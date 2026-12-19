@@ -444,8 +444,6 @@ def test_uploaded_dataset_round_trip_and_reuse(client, db, tmp_path, monkeypatch
     import hashlib
     import duckdb
     from api.routes.datasets import dataset_service
-    from core.container import inject
-    from database.duckdb_manager import DuckDBManager
 
     coeditor = str(uuid.uuid4())
     with db[1]() as session:
@@ -455,7 +453,6 @@ def test_uploaded_dataset_round_trip_and_reuse(client, db, tmp_path, monkeypatch
     uploads.mkdir()
     monkeypatch.setattr(dataset_service._domain, "upload_dir", uploads)
     with duckdb.connect() as conn:
-        monkeypatch.setattr(inject(DuckDBManager), "conn", conn)
         source = tmp_path / f"source.{extension}"
         conn.execute("COPY (SELECT * FROM (VALUES (1, 'A'), (2, 'B')) AS t(id, label)) TO ?", [str(source)])
         original = source.read_bytes()
