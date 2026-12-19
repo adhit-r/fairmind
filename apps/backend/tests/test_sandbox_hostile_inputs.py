@@ -158,8 +158,8 @@ CALLS = {"ptrace": 101, "process_vm_readv": 310, "process_vm_writev": 311, "memf
          "add_key": 248, "bpf": 321, "userfaultfd": 323, "io_uring_setup": 425, "perf_event_open": 298,
          "init_module": 175, "kexec_load": 246}
 ARGS = {"unshare": (0x10000000,)}  # CLONE_NEWUSER
-found = {"machine": platform.machine()}
-if found["machine"] == "x86_64":
+found = {"x86_64": int(platform.machine() == "x86_64")}  # metrics are numbers only
+if found["x86_64"]:
     for name, nr in CALLS.items():
         ctypes.set_errno(0)
         rc = libc.syscall(nr, *ARGS.get(name, (0, 0, 0, 0, 0, 0)))
@@ -169,7 +169,7 @@ report(**found)
     result = sandbox.run(digest(), {"maxDurationSeconds": 30}, b"")
     assert result.outcome == "completed", result
     found = dict(result.output["metrics"])
-    if found.pop("machine") != "x86_64":
+    if not found.pop("x86_64"):
         pytest.skip("syscall numbers are x86_64")
     assert found and all(errno == 1 for errno in found.values()), found  # EPERM
 
