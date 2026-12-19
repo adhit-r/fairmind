@@ -361,6 +361,11 @@ try {
   assert.equal(shifted.gate.monitoringSnapshot.driftStatus, 'drifting')
   assert.equal(shifted.gate.monitoringSnapshot.baselineEvidenceId, latest.evidenceId)
   assert.equal(shifted.watch.consecutiveDrifting, 1)
+  const catalogue = await get('/packs/evaluations/EV-FAI-07?org_id=' + fixture.orgId + '&system=' + systemId)
+  const [ratio] = catalogue.results.systems
+  assert.equal(ratio.evidenceId, shifted.evidenceId)
+  assert.equal(ratio.status, 'passed') // Both rates changed by the same amount.
+  assert.match(ratio.detail, /Monitoring detected drift in selection rates/)
   await owner.reload()
   await owner.getByRole('listitem').filter({ hasText: 'Drift check · Drift detected' }).waitFor()
   await owner.locator('a[href*="evidence=' + shifted.evidenceId + '"]').first().waitFor()

@@ -65,9 +65,9 @@ from src.application.services.fairness_run_service import (
     inspect_csv,
     DEFAULT_CADENCE_HOURS,
     RUN_SOURCE,
-    monitoring_snapshot,
-    monitoring_measurement,
-    monitoring_drift_status,
+    MONITORING_SOURCE,
+    MonitoringContext,
+    measured_source,
     path_forward,
     release_gate,
     run_fairness,
@@ -334,17 +334,26 @@ def _gate_inputs(db: Session, ids: list[str], *, with_decision: bool = True) -> 
     }
 
 
-def _gate_monitoring_snapshot(inputs: _GateInputs, baseline_id: str | None) -> dict | None:
-    # Batch gate inputs are newest first. Include the last historical snapshot
-    # even if a change has reopened monitoring and removed it from the gate.
-    latest = next((r for r in inputs.records if r["type"] == "monitoring" and r.get("source") == "fairmind.monitoring"), None)
+def _latest_measured(records: list[dict], kind: str, source: str) -> dict | None:
+    # Batch gate inputs are newest first.
+    return next((r for r in records if r["type"] == kind and r.get("source") == source
+                 and measured_source(source, r.get("metadata") or {})), None)
+
+
+def _gate_monitoring_snapshot(inputs: _GateInputs, baseline: dict | None) -> dict | None:
+    # Include the last historical snapshot even if a change reopened monitoring.
+    latest = _latest_measured(inputs.records, "monitoring", MONITORING_SOURCE)
     if not latest:
         return None
-    return monitoring_snapshot(
-        evidence_id=latest["id"], created_at=latest["timestamp"], content=latest["content"],
-        baseline_id=latest["metadata"].get("baseline_evidence_id"), current_baseline_id=baseline_id,
+    context = MonitoringContext(
+        baseline_id=baseline["id"] if baseline else None, baseline=baseline["content"] if baseline else None,
         reopened_at=inputs.reopened.get("monitoring", (None,))[0], cadence_hours=inputs.cadence, now=datetime.now(timezone.utc),
     )
+    snapshot, _ = context.compare(
+        evidence_id=latest["id"], created_at=latest["timestamp"], content=latest["content"],
+        baseline_id=latest["metadata"].get("baseline_evidence_id"),
+    )
+    return snapshot
 
 
 def _gate_payload(
@@ -383,9 +392,9 @@ def _gate_payload(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence,
         include_environmental=with_env, reopened_by=reopened_by,
     )
-    baseline_id = next((r["id"] for r in records if r["type"] == "fairness_test" and r.get("source") == RUN_SOURCE), None)
-    gate["monitoringBaselineId"] = baseline_id
-    snapshot = _gate_monitoring_snapshot(inputs, baseline_id)
+    baseline = _latest_measured(records, "fairness_test", RUN_SOURCE)
+    gate["monitoringBaselineId"] = baseline["id"] if baseline else None
+    snapshot = _gate_monitoring_snapshot(inputs, baseline)
     gate["monitoringSnapshot"] = snapshot
     if snapshot:
         for check in gate["checks"]:
@@ -813,9 +822,7 @@ def get_estate_failed_runs(
     ).fetchall()
     for kind, content_json, created_at in rows:
         content = json.loads(content_json or "{}")
-        if kind == "monitoring":
-            failed = monitoring_measurement(content).get("all_checks_pass") is False
-        elif kind == "evaluation_run":
+        if kind == "evaluation_run":
             failed = content.get("status") == "failed"
         else:
             status = point_estimate_status(content) if kind == "fairness_test" else None  # the same rule as the run lists and the gate
@@ -963,22 +970,36 @@ def _insert_evidence(db: Session, http: Request, current_user: TokenData, system
     return evidence_id
 
 
+def _measured_runs(db: Session, system_id: str, kind: str, source: str, limit: int) -> list:
+    """Apply the history limit after excluding imports that share a source name."""
+    query = text(
+        "SELECT id, title, content_json, confidence, created_at, metadata_json FROM governance_evidence "
+        "WHERE system_id = :id AND evidence_type = :kind AND source = :source "
+        "ORDER BY created_at DESC, id DESC"
+    ).execution_options(stream_results=True, max_row_buffer=50)
+    runs = []
+    with db.execute(query, {"id": system_id, "kind": kind, "source": source}) as rows:
+        for row in rows:
+            if measured_source(source, _load_json_value(row.metadata_json, {})):
+                runs.append(row)
+                if len(runs) >= limit:
+                    break
+    return runs
+
+
 def _latest_fairness_run(db: Session, system_id: str, *, reopened: dict | None = None) -> Optional[Dict[str, Any]]:
-    row = db.execute(
-        text("SELECT id, content_json, created_at FROM governance_evidence WHERE system_id = :id "
-             "AND evidence_type = 'fairness_test' AND source = :source ORDER BY created_at DESC, id DESC LIMIT 1"),
-        {"id": system_id, "source": RUN_SOURCE},
-    ).fetchone()
-    if not row:
+    rows = _measured_runs(db, system_id, "fairness_test", RUN_SOURCE, 1)
+    if not rows:
         return None
+    row = rows[0]
     if reopened is None:
         reopened = reopened_since(db, system_id)
     if "fairness" in reopened and not drop_superseded(
         [{"type": "fairness_test", "createdAt": row.created_at}], {"fairness": reopened["fairness"][0]}
     ):
         return None
-    content = json.loads(row[1] or "{}")
-    content["_evidence_id"], content["_created_at"] = row[0], row[2]
+    content = json.loads(row.content_json or "{}")
+    content["_evidence_id"], content["_created_at"] = row.id, row.created_at
     return content
 
 
@@ -1013,35 +1034,34 @@ def create_monitoring_run(
     title = f"Monitoring snapshot on {', '.join(attribute_list)} ({result['rows']} rows)"
     evidence_id = _insert_evidence(
         db, http, current_user, system_id,
-        evidence_type="monitoring", title=title, source="fairmind.monitoring", content=result, confidence=result["evidence_confidence"],
+        evidence_type="monitoring", title=title, source=MONITORING_SOURCE, content=result, confidence=result["evidence_confidence"],
         metadata={"provenance_class": "measured", "file_name": file.filename, "mapping": result["mapping"], "baseline_evidence_id": (baseline or {}).get("_evidence_id")},
     )
     watch = _watch(db, system_id)
     return {"evidenceId": evidence_id, "systemId": system_id, "title": title, "result": result, "watch": watch, "gate": _gate_payload(db, system_id, system.risk_tier)}
 
 
-def _monitoring_history(db: Session, system_id: str, cadence_hours: int, limit: int) -> list[tuple[dict, dict]]:
-    rows = db.execute(
-        text("SELECT id, title, content_json, confidence, created_at, metadata_json FROM governance_evidence "
-             "WHERE system_id = :id AND evidence_type = 'monitoring' AND source = 'fairmind.monitoring' "
-             "ORDER BY created_at DESC, id DESC LIMIT :limit"),
-        {"id": system_id, "limit": limit},
-    ).fetchall()
+def _monitoring_history(db: Session, system_id: str, cadence_hours: int, limit: int, *, for_watch: bool = False) -> list[tuple[dict, dict]]:
+    rows = _measured_runs(db, system_id, "monitoring", MONITORING_SOURCE, limit)
     if not rows:
         return []
     reopened = reopened_since(db, system_id)
     baseline = _latest_fairness_run(db, system_id, reopened=reopened)
-    now = datetime.now(timezone.utc)
+    context = MonitoringContext(
+        baseline_id=(baseline or {}).get("_evidence_id"), baseline=baseline,
+        reopened_at=reopened.get("monitoring", (None,))[0], cadence_hours=cadence_hours, now=datetime.now(timezone.utc),
+    )
     history = []
     for row in rows:
-        content = json.loads(row.content_json or "{}")
-        snapshot = monitoring_snapshot(
-            evidence_id=row.id, created_at=row.created_at, content=content,
+        # Only reopening monitoring resets the entire window. Reopening
+        # fairness alone invalidates the reference, not measured disparity.
+        if for_watch and context.predates_reopening(row.created_at):
+            break
+        snapshot, measured = context.compare(
+            evidence_id=row.id, created_at=row.created_at, content=json.loads(row.content_json or "{}"),
             baseline_id=_load_json_value(row.metadata_json, {}).get("baseline_evidence_id"),
-            current_baseline_id=(baseline or {}).get("_evidence_id"), reopened_at=reopened.get("monitoring", (None,))[0],
-            cadence_hours=cadence_hours, now=now,
         )
-        history.append(({**snapshot, "title": row.title, "confidence": row.confidence}, monitoring_measurement(content)))
+        history.append(({**snapshot, "title": row.title, "confidence": row.confidence}, measured))
     return history
 
 
@@ -1051,15 +1071,20 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
     Never opens a second finding while one from the watch is still open, and never closes one.
     """
     policy = _monitoring_policy(db, system_id)
-    snapshots = _monitoring_history(db, system_id, policy["cadenceHours"], 50)
+    snapshots = _monitoring_history(db, system_id, policy["cadenceHours"], 50, for_watch=True)
     consecutive = drifting = 0
     for snapshot, content in snapshots:
-        # A watch window may span several cadences, but never a new model or baseline.
-        if (snapshot["comparisonStatus"] == "superseded"
-                or snapshot["baselineEvidenceId"] != snapshots[0][0]["baselineEvidenceId"]
-                or content.get("all_checks_pass") is not False):
+        if content.get("all_checks_pass") is not False:
             break
-        if drifting == consecutive and monitoring_drift_status(content.get("attributes") or []) == "drifting":
+        # Replacing a baseline invalidates prior drift comparisons, but each
+        # snapshot's disparity is measured independently of the reference.
+        attributes = content.get("attributes") or []
+        same_baseline = snapshot["baselineEvidenceId"] == snapshots[0][0]["baselineEvidenceId"]
+        drift_failure = same_baseline and content.get("drift_status") == "drifting"
+        disparity_failure = any((a.get("checks") or {}).get("disparate_impact") is False for a in attributes)
+        if not drift_failure and not disparity_failure:
+            break
+        if drift_failure and drifting == consecutive:
             drifting += 1
         consecutive += 1
     open_finding = db.execute(

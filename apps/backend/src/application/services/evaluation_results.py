@@ -17,19 +17,20 @@ from sqlalchemy.orm import Session
 from src.application.services.fairness_run_service import (
     DEFAULT_CADENCE_HOURS,
     EVALUATION_RUN,
-    RUN_SOURCE,
-    monitoring_snapshot,
-    monitoring_measurement,
     MIN_GROUP_SIZE,
+    MONITORING_SOURCE,
     PROOF_MAX_AGE,
     RATE_DRIFT_THRESHOLD,
+    RUN_SOURCE,
+    MonitoringContext,
     _record_time,
-    deciding_runs,
-    proof_status,
     _tokens,
+    deciding_runs,
     error_rate_gap,
     gap_status,
     large_group_ratio,
+    measured_source,
+    proof_status,
     ratio_status,
     worst_status,
 )
@@ -176,11 +177,44 @@ def _stale(row, changed: Dict[str, Dict[str, datetime]], check: str = ANY_CHANGE
     return filed is None or filed < at
 
 
+def _stored_object(raw: Optional[str]) -> dict:
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _monitoring_result(summary: dict, measured: dict, required: set[str]) -> Tuple[str, str]:
+    """EV-FAI-07 judges only impact ratio. Explain the wider snapshot beside its own verdict."""
+    comparison = summary["comparisonStatus"]
+    if comparison == "stale":
+        return "insufficient", "Monitoring snapshot is out of date. Take a new snapshot."
+    if comparison == "no_baseline":
+        return "insufficient", "No baseline run to compare against"
+    if comparison == "incomplete":
+        return "insufficient", "Drift unknown. Check that all attributes and groups match the baseline, then take a new snapshot."
+    if comparison != "current":
+        return "insufficient", "Drift unknown. Take a new snapshot against the current fairness baseline."
+
+    status, detail = _fairness_drift(measured) or ("insufficient", "No impact ratio to compare")
+    if status == "passed" and required.difference(a["attribute"] for a in measured["attributes"]):
+        # A rate alert can stand on partial coverage. A ratio pass needs every attribute.
+        status, detail = "insufficient", "The snapshot omits a baseline attribute"
+    if summary["driftStatus"] == "drifting":
+        note = "Monitoring detected drift."
+        if any((a.get("checks") or {}).get("selection_rate_stable") is False for a in measured["attributes"]):
+            note = "Monitoring detected drift in selection rates."
+    else:
+        note = "Monitoring found no drift against the baseline."
+    return status, f"{detail}. {note}"
+
+
 def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """Latest results and their status within the requested system or organisation.
 
     A result filed before the change that reopened its check (any material change, for an engine run) no longer
-    counts: that system reads as not run.
+    counts. Monitoring retains the latest snapshot as insufficient so its comparison stays visible.
     """
     rows = (
         db.execute(
@@ -198,35 +232,46 @@ def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[s
         .all()
     )
     changed = _changed_at(db, org_id, system_id)
-    baselines: Dict[str, str] = {}
+    baselines = {}
     for row in rows:
-        if row["evidence_type"] == "fairness_test" and row["source"] == RUN_SOURCE and not _stale(row, changed, "fairness"):
-            baselines.setdefault(row["system_id"], row["id"])
+        if row["evidence_type"] != "fairness_test" or row["source"] != RUN_SOURCE or row["system_id"] in baselines:
+            continue
+        if not _stale(row, changed, "fairness") and measured_source(row["source"], _stored_object(row["metadata_json"])):
+            baselines[row["system_id"]] = row
     now = datetime.now(timezone.utc)
     out: Dict[str, Dict[str, Any]] = {}
     for ev_id, (evidence_type, rule) in RULES.items():
         latest: Dict[str, dict] = {}
         for row in rows:
-            if row["evidence_type"] != evidence_type or row["system_id"] in latest or _stale(row, changed, RULE_CHECK[evidence_type]):
+            if row["evidence_type"] != evidence_type or row["system_id"] in latest:
                 continue
-            try:
-                content = json.loads(row["content_json"] or "{}")
-                verdict = rule(monitoring_measurement(content) if ev_id == "EV-FAI-07" else content)
-                if ev_id == "EV-FAI-07" and verdict and verdict[0] != "insufficient":
-                    # EV-FAI-07 measures impact ratio only. Require a current reference
-                    # without substituting the wider snapshot verdict for that metric.
-                    summary = monitoring_snapshot(
-                        evidence_id=row["id"], created_at=row["created_at"], content=content,
-                        baseline_id=json.loads(row["metadata_json"] or "{}").get("baseline_evidence_id"),
-                        current_baseline_id=baselines.get(row["system_id"]), reopened_at=None,
-                        cadence_hours=row["cadence_hours"] or DEFAULT_CADENCE_HOURS, now=now,
+            if ev_id == "EV-FAI-07":
+                metadata = _stored_object(row["metadata_json"])
+                if row["source"] != MONITORING_SOURCE or not measured_source(row["source"], metadata):
+                    continue
+                baseline = baselines.get(row["system_id"])
+                context = MonitoringContext(
+                    baseline_id=baseline["id"] if baseline else None,
+                    baseline=_stored_object(baseline["content_json"]) if baseline else None,
+                    reopened_at=changed.get(row["system_id"], {}).get("monitoring"),
+                    cadence_hours=row["cadence_hours"] or DEFAULT_CADENCE_HOURS, now=now,
+                )
+                try:
+                    summary, measured = context.compare(
+                        evidence_id=row["id"], created_at=row["created_at"], content=_stored_object(row["content_json"]),
+                        baseline_id=metadata.get("baseline_evidence_id"),
                     )
-                    if summary["comparisonStatus"] == "stale":
-                        verdict = "insufficient", "Monitoring snapshot is out of date. Take a new snapshot."
-                    elif summary["comparisonStatus"] != "current":
-                        verdict = "insufficient", "Take a new snapshot against the current fairness baseline."
-            except (KeyError, TypeError, ValueError):
-                verdict = None  # a run stored in an older shape is skipped, not guessed at
+                    verdict = _monitoring_result(summary, measured, context.required_attributes)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # An incomplete snapshot cannot bring an older pass back into force.
+                    verdict = "insufficient", "Drift unknown. Take a new monitoring snapshot."
+            else:
+                if _stale(row, changed, RULE_CHECK[evidence_type]):
+                    continue
+                try:
+                    verdict = rule(json.loads(row["content_json"] or "{}"))
+                except (KeyError, TypeError, ValueError):
+                    verdict = None  # a run stored in an older shape is skipped, not guessed at
             if verdict and verdict[0] == "passed" and _aged(row["created_at"], now):
                 latest[row["system_id"]] = None  # the newest readable result is a pass over a year old: stale, that system reads as not run
             elif verdict:

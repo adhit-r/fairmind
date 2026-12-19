@@ -712,15 +712,20 @@ def _snapshot(age_days: float, now: datetime, **extra) -> dict:
     return {"id": f"m-{age_days}", "evidenceType": "monitoring", "confidence": 0.9, "metadata": {"provenance_class": "measured"}, "timestamp": (now - timedelta(days=age_days)).isoformat(), "content": {"all_checks_pass": True, "attributes": []}, **extra}
 
 
+def _rates_csv(selected, selected_b=None):
+    # Exactly 100 decisions per group. Only selection rates change between uploads.
+    counts = {"A": selected, "B": selected if selected_b is None else selected_b}
+    rows = [f"{g},{i // 2 % 2},{i % 2},{int(i < n)}" for g, n in counts.items() for i in range(100)]
+    return ("group,region,label,prediction\n" + "\n".join(rows)).encode()
+
+
 @pytest.fixture
 def monitoring_series(attested_release_system):
     client, _, _, base = attested_release_system
 
-    def upload(endpoint, selected=50):
-        # Exactly 100 decisions per group. Only selection rates change between uploads.
-        rows = [f"{g},{i % 2},{int(i < selected)}" for g in ("A", "B") for i in range(100)]
-        data = ("group,label,prediction\n" + "\n".join(rows)).encode()
-        fields = {"attributes": "group", "prediction": "prediction"}
+    def upload(endpoint, selected=50, *, selected_b=None, attributes="group", **options):
+        data = _rates_csv(selected, selected_b)
+        fields = {"attributes": attributes, "prediction": "prediction", **options}
         if endpoint == "fairness-runs":
             fields["outcome"] = "label"
         return client.post(
@@ -741,6 +746,66 @@ def _latest_comparison(client, base, status, drift):
         assert check["detail"]["drift_status"] == drift
         assert check["detail"]["comparison_status"] == status
     return snapshot, check
+
+
+def test_missing_baseline_attribute_prevents_stability_but_does_not_hide_drift(monitoring_series):
+    client, base, upload = monitoring_series
+    upload("fairness-runs", attributes="group,region")
+    partial = upload("monitoring-runs")
+    assert partial["result"]["drift_status"] == "unknown"
+    _latest_comparison(client, base, "incomplete", "unknown")
+
+    shifted = upload("monitoring-runs", 45)
+    assert shifted["result"]["drift_status"] == "drifting"
+    _latest_comparison(client, base, "current", "drifting")
+
+
+@pytest.mark.parametrize("label", ["0", 0])
+def test_monitoring_uses_the_baseline_favorable_label_and_rejects_conflicts(label):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    mapping = {"attributes": ["group"], "prediction": "prediction"}
+    baseline = run_fairness(_rates_csv(80), outcome="label", favorable_label=label, **mapping)
+    result = run_monitoring(_rates_csv(20), baseline=baseline, **mapping)
+    assert result["attributes"][0]["selection_rates"] == {"A": 0.8, "B": 0.8}
+    assert result["attributes"][0]["max_rate_drift"] == pytest.approx(0.6)
+    assert result["drift_status"] == "drifting"
+    with pytest.raises(FairnessRunError, match="(?i)favou?rable"):
+        run_monitoring(_rates_csv(20), baseline=baseline, favorable_label="1", **mapping)
+
+
+@pytest.mark.parametrize("label", ["0", "1"])
+def test_inherited_label_accepts_a_decimal_export_of_binary_predictions(label):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    mapping = {"attributes": ["group"], "prediction": "prediction"}
+    data = _rates_csv(80)
+    baseline = run_fairness(data, outcome="label", favorable_label=label, **mapping)
+    decimals = b"\n".join(line + b".0" if i else line for i, line in enumerate(data.splitlines()))
+    result = run_monitoring(decimals, baseline=baseline, **mapping)
+    assert result["drift_status"] == "stable"
+
+
+def test_watch_does_not_count_unverifiable_legacy_label_comparisons(monitoring_series):
+    import json
+    from sqlalchemy import text
+    from database.connection import db_manager
+
+    client, base, upload = monitoring_series
+    upload("fairness-runs", 80, favorable_label="0")
+    for _ in range(2):
+        run = upload("monitoring-runs", 20)
+        content = run["result"]
+        del content["mapping"]["favorable_label"]
+        with db_manager.SessionLocal() as db:
+            db.execute(text("UPDATE governance_evidence SET content_json = :raw WHERE id = :id"),
+                       {"raw": json.dumps(content), "id": run["evidenceId"]})
+            db.commit()
+    snapshot, _ = _latest_comparison(client, base, "incomplete", "unknown")
+    assert snapshot["recordedDriftStatus"] == "drifting"
+    watch = upload("monitoring-runs", 20)["watch"]
+    assert watch["consecutiveDrifting"] == watch["consecutiveOutsideThresholds"] == 1
+    assert not watch["findingOpened"]
 
 
 def test_monitoring_requires_a_new_baseline_after_a_model_change(monitoring_series):
@@ -821,6 +886,33 @@ def test_changed_baseline_preserves_recorded_failures_and_restarts_the_watch(mon
     assert watch["consecutiveDrifting"] == 1 and not watch["findingOpened"]
     current, _ = _latest_comparison(client, base, "current", "drifting")
     assert current["baselineEvidenceId"] == replacement["evidenceId"]
+
+
+def test_replacing_the_baseline_does_not_reset_repeated_disparity_failures(monitoring_series):
+    _, _, upload = monitoring_series
+    # Identical rates throughout. Only the current impact ratio (0.30 / 0.50) fails.
+    first = upload("fairness-runs", selected_b=30)
+    for n in (1, 2):
+        watch = upload("monitoring-runs", selected_b=30)["watch"]
+        assert watch["consecutiveOutsideThresholds"] == n and not watch["findingOpened"]
+    replacement = upload("fairness-runs", selected_b=30)
+    assert replacement["evidenceId"] != first["evidenceId"]
+    watch = upload("monitoring-runs", selected_b=30)["watch"]
+    assert watch["consecutiveDrifting"] == 0
+    assert watch["consecutiveOutsideThresholds"] == 3 and watch["findingOpened"]
+
+
+@pytest.mark.parametrize("part,expected", [("threshold", 3), ("model", 1)])
+def test_only_reopening_monitoring_resets_independent_disparities(monitoring_series, part, expected):
+    client, base, upload = monitoring_series
+    upload("fairness-runs", selected_b=30)
+    for _ in range(2):
+        upload("monitoring-runs", selected_b=30)
+    client.post(f"{base}/changes", json={"parts": [part], "toVersion": "v2"}).raise_for_status()
+    watch = upload("monitoring-runs", selected_b=30)["watch"]
+    assert watch["consecutiveDrifting"] == 0
+    assert watch["consecutiveOutsideThresholds"] == expected
+    assert watch["findingOpened"] == (expected == 3)
 
 
 def test_expired_snapshot_preserves_the_stable_comparison_only_as_history(monitoring_series):

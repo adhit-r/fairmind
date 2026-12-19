@@ -73,7 +73,7 @@ export function MonitoringRunPanel({
           <div className="text-[13.5px] font-semibold">Monitoring snapshot from production decisions</div>
           <div className="text-[12px] text-[var(--fm-ink2)]">
             A CSV of recent decisions with the model&apos;s prediction or score and the protected attributes.{' '}
-            {hasBaseline ? 'Use the same attributes and groups as the latest fairness test to compare drift.' : 'Run a fairness test first to establish a baseline for drift. Otherwise this snapshot measures current rates only.'}
+            {hasBaseline ? 'Include all attributes and groups from the latest fairness test. Predictions use that test’s favorable label.' : 'Run a fairness test first to establish a baseline for drift. Otherwise this snapshot measures current rates only.'}
           </div>
         </div>
         <label className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[var(--fm-ink)] px-4 text-[12.5px] font-semibold text-white">

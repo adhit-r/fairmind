@@ -13,6 +13,7 @@ import itertools
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
@@ -282,6 +283,14 @@ def _binary(series: pd.Series, favorable: Any, name: str) -> np.ndarray:
         if uniques <= {"0", "1", "true", "false", "yes", "no", "True", "False", "Yes", "No"}:
             return values.astype(str).str.lower().isin(["1", "true", "yes"]).astype(int).to_numpy()
         raise FairnessRunError(f"Column {name} is not 0/1; say which value counts as favorable")
+    if pd.api.types.is_numeric_dtype(values):
+        # CSV exports may alternate between 1 and 1.0 for the same decision.
+        try:
+            numeric = float(favorable)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return (values == numeric).astype(int).to_numpy()
     return (values.astype(str) == str(favorable)).astype(int).to_numpy()
 
 
@@ -485,6 +494,7 @@ SCORE_BINS = np.linspace(0.0, 1.0, 11)
 PSI_MODERATE, PSI_SIGNIFICANT = 0.10, 0.25
 RATE_DRIFT_THRESHOLD = 0.05
 RUN_SOURCE = "fairmind.fairness_library"
+MONITORING_SOURCE = "fairmind.monitoring"
 DEFAULT_CADENCE_HOURS = 168
 
 
@@ -508,13 +518,24 @@ def psi(expected_counts: List[int], actual_counts: List[int]) -> Optional[float]
     return float(np.sum((a - e) * np.log(a / e)))
 
 
-def monitoring_drift_status(attributes: List[Dict[str, Any]]) -> str:
+def measured_source(source: str, metadata: dict) -> bool:
+    """An imported record can share a source name without being a measured run."""
+    return source in (RUN_SOURCE, MONITORING_SOURCE) and metadata.get("provenance_class") == "measured"
+
+
+def _rate_delta(rate: float, baseline: float = 0.0) -> float:
+    # Discard subtraction noise at the five-point threshold. With at most
+    # 100k rows, a real selection rate difference cannot be this close to it.
+    return round(abs(rate - baseline), 12)
+
+
+def monitoring_drift_status(attributes: List[Dict[str, Any]], required: Iterable[str] = ()) -> str:
     """Report baseline comparisons separately from the current snapshot's disparity check.
 
     A failed comparison stands even if another attribute has incomplete coverage.
     Historical snapshots may predate some of these measurements.
     """
-    complete = bool(attributes)
+    complete = bool(attributes) and set(required).issubset(a.get("attribute") for a in attributes)
     for attr in attributes:
         checks = attr.get("checks") or {}
         if any(checks.get(key) is False for key in ("selection_rate_stable", "score_stable", "impact_ratio_stable")):
@@ -548,6 +569,12 @@ def run_monitoring(
         proba = pd.to_numeric(frame[score], errors="coerce").to_numpy(dtype=float)
         if np.isnan(proba).any():
             raise FairnessRunError(f"Column {score} has non-numeric values")
+    if prediction and baseline:
+        reference = (baseline.get("mapping") or {}).get("favorable_label")
+        if favorable_label in (None, ""):
+            favorable_label = reference
+        elif str(favorable_label) != str(1 if reference in (None, "") else reference):
+            raise FairnessRunError("Use the same favorable label as the baseline fairness test")
     y_pred = _binary(frame[prediction], favorable_label, prediction) if prediction else (proba >= score_threshold).astype(int)
 
     base_attrs = {a["attribute"]: a for a in (baseline or {}).get("attributes", [])}
@@ -561,9 +588,7 @@ def run_monitoring(
         top = max(rates.values())
         di_ratio = float(min(rates.values()) / top) if top > 0 else 0.0
         base_rates = (base_attrs.get(attribute) or {}).get("selection_rates") or {}
-        # Sampling rates from at most 100k rows cannot differ from the 5-point
-        # boundary by as little as 1e-12. Discard binary subtraction noise there.
-        drift = {g: round(abs(rates[g] - base_rates[g]), 12) for g in rates if g in base_rates}
+        drift = {g: _rate_delta(rates[g], base_rates[g]) for g in rates if g in base_rates}
         psi_by_group: Dict[str, Optional[float]] = {}
         if proba is not None and base_hist.get("by_attribute", {}).get(attribute):
             for g in groups:
@@ -580,7 +605,7 @@ def run_monitoring(
             (count >= MIN_GROUP_SIZE) == (base.get("groups", {}).get(group, 0) >= MIN_GROUP_SIZE)
             for group, count in sizes.items()
         )
-        ratio_change = round(abs(ratio - base_ratio), 12) if comparable and ratio is not None and base_ratio is not None else None
+        ratio_change = _rate_delta(ratio, base_ratio) if comparable and ratio is not None and base_ratio is not None else None
         checks = {"disparate_impact": bool(di_ratio >= DI_THRESHOLD)}
         if ratio_change is not None:
             checks["impact_ratio_stable"] = ratio_change < RATE_DRIFT_THRESHOLD
@@ -613,11 +638,11 @@ def run_monitoring(
         {
             "rows": n,
             "positive_rate": float(y_pred.mean()),
-            "mapping": {"prediction": prediction, "score": score, "attributes": attributes},
+            "mapping": {"prediction": prediction, "score": score, "attributes": attributes, "favorable_label": favorable_label},
             "thresholds": {"disparate_impact_ratio": DI_THRESHOLD, "rate_drift": RATE_DRIFT_THRESHOLD, "psi_moderate": PSI_MODERATE, "psi_significant": PSI_SIGNIFICANT},
-            "baseline": {"present": bool(baseline), "rows": (baseline or {}).get("rows")},
+            "baseline": {"present": bool(baseline), "rows": (baseline or {}).get("rows"), "attributes": list(base_attrs)},
             "overall_psi": overall_psi,
-            "drift_status": monitoring_drift_status(per_attribute),
+            "drift_status": monitoring_drift_status(per_attribute, base_attrs),
             "attributes": per_attribute,
             "all_checks_pass": bool(all_pass),
             "evidence_confidence": round(min(confidence, 1.0), 2),
@@ -820,57 +845,78 @@ def monitoring_measurement(content: dict) -> dict:
         rate = attr.get("max_rate_drift")
         ratio, base = attr.get("impact_ratio"), attr.get("baseline_impact_ratio")
         if isinstance(rate, (int, float)) and "selection_rate_stable" in checks:
-            rate = round(rate, 12)
+            rate = _rate_delta(rate)
             if checks["selection_rate_stable"] != (rate < RATE_DRIFT_THRESHOLD):
                 checks = {**checks, "selection_rate_stable": rate < RATE_DRIFT_THRESHOLD}
                 attr = {**attr, "checks": checks, "max_rate_drift": rate}
                 changed = True
         if "impact_ratio_stable" in checks and isinstance(ratio, (int, float)) and isinstance(base, (int, float)):
-            delta = round(abs(ratio - base), 12)
+            delta = _rate_delta(ratio, base)
             if checks["impact_ratio_stable"] != (delta < RATE_DRIFT_THRESHOLD):
                 checks = {**checks, "impact_ratio_stable": delta < RATE_DRIFT_THRESHOLD}
                 attr = {**attr, "checks": checks, "impact_ratio_change": delta}
                 changed = True
+        elif "impact_ratio_stable" not in checks and attr.get("impact_ratio_change") is not None:
+            # Legacy runs could persist a difference for non-comparable groups.
+            attr = {**attr, "impact_ratio_change": None}
+            changed = True
         attrs.append(attr)
     if not changed:
         return content
     return {**content, "attributes": attrs, "all_checks_pass": all(all((a.get("checks") or {}).values()) for a in attrs)}
 
 
-def monitoring_snapshot(
-    *, evidence_id: str, created_at: str, content: dict, baseline_id: Optional[str],
-    current_baseline_id: Optional[str], reopened_at: Optional[datetime], cadence_hours: int, now: datetime,
-) -> dict:
-    """Keep the comparison at capture separate from evidence about today's system.
+@dataclass(frozen=True)
+class MonitoringContext:
+    """Current system facts shared by the gate, catalogue, watch and reports."""
 
-    The gate, catalogue, watch, history and reports must not describe an old
-    measurement as stable against a replacement baseline.
-    """
-    measured = monitoring_measurement(content)
-    recorded = monitoring_drift_status(content.get("attributes") or [])
-    drift = monitoring_drift_status(measured.get("attributes") or [])
-    at = _record_time({"createdAt": created_at})
-    if reopened_at and (not at or at < reopened_at):
-        status = "superseded"
-    elif not at or now - at > timedelta(hours=STALE_AFTER_CADENCES * cadence_hours):
-        status = "stale"
-    elif baseline_id and not current_baseline_id:
-        # A threshold or data change can reopen fairness alone.
-        status = "superseded"
-    elif not baseline_id and not current_baseline_id:
-        status = "no_baseline"
-    elif baseline_id != current_baseline_id:
-        status = "baseline_changed"
-    elif drift == "unknown":
-        status = "incomplete"
-    else:
-        status = "current"
-    return {
-        "evidenceId": evidence_id, "createdAt": created_at, "baselineEvidenceId": baseline_id,
-        "allChecksPass": measured.get("all_checks_pass"), "recordedDriftStatus": recorded,
-        "recordedAllChecksPass": content.get("all_checks_pass"),
-        "comparisonStatus": status, "driftStatus": drift if status == "current" else "unknown",
-    }
+    baseline_id: Optional[str]
+    baseline: Optional[dict]
+    reopened_at: Optional[datetime]
+    cadence_hours: int
+    now: datetime
+
+    @property
+    def required_attributes(self) -> set[str]:
+        return {a["attribute"] for a in (self.baseline or {}).get("attributes") or []}
+
+    def predates_reopening(self, created_at: str) -> bool:
+        at = _record_time({"createdAt": created_at})
+        return self.reopened_at is not None and (at is None or at < self.reopened_at)
+
+    def compare(self, *, evidence_id: str, created_at: str, content: dict, baseline_id: Optional[str]) -> tuple[dict, dict]:
+        """Keep the comparison at capture separate from evidence about today's system."""
+        measured = monitoring_measurement(content)
+        recorded = content.get("drift_status") or monitoring_drift_status(content.get("attributes") or [])
+        baseline = self.baseline or {}
+        drift = monitoring_drift_status(measured.get("attributes") or [], self.required_attributes)
+        mapping = content.get("mapping") or {}
+        label = (baseline.get("mapping") or {}).get("favorable_label")
+        if mapping.get("prediction") and label not in (None, "", 1, "1") and str(mapping.get("favorable_label")) != str(label):
+            # Pre-fix snapshots did not retain which prediction value was counted.
+            drift = "unknown"
+        at = _record_time({"createdAt": created_at})
+        if self.predates_reopening(created_at):
+            status = "superseded"
+        elif not at or self.now - at > timedelta(hours=STALE_AFTER_CADENCES * self.cadence_hours):
+            status = "stale"
+        elif baseline_id and not self.baseline_id:
+            # A threshold or data change can reopen fairness alone.
+            status = "superseded"
+        elif not baseline_id and not self.baseline_id:
+            status = "no_baseline"
+        elif baseline_id != self.baseline_id:
+            status = "baseline_changed"
+        elif drift == "unknown":
+            status = "incomplete"
+        else:
+            status = "current"
+        return {
+            "evidenceId": evidence_id, "createdAt": created_at, "baselineEvidenceId": baseline_id,
+            "allChecksPass": measured.get("all_checks_pass"), "recordedDriftStatus": recorded,
+            "recordedAllChecksPass": content.get("all_checks_pass"),
+            "comparisonStatus": status, "driftStatus": drift if status == "current" else "unknown",
+        }, {**measured, "drift_status": drift}
 
 
 def _span(hours: float) -> str:
@@ -959,7 +1005,7 @@ def release_gate(
                     content = monitoring_measurement(content)
                 detail = {"all_checks_pass": content.get("all_checks_pass") if key == "monitoring" else _fairness_run_passes(record), "rows": content.get("rows"), "attributes": [a.get("attribute") for a in content.get("attributes", [])]}
                 if key == "monitoring":
-                    detail["drift_status"] = monitoring_drift_status(content.get("attributes") or [])
+                    detail["drift_status"] = monitoring_drift_status(content.get("attributes") or [], (content.get("baseline") or {}).get("attributes", []))
                 if detail["all_checks_pass"] is False:
                     reasons.append("Measured fairness checks fail on at least one attribute" if key == "fairness" else "Latest monitoring snapshot shows drift or disparity outside thresholds")
                     if evidence_id:

@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { historicalSnapshot, snapshotNextStep, snapshotStatus } from './monitoring'
+import { historicalSnapshot, snapshotNextStep, snapshotReason, snapshotStatus } from './monitoring'
+
+test('comparison reasons distinguish historical snapshots from gaps in current evidence', () => {
+  for (const comparison of [undefined, 'current'] as const) {
+    assert.equal(snapshotReason(comparison), null)
+    assert.equal(snapshotNextStep(comparison), null)
+    assert.equal(historicalSnapshot(comparison), false)
+  }
+  for (const comparison of ['no_baseline', 'incomplete'] as const) {
+    assert.equal(historicalSnapshot(comparison), false)
+  }
+  assert.equal(snapshotReason('stale'), 'Snapshot stale')
+  assert.equal(snapshotReason('superseded'), 'System changed')
+  assert.equal(snapshotReason('baseline_changed'), 'Baseline changed')
+})
 
 test('receiving a snapshot and measuring drift are separate outcomes', () => {
   assert.equal(snapshotStatus(undefined, true), 'Drift unknown')

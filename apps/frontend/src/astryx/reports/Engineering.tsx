@@ -95,20 +95,20 @@ export function MonitoringCard({ systems }: { systems: GateSystem[] }) {
   if (!rows.length) return null
   return (
     <Card span={12} title="Monitoring drift" sub="Latest snapshot for each system and its comparison with the fairness baseline.">
-      <ul className="rp-list">
+      <ul className="rp-list rp-monitoring">
         {rows.map(({ id, name, monitoringSnapshot: snapshot }) => {
           const next = snapshot ? snapshotNextStep(snapshot.comparisonStatus) : 'Record a monitoring snapshot.'
           return (
             <li key={id}>
               <div>
                 <div className="t">
-                  <Link className="underline" href={`/systems/${encodeURIComponent(id)}#operate`}>{name}</Link>
+                  <Link href={`/systems/${encodeURIComponent(id)}#watch`}>{name}</Link>
                   {' · '}{snapshot ? snapshotStatus(snapshot.driftStatus, snapshot.allChecksPass, snapshot.comparisonStatus) : 'No snapshot recorded'}
                 </div>
                 {snapshot && (
                   <div className="s">
-                    {when(snapshot.createdAt)} · <Link className="underline" href={evidenceRecordHref(id, snapshot.evidenceId)}>Snapshot {shortHash(snapshot.evidenceId)}</Link>
-                    {snapshot.baselineEvidenceId && <> · <Link className="underline" href={evidenceRecordHref(id, snapshot.baselineEvidenceId)}>Baseline used {shortHash(snapshot.baselineEvidenceId)}</Link></>}
+                    {when(snapshot.createdAt)} · <Link href={evidenceRecordHref(id, snapshot.evidenceId)}>Snapshot {shortHash(snapshot.evidenceId)}</Link>
+                    {snapshot.baselineEvidenceId && <> · <Link href={evidenceRecordHref(id, snapshot.baselineEvidenceId)}>Baseline used {shortHash(snapshot.baselineEvidenceId)}</Link></>}
                   </div>
                 )}
                 {next && <div className="s">{next}</div>}
