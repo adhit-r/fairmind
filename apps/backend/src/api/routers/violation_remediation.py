@@ -19,8 +19,7 @@ from src.application.services.eval_engines import REGISTRY
 from src.application.services.fairness_run_service import proof_status
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, OrgMembership
 from src.application.services.system_lifecycle_service import CLOSED_RISK_STATUSES
-
-NAMESPACE = "compliance.violation.remediation"
+from src.application.services.remediation_records import NAMESPACE, REMEDIATION_ASSIGNED, VIOLATION_VERIFIED
 
 
 def _audit(db, m, violation, action, details):
@@ -90,7 +89,7 @@ def assign(db: Session, m: OrgMembership, violation: ComplianceViolation, reques
     db.add(ServiceRecord(
         namespace=NAMESPACE, scope=m.org_id, record_key=violation.id, payload_json=json.dumps(data),
     ))
-    _audit(db, m, violation, "compliance.remediation_assigned", {**data, "assignee_user_id": request.assignee_user_id})
+    _audit(db, m, violation, REMEDIATION_ASSIGNED, {**data, "assignee_user_id": request.assignee_user_id})
 
 
 def _for_findings(org_id, ids):
@@ -212,4 +211,4 @@ def verify(db: Session, m: OrgMembership, violation: ComplianceViolation, reques
     )
     record.payload_json = json.dumps(data)
     record.updated_at = now.isoformat()
-    _audit(db, m, violation, "compliance.violation_verified", data)
+    _audit(db, m, violation, VIOLATION_VERIFIED, data)

@@ -34,6 +34,7 @@ from src.application.services import ledger_service
 from src.application.services.clause_map_service import CATALOGUE_PATH, _csv_cell as _csv_text, clause_map
 from src.application.services.decision_seal_service import chain_head, entry_hash, evidence_records, list_seals
 from src.application.services.policy_export_service import published_policies
+from src.application.services.remediation_export_service import append_violation_remediation
 
 MANIFEST_VERSION = 3
 SHARE_TTL = timedelta(days=30)
@@ -178,6 +179,7 @@ def build_manifest(
             "remediation": _rows(db, _REMEDIATION_SQL, {"id": system["id"]}),
             "controlLinks": _rows(db, _LINKS_SQL, {"id": system["id"]}),
         })
+    append_violation_remediation(db, org_id, out)
     return {
         "version": MANIFEST_VERSION,
         "title": title,
