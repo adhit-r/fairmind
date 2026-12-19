@@ -20,15 +20,13 @@ const DECISION_LABEL: Record<Decision, [string, string]> = {
   reject: ['Reject', 'Rejecting'],
 }
 
-/** One line on what an event recorded: a step's submitted output, a decision, or the evidence seal. */
+/** What an event recorded: a step's submitted output, a decision, or the evidence seal. */
 function detailOf(e: RunEvent): string {
   const p = e.payload ?? {}
   if (typeof p.summary === 'string') {
     const how =
       p.source !== 'agent' ? null : p.mode === 'llm' ? ['agent', p.model, p.confidence ? `${p.confidence} confidence` : null].filter(Boolean).join(', ') : 'agent, by rules'
-    const external = typeof p.externalReference === 'string' ? `External record supplied by reviewer · ${p.externalReference}` : null
-    const draft = p.reportedDraftMode ? 'Draft reviewed by a person' : null
-    return [p.summary, draft, external, typeof p.route === 'string' ? `(${p.route})` : null, how ? `[${how}]` : null].filter(Boolean).join(' ')
+    return [p.summary, typeof p.route === 'string' ? `(${p.route})` : null, how ? `[${how}]` : null].filter(Boolean).join(' ')
   }
   if (typeof p.decision === 'string') {
     const label = DECISION_LABEL[p.decision as Decision]?.[0] ?? p.decision
@@ -42,6 +40,23 @@ function detailOf(e: RunEvent): string {
       ? `Emailed ${String(p.recipients)} ${p.recipients === 1 ? 'reviewer' : 'reviewers'}`
       : `Nobody was messaged${typeof p.reason === 'string' ? `: ${p.reason}` : ''}`
   return ''
+}
+
+function LedgerRecord({ event }: { event: RunEvent }) {
+  const detail = detailOf(event)
+  const { reportedDraftMode, externalReference } = event.payload ?? {}
+  return (
+    <div className="grid gap-1 [overflow-wrap:anywhere]">
+      {!!reportedDraftMode && <p>Draft reviewed by a person</p>}
+      {typeof externalReference === 'string' && <p>External record supplied by reviewer · {externalReference}</p>}
+      {detail.length > 120 ? (
+        <details>
+          <summary className="cursor-pointer font-medium underline">Full record for event {event.seq}</summary>
+          <p className="mt-1 whitespace-pre-wrap">{detail}</p>
+        </details>
+      ) : <span className="whitespace-pre-wrap">{detail}</span>}
+    </div>
+  )
 }
 
 /** Remounts per organisation and run, so drafted output, notes and errors never carry over to another run. */
@@ -273,8 +288,8 @@ function RunView({ runId }: { runId: string }) {
                     <td className={`py-[9px] pr-3 tabular-nums ${MUTED}`}>{e.seq}</td>
                     <td className="py-[9px] pr-3 font-mono text-xs">{e.kind}</td>
                     <td className="py-[9px] pr-3">{view.titleOf(e.stepId) || <span className="text-[var(--fm-ink3)]">Run</span>}</td>
-                    <td className="max-w-[280px] py-[9px] pr-3 leading-snug" title={detailOf(e) || undefined}>
-                      <span className="line-clamp-2">{detailOf(e)}</span>
+                    <td className="max-w-[280px] py-[9px] pr-3 leading-snug">
+                      <LedgerRecord event={e} />
                     </td>
                     <td className={`whitespace-nowrap py-[9px] pr-3 ${MUTED}`}>{when(e.createdAt)}</td>
                     <td className="py-[9px] pr-3 font-mono text-xs text-[var(--fm-ink3)]" title={e.prevHash ?? undefined}>{e.prevHash ? e.prevHash.slice(0, 10) : 'Genesis'}</td>

@@ -155,6 +155,34 @@ test('workflow drafts remain editable until an explicit acceptance records the s
   }])
 })
 
+test('the workflow ledger keeps review details visible and long output readable by keyboard', async ({ page }) => {
+  await installGridFixtures(page)
+  const summary = 'Checked each input against the release record. '.repeat(30) + 'Final check complete.'
+  const run = {
+    id: 'w1', status: 'done', waitingFor: null, currentStep: null, createdAt: record.createdAt,
+    workflowName: 'Release review', version: '1', chainValid: true,
+    steps: [{ id: 'collect', title: 'Collect records', kind: 'collect', systems: [], next: [] }],
+    events: [{
+      seq: 1, kind: 'step.completed', stepId: 'collect', createdAt: record.createdAt, prevHash: null, hash: 'a'.repeat(64),
+      payload: { summary, reportedDraftMode: 'rules', externalReference: 'CASE-42' },
+    }],
+  }
+  await page.route('**/packs/runs**', (route) => route.fulfill({
+    json: new URL(route.request().url()).pathname.endsWith('/runs/w1') ? run : [],
+  }))
+  await page.goto('/compliance/runs/w1')
+  const ledger = page.getByRole('region', { name: 'On the ledger' })
+  await expect(ledger.getByText('Draft reviewed by a person', { exact: true })).toBeVisible()
+  await expect(ledger.getByText(/External record supplied by reviewer · CASE-42/)).toBeVisible()
+  const output = ledger.getByText(summary, { exact: true })
+  const toggle = ledger.getByText('Full record for event 1')
+  await expect(output).toBeHidden()
+  await toggle.press('Enter')
+  await expect(output).toBeVisible()
+  await toggle.press('Space')
+  await expect(output).toBeHidden()
+})
+
 test('live behaviour checks distinguish the target, runner, judge setup and judge validation', async ({ page }) => {
   await installGridFixtures(page)
   const id = 'EV-SEC-01'
