@@ -387,26 +387,20 @@ def _gate_payload(
     gate["explain"] = gate_explain(risk_tier, applicability, include_environmental=with_env)
     gate["attestedControls"] = _attested_controls(db, system_id)
     gate["mappedEvidence"], gate["controlAssessments"] = _control_evidence(db, system_id, records)
-    if gate["retired"]:
-        # The file is read only. Simulating new evidence would suggest an unreachable go.
-        gate["path"] = {
-            "target": None, "options": [], "toGo": None,
-            "ceiling": {"confidence": gate["confidence"], "verdict": "no_go"},
-            "notes": ["The checks and release decisions are retained for review."],
-            "approvalBlockers": [{"key": "retired", "text": "The system is active", "met": False}],
-        }
-        return gate
-
     from api.routes.system_targets import _row as _target_row
 
-    has_target = _target_row(db, system_id) is not None
+    active = not gate["retired"]
+    has_target = active and _target_row(db, system_id) is not None
     from api.routes.agent_traces import has_decision_runs, has_live_runs  # function-level: that router imports packs, which imports this one
     gate["path"] = path_forward(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence, lifecycle_stage=stage,
-        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env, reopened_by=reopened_by,
-        model_target=has_target, live_runs=has_live_runs(db, system_id),
+        approval_blockers=_approval_blockers(db, system_id, gate) if active else (),
+        include_environmental=with_env, reopened_by=reopened_by,
+        model_target=has_target, live_runs=active and has_live_runs(db, system_id),
         decision_runs=has_target and has_decision_runs(db, system_id),
     )
+    if not active:
+        return gate
     if not has_target and any(c["key"] == "fairness" and c["state"] != "proven" for c in gate["checks"]):
         gate["path"]["notes"].append(
             "Fairness is priced as a CSV fairness run because no model connection is saved. For a chat or LLM system, save how "

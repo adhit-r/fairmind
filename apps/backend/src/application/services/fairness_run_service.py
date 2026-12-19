@@ -1107,6 +1107,14 @@ def path_forward(
         )
 
     base = run(())
+    if lifecycle_stage == "retired":
+        # The file is read only. Do not simulate changes that could never be recorded.
+        return {
+            "target": None, "options": [], "toGo": None,
+            "ceiling": {"confidence": base["confidence"], "verdict": "no_go"},
+            "notes": ["The checks and release decisions are retained for review."],
+            "approvalBlockers": [{"key": "retired", "text": "The system is active", "met": False}],
+        }
     current = {c["key"]: c for c in base["checks"]}
     impact = TIER_TO_IMPACT.get(str(risk_tier).lower(), "high")
     best = max(VERDICTS.index(DECISION_MATRIX[(impact, band)]) for band, _, _ in BANDS)

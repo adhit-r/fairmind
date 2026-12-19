@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
-from api.routes.ai_governance import _authenticated_actor, _caller_org, _enforce_org_scope, _load_json_value, _require_system_access, _utc_now_iso
+from api.routes.ai_governance import _authenticated_actor, _caller_org, _enforce_org_scope, _load_json_value, _lock_release_system, _require_system_access, _utc_now_iso
 from api.routes.fairness_runs import _gate_payload, _system_row
 from config.auth import TokenData, get_current_active_user
 from database.connection import get_db
@@ -153,6 +153,12 @@ class RetireRequest(BaseModel):
     confirmed: List[str] = Field(default_factory=list)
     note: Optional[str] = Field(default=None, max_length=2000)
 
+    @model_validator(mode="after")
+    def _valid_retention_date(self):
+        if self.lastDay.year + self.retainYears > date.max.year:
+            raise ValueError("The retention period must end by 9999")
+        return self
+
 
 @router.post("/systems/{system_id}/retire")
 def post_retire(
@@ -160,7 +166,12 @@ def post_retire(
     current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
     """Retire the system. Every person task must be confirmed and every check FairMind works out must pass."""
-    _require_system_access(db, system_id, current_user, mutate=True)  # a retired system answers 409 here
+    from api.routes.autopilot import require_autopilot_idle
+
+    _require_system_access(db, system_id, current_user, mutate=True)
+    # Keep the closing checks and the sealed snapshot in the same transaction as retirement.
+    require_autopilot_idle(db, system_id)
+    _lock_release_system(db, system_id)
     system = _system_row(db, system_id)
     org_id = _caller_org(http)
     if body.reason == "replaced" and not body.replacedBy:

@@ -792,8 +792,10 @@ def _latest_approvals(db: Session, ids: list[str], reopened=None) -> dict[str, d
 
 
 def _lock_release_system(db: Session, system_id: str) -> None:
-    # Serialize request creation, review and material changes on the same system row.
-    db.execute(text("SELECT id FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id})
+    # Retirement may have committed while the caller waited for the release lock.
+    stage = db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id})
+    if stage == "retired":
+        raise HTTPException(status_code=409, detail="This AI system is retired; its file is read only")
 
 
 def _fetch_remediation_tasks(db: Session, system_id: str) -> List[Dict[str, Any]]:
@@ -1654,6 +1656,7 @@ def create_system_approval(
 ):
     """Create an approval request for an AI system, using the default system workflow."""
     _require_system_access(db, system_id, current_user, mutate=True)
+    _lock_release_system(db, system_id)
     actor = _authenticated_actor(current_user)
 
     now = _utc_now_iso()
@@ -2063,13 +2066,14 @@ def get_system_approval_status(
 ):
     _require_system_access(db, system_id, current_user)
     request = _fetch_latest_system_approval(db, system_id)
-    if not request:
-        return {"systemId": system_id, "request": None, "decisions": []}
-    _require_approval_request_access(db, request["id"], current_user)
+    if request:
+        _require_approval_request_access(db, request["id"], current_user)
+    stage = db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id = :id"), {"id": system_id})
     return {
         "systemId": system_id,
+        **({"retired": True} if stage == "retired" else {}),
         "request": request,
-        "decisions": _fetch_approval_decisions(db, request["id"]),
+        "decisions": _fetch_approval_decisions(db, request["id"]) if request else [],
     }
 
 
