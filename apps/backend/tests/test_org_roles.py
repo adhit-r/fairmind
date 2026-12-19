@@ -4,14 +4,14 @@ and ownership, leaving and invitations have their own routes. The router runs ag
 import csv
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from reportlab import rl_config
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from api.routes import org_management
 from config.auth import get_current_active_user
@@ -114,7 +114,13 @@ def test_editors_and_viewers_manage_nobody(org):
 
 def test_same_day_audit_report_includes_the_whole_day_in_every_format(org, monkeypatch):
     act, people, base, engine, org_id = org
-    day = datetime(2026, 12, 31)
+    # Migration 007 uses timestamptz, unlike the ORM-only fixture. Exercise
+    # a non-UTC server so the database cannot pick the report's day boundary.
+    @event.listens_for(engine, "begin")
+    def local_zone(conn):
+        conn.exec_driver_sql("SET LOCAL TIME ZONE 'Asia/Kolkata'")
+
+    day = datetime(2026, 12, 31, tzinfo=timezone.utc)
     events = {
         "prior_day": day - timedelta(microseconds=1),
         "start_event": day,
@@ -123,6 +129,7 @@ def test_same_day_audit_report_includes_the_whole_day_in_every_format(org, monke
         "next_day": day + timedelta(days=1),
     }
     with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE org_audit_logs ALTER COLUMN created_at TYPE timestamptz")
         conn.execute(OrganizationAuditLog.__table__.insert(), [
             {"org_id": org_id, "user_id": people["editor"]["user_id"], "action": action, "created_at": at}
             for action, at in events.items()
@@ -139,6 +146,7 @@ def test_same_day_audit_report_includes_the_whole_day_in_every_format(org, monke
     assert report["summary"]["total_events"] == 3
     assert report["metrics"]["events_per_day"] == [{"date": "2026-12-31", "count": 3}]
     assert [row["action"] for row in report["audit_log"]] == expected
+    assert [row["timestamp"] for row in report["audit_log"]] == [events[key].isoformat() for key in expected]
 
     export = client.get(path, params={**params, "format": "csv"})
     assert export.status_code == 200 and export.headers["content-type"].startswith("text/csv")
