@@ -5,6 +5,7 @@ import { chromium } from '@playwright/test'
 
 // Standalone, fixture-free Chromium check for the disposable release images.
 // Only use the owner seeded by release_journey.py, never a shared workspace.
+const proxyWindowMs = 61_000
 const baseURL = process.env.E2E_BASE_URL
 assert.equal(new URL(baseURL).hostname, '127.0.0.1')
 const fixture = JSON.parse(process.env.BROWSER_FIXTURE)
@@ -79,7 +80,7 @@ try {
   })
   const { id: systemId } = await created.json()
   // The report, task list and compliance pages share one proxy IP and a rolling minute of requests.
-  await sleep(61_000)
+  await sleep(proxyWindowMs)
 
   async function initialDrift() {
     const csv = (name, offset) => ({
@@ -191,7 +192,7 @@ try {
   console.log('Compliance violation assigned, task completed, drift retested and resolution verified')
 
   // Let the proxy's rolling request window reset before starting the auditor journey.
-  await sleep(61_000)
+  await sleep(proxyWindowMs)
   step = 'build a standalone remediation pack'
   await owner.goto('/audits')
   await owner.getByText('Owner record', { exact: true }).first().waitFor()
@@ -256,7 +257,7 @@ try {
   console.log('Remediation verified in CSV, preview, mobile auditor view and downloaded JSON, then revoked')
 
   // The system file loads every evidence panel through the same rate-limited proxy.
-  await sleep(61_000)
+  await sleep(proxyWindowMs)
   step = 'approve a release before retirement'
   async function governance(path, data) {
     const response = await owner.request.post(api + '/ai-governance/' + path, { headers, data, failOnStatusCode: true })
@@ -279,19 +280,29 @@ try {
   await owner.goto('/systems/' + candidate.id + '/retire')
   await button(owner, 'No longer needed').click()
   await owner.getByLabel('Keep records for (years)').fill('3')
+  await owner.getByLabel('Keep records for (years)').blur()
   for (const task of await owner.getByRole('button', { name: /You confirm/ }).all()) await task.click()
-  const [register] = await Promise.all([
+  const [register, retirement] = await Promise.all([
     owner.waitForResponse((r) => new URL(r.url()).pathname === api + '/ai-governance/systems'),
     submit('Retire system', 'POST', systemPath + '/retire'),
   ])
   await owner.waitForURL('**/systems/' + candidate.id)
   await owner.getByText(/No longer needed. This file is read only/).waitFor()
+  const { lastDay, retainUntil } = retirement.retired
+  const calendarDay = (day) => new Date(day).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' })
+  await owner.getByText('Last day in use ' + calendarDay(lastDay), { exact: false }).waitFor()
+  await owner.getByText('Records kept to ' + calendarDay(retainUntil)).waitFor()
   const updated = (await register.json()).find((s) => s.id === candidate.id)
   assert.equal(updated.lifecycleStage, 'retired')
   assert.equal(updated.lifecycleSummary.releaseRecommendation, 'No-Go')
   const closed = await get(systemPath + '/gate')
   assert.equal(closed.verdict, 'no_go')
   assert.equal(closed.approvalStatus, 'approved')
+  assert.equal(closed.retired, true)
+  assert.deepEqual(closed.path.options, [])
+  const automation = await get(systemPath + '/autopilot')
+  assert.equal(automation.mode, 'off')
+  assert.deepEqual(automation.steps, [])
   assert.equal((await get(systemPath + '/seals'))[0].verification.status, 'intact')
 
   step = 'check CI setup for a retired system'

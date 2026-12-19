@@ -805,14 +805,38 @@ function AuditSection() {
   )
 }
 
+const CI_POLICIES = [
+  {
+    value: 'go', label: 'Go only (default)',
+    requireApproval: false, allowConditional: false,
+    summary: 'Only a go passes, even if approval is pending.',
+  },
+  {
+    value: 'approval', label: 'Require human approval',
+    requireApproval: true, allowConditional: false,
+    summary: 'A go or conditional go passes only after a reviewer approves the release.',
+  },
+  {
+    value: 'conditional', label: 'Allow conditional go',
+    requireApproval: false, allowConditional: true,
+    summary: 'A go or conditional go passes even if approval is pending.',
+  },
+] as const
+type CiPolicy = (typeof CI_POLICIES)[number]
+
 /** Generate a job for the repository. These choices do not change the organisation's gate. */
 function CiGate() {
   const { systems, loading, error, refreshSystems } = useSystemContext()
   const [systemId, setSystemId] = useState('')
-  const [policy, setPolicy] = useState('go')
-  const chosen = loading || error ? undefined : systems.find((s) => s.id === systemId) ?? systems[0]
+  const [policy, setPolicy] = useState<CiPolicy>(CI_POLICIES[0])
+  const selected = systemId ? systems.find((s) => s.id === systemId) : systems[0]
+  const chosen = loading || error ? undefined : selected
+  function choosePolicy(value: string) {
+    const next = CI_POLICIES.find((p) => p.value === value)
+    if (next) setPolicy(next)
+  }
   const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api/proxy'
-  const apiUrl = typeof window === 'undefined' ? apiBase : new URL(apiBase, window.location.origin).href.replace(/\/$/, '')
+  const apiUrl = typeof window === 'undefined' ? apiBase : new URL(apiBase, window.location.origin).href.replace(/\/+$/, '')
   const yaml = `jobs:
   release-gate:
     runs-on: ubuntu-latest
@@ -823,8 +847,8 @@ function CiGate() {
           system: \${{ vars.FAIRMIND_SYSTEM_ID }}
           api-url: \${{ vars.FAIRMIND_API_URL }}
           api-key: \${{ secrets.FAIRMIND_API_KEY }}
-          require-approval: "${policy === 'approval'}"
-          allow-conditional: "${policy === 'conditional'}"
+          require-approval: "${policy.requireApproval}"
+          allow-conditional: "${policy.allowConditional}"
           # For fresh fairness evidence, supply your CSV and column names
           # predictions: artifacts/predictions.csv
           # outcome: repaid
@@ -833,25 +857,19 @@ function CiGate() {
   return (
     <VStack gap={3}>
       <Heading level={3}>Gate releases in CI</Heading>
-      {loading ? <Skeleton height={40} /> : error ? <Problem message={error} retry={refreshSystems} /> : chosen ? (
-        <Selector label="System" value={chosen.id} onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.stage === 'retired' ? `${s.name} (retired)` : s.name }))} />
+      {loading ? <Skeleton height={40} /> : error ? <Problem message={error} retry={refreshSystems} /> : systems.length > 0 ? (
+        <>
+          <Selector label="System" value={chosen?.id} placeholder="Choose a system" onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.stage === 'retired' ? `${s.name} (retired)` : s.name }))} />
+          {!chosen && <Banner status="warning" title="The selected system is no longer available" description="Choose another system to set up the gate." />}
+        </>
       ) : <Text color="secondary">Register a system first.</Text>}
       {chosen?.stage === 'retired' ? (
         <Banner status="warning" title="Retired systems always block CI" description="Past approvals remain in the decision history. Choose an active system to set up the gate." />
       ) : chosen && (
         <>
-          <Selector label="CI policy" value={policy} onChange={setPolicy} options={[
-            { value: 'go', label: 'Go only (default)' },
-            { value: 'approval', label: 'Require human approval' },
-            { value: 'conditional', label: 'Allow conditional go' },
-          ]} />
+          <Selector label="CI policy" value={policy.value} onChange={choosePolicy} options={[...CI_POLICIES]} />
           <Text color="secondary" role="status">
-            {policy === 'approval'
-              ? 'A go or conditional go passes only after a reviewer approves the release.'
-              : policy === 'conditional'
-                ? 'A go or conditional go passes even if approval is pending.'
-                : 'Only a go passes, even if approval is pending.'}
-            {' '}A no go always blocks the job.
+            {policy.summary} A no go always blocks the job.
           </Text>
           <MetadataList label={{ width: 170 }}>
             <MetadataListItem label="FAIRMIND_SYSTEM_ID"><Text hasTabularNumbers>{chosen.id}</Text></MetadataListItem>

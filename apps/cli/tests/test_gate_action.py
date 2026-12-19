@@ -107,6 +107,7 @@ def test_missing_csv_cannot_use_a_previous_approval(action):
     (200, run_result(gate={**gate(), "checks": []})),
     (200, run_result(gate=None)),
     (200, run_result(gate=gate(verdict="unknown"))),
+    (200, run_result(gate={**gate(), "retired": True})),
     (200, run_result(result={})),
 ])
 def test_prediction_gate_requires_a_valid_submission_and_matching_evidence(action, status, body):
