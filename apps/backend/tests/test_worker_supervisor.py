@@ -27,8 +27,9 @@ from src.infrastructure.worker.supervisor import RunnerAdapter, SignerIdentity, 
 INPUT = b"y_true,y_pred\n1,1\n0,1\n"
 DIGEST = "sha256:" + "a" * 64
 IDENTITY = SignerIdentity(issuer_id="acme-worker", key_id="acme-key-1", evaluator_id="acme-ev-tst")
-PASSED = SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": "passed",
-                                     "metrics": {"accuracy": 0.5, "rows": 2}})
+# What the runner returns for 200 rows, 10 wrong, against the suite's baseline of 0.4.
+METRICS = {"rows": 200, "errors": 10, "value": 0.95, "accuracy": 0.95, "macroF1": 0.95, "baseline": 0.4, "lastRelease": None}
+PASSED = SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": "passed", "metrics": METRICS})
 
 
 def _claim(**suite_overrides) -> Claim:
@@ -147,7 +148,7 @@ def test_a_completed_run_is_signed_and_completed():
     passport = json.loads(api.completed[0])
     assert passport["passportId"] == api._claim.attempt_id  # signed for this attempt only
     assert passport["result"] == {"technicalStatus": "succeeded", "evidenceResultStatus": "passed",
-                                  "summary": {"engine": "EV-TST-01", "metrics": {"accuracy": 0.5, "rows": 2}}}
+                                  "summary": {"engine": "EV-TST-01", "metrics": METRICS}}
     assert passport["evaluator"] == {"issuerId": "acme-worker", "evaluatorId": "acme-ev-tst",
                                      "sourceType": "fairmind_worker", "adapterName": "ev-tst-01",
                                      "adapterVersion": "1.0.0", "resultContractVersion": "1.0.0"}
@@ -202,9 +203,45 @@ def test_sandbox_outcomes_map_to_failure_codes(launcher, code):
 
 def test_insufficient_maps_to_insufficient_data():
     api = FakeApi(_claim())
-    result = SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": "insufficient", "metrics": {}})
+    two_rows = {**METRICS, "rows": 2, "errors": 1, "value": 0.5, "accuracy": 0.5, "macroF1": 0.3333}  # 1 of 2 bounds nothing
+    result = SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": "insufficient", "metrics": two_rows})
     assert _supervisor(api, FakeLauncher(result)).run_once() == "completed"
     assert json.loads(api.completed[0])["result"]["evidenceResultStatus"] == "insufficient_data"
+
+
+def _reported(status, **metrics):
+    return FakeLauncher(SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": status,
+                                                    "metrics": {**METRICS, **metrics}}))
+
+
+@pytest.mark.parametrize("launcher", [
+    _reported("passed", errors=180, value=0.1, accuracy=0.1, macroF1=0.1),  # passed, but its metrics fail
+    _reported("failed"),  # failed, but its metrics pass
+    _reported("passed", rows=2, errors=0, value=1.0, accuracy=1.0),  # 2 rows cannot show a pass: insufficient
+    _reported("passed", accuracy=1.0, value=1.0),  # accuracy that rows and errors do not give
+    _reported("passed", baseline=0.05),  # a baseline other than the suite's
+    _reported("passed", lastRelease=0.9),  # a last release the suite never set
+    _reported("passed", accuracy=1.5, value=1.5, errors=-100),  # out of range
+    _reported("passed", accuracy="CANARY_label_9f3e"),  # text in an allowlisted metric
+    _reported("passed", value="x" * 64),  # a 64-character label
+    _reported("passed", rows=True),  # a boolean is not a count
+    _reported("passed", errors=None),  # a required metric left empty
+], ids=["passed-with-failing-metrics", "failed-with-passing-metrics", "passed-on-two-rows", "accuracy-not-from-errors",
+        "forged-baseline", "forged-last-release", "out-of-range", "text-metric", "64-char-label", "boolean", "missing"])
+def test_a_status_or_metrics_the_host_cannot_reproduce_are_invalid_output(launcher):
+    api = FakeApi(_claim())
+    assert _supervisor(api, launcher).run_once() == "worker_output_invalid"
+    assert api.failed == ["worker_output_invalid"] and not api.completed
+
+
+def test_the_host_recomputes_regression_and_last_release_verdicts():
+    claim = _claim(configuration={"task": "regression", "baseline": 2.0, "last_release": 1.5, "max_drop": 0.2})
+    metrics = {"rows": 50, "value": 1.7, "mae": 1.7, "rmse": 2.1, "r2": 0.4, "baseline": 2.0, "lastRelease": 1.5,
+               "dropVsLastRelease": 0.1333}
+    for status, code in (("passed", "completed"), ("failed", "worker_output_invalid")):
+        api = FakeApi(claim)
+        result = SandboxResult("completed", {"v": 1, "engine": "EV-TST-01", "status": status, "metrics": metrics})
+        assert _supervisor(api, FakeLauncher(result)).run_once() == code
 
 
 def test_an_input_that_does_not_match_its_digest_is_never_run():

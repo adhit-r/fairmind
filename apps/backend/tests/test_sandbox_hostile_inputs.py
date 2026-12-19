@@ -33,6 +33,7 @@ CSV = b"y_true,y_pred\n" + b"1,1\n0,0\n1,0\n1,1\n" * 20
 RUNNER_MAX_INPUT = 64 * 1024 * 1024  # apps/eval-runner/runner.py MAX_INPUT_BYTES
 INVALID = {"v": 1, "error": "input_invalid"}
 ADAPTER = ADAPTERS[("ev-tst-01", "1.0.0")]
+PARAMS = {"baseline": 0.6}  # the suite configuration in REQUEST
 
 
 def entry(name, data=b"", kind=tarfile.REGTYPE, linkname="", size=None):
@@ -133,6 +134,7 @@ OUTPUT_CASES = {
     "T20-nan-metric": "import sys\nsys.stdout.write('{\"v\":1,\"engine\":\"EV-TST-01\",\"status\":\"passed\",\"metrics\":{\"accuracy\":NaN}}\\n')\n",
     "T21-unknown-error-code": "print('{\"v\":1,\"error\":\"see /etc/shadow\"}')\n",
     "T22-label-over-64-chars": REPORT + "report(metric='CANARY-' + 'L' * 70)\n",
+    "T30-64-char-label-in-a-metric": REPORT + "report(rows=100, accuracy='CANARY_9f3e_' + 'L' * 52)\n",
 }
 
 
@@ -188,6 +190,7 @@ def test_T25_labels_never_leave_the_real_runner(sandbox):
     assert result.outcome == "completed", result
     assert result.output["status"] in {"passed", "failed", "insufficient"}, result
     assert "CANARY" not in json.dumps(result.output)
+    Supervisor._result(None, ADAPTER, result, params)  # the real runner's line passes the host's own verdict
     # The engine's error message names the missing column; only the fixed code comes out.
     params["y_pred"] = "CANARY_9f3e_missing"
     request = json.dumps({"v": 1, "engine": "EV-TST-01", "params": params}).encode()
@@ -195,37 +198,44 @@ def test_T25_labels_never_leave_the_real_runner(sandbox):
     assert result.outcome == "completed" and result.output == INVALID, result
 
 
+def rejected_by_supervisor(result):
+    with pytest.raises(AttemptFailed) as failed:
+        Supervisor._result(None, ADAPTER, result, PARAMS)
+    return failed.value.code
+
+
 def test_T26_unlisted_metric_name_is_rejected_by_the_supervisor(sandbox, monkeypatch):
     probe(monkeypatch, REPORT + "report(CANARY_label_9f3e=1, accuracy=0.9)\n")
     result = sandbox.run(digest(), {}, b"")
-    assert result.outcome == "completed", result  # the launcher's shape allows any short key ...
-    with pytest.raises(AttemptFailed) as failed:  # ... the supervisor's engine allowlist does not
-        Supervisor._result(None, ADAPTER, result)
-    assert failed.value.code == OUTPUT_INVALID
+    assert result.outcome == "completed", result  # the launcher's shape allows any short numeric key ...
+    assert rejected_by_supervisor(result) == OUTPUT_INVALID  # ... the supervisor's engine allowlist does not
 
 
 def test_T27_other_engine_claim_is_rejected_by_the_supervisor(sandbox, monkeypatch):
     probe(monkeypatch, 'print(\'{"v":1,"engine":"EV-ABC-01","status":"passed","metrics":{}}\')\n')
     result = sandbox.run(digest(), {}, b"")
     assert result.outcome == "completed", result
-    with pytest.raises(AttemptFailed) as failed:
-        Supervisor._result(None, ADAPTER, result)
-    assert failed.value.code == OUTPUT_INVALID
+    assert rejected_by_supervisor(result) == OUTPUT_INVALID
 
 
-def test_T28_residual_short_label_and_forged_verdict_are_accepted(sandbox, monkeypatch):
-    """The documented residual: code inside the sandbox can choose any well-shaped result.
-
-    A 64-character string in an allowlisted metric and a "passed" the data does not support both
-    reach the Passport. This test pins the boundary so that a change to it is noticed.
-    """
-    probe(monkeypatch, REPORT + "report(metric='CANARY_9f3e', accuracy=1.0, rows=1000000, baseline=0.99)\n")
+def test_T28_passed_with_failing_metrics_is_rejected_by_the_supervisor(sandbox, monkeypatch):
+    # 900 of 1000 wrong against a baseline of 0.6: the host's verdict is failed, the container says passed.
+    probe(monkeypatch, REPORT + "report(rows=1000, errors=900, value=0.1, accuracy=0.1, macroF1=0.1, baseline=0.6, lastRelease=None)\n")
     result = sandbox.run(digest(), {}, b"")
     assert result.outcome == "completed", result
-    accepted = Supervisor._result(None, ADAPTER, result)
-    assert accepted["evidenceResultStatus"] == "passed"
-    assert accepted["summary"]["metrics"]["metric"] == "CANARY_9f3e"
+    assert rejected_by_supervisor(result) == OUTPUT_INVALID
 
+
+def test_T31_residual_consistent_fabricated_metrics_are_accepted(sandbox, monkeypatch):
+    """The documented residual: code inside the sandbox can still invent metrics that agree with each other.
+
+    The host recomputes the status from them, so the status is no longer free, but the numbers are. This test
+    pins that boundary so that a change to it is noticed.
+    """
+    probe(monkeypatch, REPORT + "report(rows=1000, errors=0, value=1.0, accuracy=1.0, macroF1=1.0, baseline=0.6, lastRelease=None)\n")
+    result = sandbox.run(digest(), {}, b"")
+    assert result.outcome == "completed", result
+    assert Supervisor._result(None, ADAPTER, result, PARAMS)["evidenceResultStatus"] == "passed"
 
 
 def test_T29_nothing_persists_between_runs(sandbox, monkeypatch):

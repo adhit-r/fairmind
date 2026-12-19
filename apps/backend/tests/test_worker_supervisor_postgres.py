@@ -51,7 +51,8 @@ pytestmark = pytest.mark.skipif(
 # The seeded suites use the admission fixture's adapter tuple and its scenario_set input.
 ADAPTERS = {("inspect", "0.3.0"): RunnerAdapter("inspect", "0.3.0", "1.0.0", "EV-TST-01",
                                                  {"scenario_set": "predictions"},
-                                                 frozenset({"accuracy", "rows"}))}
+                                                 frozenset({"accuracy", "rows"}),
+                                                 lambda metrics, params: ("passed", ""))}  # lifecycle only: tests/test_worker_supervisor.py checks verdicts
 
 
 RUNNER_IMAGE = "sha256:" + "d" * 64
@@ -127,7 +128,8 @@ def test_supervisor_completes_one_suite_and_fails_the_next(runner_suites, worker
 IT_IMAGE = os.environ.get("FAIRMIND_SANDBOX_IT_IMAGE", "")
 # The fixture's adapter tuple, with the production EV-TST-01 metric allowlist the real runner meets.
 IT_ADAPTERS = {key: RunnerAdapter(*key, "1.0.0", "EV-TST-01", {"scenario_set": "predictions"},
-                                  supervisor_module.ADAPTERS[("ev-tst-01", "1.0.0")].metrics)
+                                  supervisor_module.ADAPTERS[("ev-tst-01", "1.0.0")].metrics,
+                                  supervisor_module.ADAPTERS[("ev-tst-01", "1.0.0")].verdict)
                for key in ADAPTERS}
 
 

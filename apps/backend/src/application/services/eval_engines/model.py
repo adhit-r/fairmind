@@ -72,6 +72,66 @@ def _verdict(ok: bool) -> str:
 
 # EV-TST-01 -------------------------------------------------------------------------------------------------
 
+def _count(metrics: Dict[str, Any], key: str, low: int) -> int:
+    value = metrics.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < low:
+        raise EngineError(f"{key} must be a whole number of at least {low}")
+    return value
+
+
+def _within(metrics: Dict[str, Any], key: str, low: Optional[float], high: Optional[float], optional: bool = False) -> Optional[float]:
+    value = metrics.get(key)
+    if value is None and optional:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or (low is not None and value < low) or (high is not None and value > high):
+        raise EngineError(f"{key} is out of range")
+    return float(value)
+
+
+def accuracy_verdict(metrics: Dict[str, Any], params: Dict[str, Any]) -> Tuple[str, str]:
+    """EV-TST-01's status, and the sentence why, from its published metrics and the run's params.
+
+    The engine decides with this, and the worker supervisor runs it again on the metrics the sandbox returns, so a
+    container cannot report a status its own metrics do not give. Raises EngineError when the metrics are out of range,
+    contradict each other or do not carry the run's baseline and last release.
+    """
+    task = _name(params, "task", "classification").lower()
+    baseline, last = _optional(params, "baseline"), _optional(params, "last_release")
+    max_drop = number(params, "max_drop", 0.02)
+    rows = _count(metrics, "rows", 1)
+    if metrics.get("baseline") != baseline or metrics.get("lastRelease") != last:
+        raise EngineError("baseline and lastRelease must be the run's own")
+    if task == "classification":
+        errors = _count(metrics, "errors", 0)
+        if errors > rows:
+            raise EngineError("errors cannot exceed rows")
+        value = (rows - errors) / rows  # exact, as the engine computes it
+        if _within(metrics, "accuracy", 0, 1) != _r(value) or metrics.get("value") != metrics["accuracy"]:
+            raise EngineError("accuracy does not match rows and errors")
+        _within(metrics, "macroF1", 0, 1)
+        better = lambda cur, ref: cur >= ref  # noqa: E731
+        change = lambda cur, ref: ref - cur  # noqa: E731  points lost
+    elif task == "regression":
+        value = _within(metrics, "mae", 0, None)
+        if metrics.get("value") != value or _within(metrics, "rmse", 0, None) < value:
+            raise EngineError("value, mae and rmse do not agree")
+        _within(metrics, "r2", None, 1, optional=True)
+        better = lambda cur, ref: cur <= ref  # noqa: E731
+        change = lambda cur, ref: (cur - ref) / ref if ref else float("inf") if cur > ref else 0.0  # noqa: E731  relative MAE increase
+    else:
+        raise EngineError("task must be classification or regression")
+    drop = None if baseline is None or last is None else _r(change(value, last))
+    if metrics.get("dropVsLastRelease") != drop:
+        raise EngineError("dropVsLastRelease does not match")
+    if baseline is None:
+        return "insufficient", ""
+    ok = better(value, baseline) and (drop is None or drop <= max_drop)
+    if task == "classification":
+        return sampled(_verdict(ok), errors, rows, 1 - baseline)
+    return _verdict(ok), ""
+
+
 def task_accuracy(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any]:
     yt, yp = _name(params, "y_true", "y_true"), _name(params, "y_pred", "y_pred")
     task = _name(params, "task", "classification").lower()
@@ -87,34 +147,31 @@ def task_accuracy(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, 
         labels = sorted(set(t) | set(p))
         prec, rec, _, support = precision_recall_fscore_support(t, p, labels=labels, zero_division=0)
         detail = [{"class": c, "precision": _r(a), "recall": _r(b), "support": int(s)} for c, a, b, s in zip(labels, prec, rec, support)]
-        value = float(accuracy_score(t, p))
-        metrics: Dict[str, Any] = {"rows": len(d), "metric": "accuracy", "value": _r(value), "accuracy": _r(value),
+        errors = int((t != p).sum())
+        value = (len(d) - errors) / len(d)
+        metrics: Dict[str, Any] = {"rows": len(d), "errors": errors, "metric": "accuracy", "value": _r(value), "accuracy": _r(value),
                                    "macroF1": _r(f1_score(t, p, labels=labels, average="macro", zero_division=0))}
-        better = lambda cur, ref: cur >= ref  # noqa: E731
         change = lambda cur, ref: ref - cur  # noqa: E731  points lost
         unit = "accuracy"
     else:
         err = _numeric(d[yt], yt) - _numeric(d[yp], yp)
         t = _numeric(d[yt], yt)
-        value = float(np.abs(err).mean())
+        value = _r(float(np.abs(err).mean()))  # the published MAE is the one judged, so the supervisor can judge it again
         ss_tot = float(((t - t.mean()) ** 2).sum())
-        metrics = {"rows": len(d), "metric": "mae", "value": _r(value), "mae": _r(value), "rmse": _r(math.sqrt(float((err ** 2).mean()))),
+        metrics = {"rows": len(d), "metric": "mae", "value": value, "mae": value, "rmse": _r(math.sqrt(float((err ** 2).mean()))),
                    "r2": _r(1 - float((err ** 2).sum()) / ss_tot) if ss_tot > 0 else None}
-        better = lambda cur, ref: cur <= ref  # noqa: E731
         change = lambda cur, ref: (cur - ref) / ref if ref else float("inf") if cur > ref else 0.0  # noqa: E731  relative MAE increase
         unit = "MAE"
 
     metrics.update({"baseline": baseline, "lastRelease": last})
+    if baseline is not None and last is not None:
+        metrics["dropVsLastRelease"] = _r(change(value, last))
+    status, why = accuracy_verdict(metrics, params)
     if baseline is None:
-        return result("insufficient", f"No agreed baseline was given, so there is nothing to judge {unit} {value:.4f} against.", metrics, detail)
-    ok = better(value, baseline)
+        return result(status, f"No agreed baseline was given, so there is nothing to judge {unit} {value:.4f} against.", metrics, detail)
     summary = f"{unit} is {value:.4f} against an agreed baseline of {baseline:g}"
     if last is not None:
-        drop = change(value, last)
-        metrics["dropVsLastRelease"] = _r(drop)
-        ok = ok and drop <= max_drop
-        summary += f" and {last:g} in the last release ({'drop' if task == 'classification' else 'relative increase'} {drop:.4f}, limit {max_drop:g})"
-    status, why = sampled(_verdict(ok), int((t != p).sum()), len(d), 1 - baseline) if task == "classification" else (_verdict(ok), "")
+        summary += f" and {last:g} in the last release ({'drop' if task == 'classification' else 'relative increase'} {change(value, last):.4f}, limit {max_drop:g})"
     return result(status, summary + "." + why, metrics, detail)
 
 

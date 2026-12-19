@@ -68,9 +68,9 @@ daemon or the host.
 | G1 | No mounts, no Docker socket; rootless daemon as its own host user, separate from the supervisor's | launcher, operations runbook | not tested here (deployment) |
 | G1 (A1) | Tar reader accepts only regular, non-sparse members named `request.json` or `inputs/<slot>`, each once, never written to disk; compressed archives are not opened | `runner.py` `_read_tar` | T1-T13 |
 | G2 | `--network=none`: loopback only | launcher | `test_no_network_beyond_loopback` |
-| G2 | One line, at most 16 KiB, closed JSON shape; strings at most 64 characters; at most 32 metrics | runner `_line`, launcher `parse_runner_output` | T16-T22 |
+| G2 | One line, at most 16 KiB, closed JSON shape; at most 32 metrics; every metric value a finite number or null, never text | runner `_line`, launcher `parse_runner_output` | T16-T22, T30 |
 | G2 | Engine detail rows, summaries and error messages never leave the runner; errors are one of five fixed codes | runner `evaluate` | T25 |
-| G2 | Metric names checked against the engine's allowlist in the supervisor | supervisor `_result` | T26 |
+| G2 | Metric names checked against the engine's allowlist, and every value checked to be a finite number or null, in the supervisor | supervisor `_result` | T26, `test_worker_supervisor.py` |
 | G3 | Memory cgroup with memory-swap equal to memory, `--oom-score-adj=1000` | launcher | `test_memory_limit_kills_the_sandbox`, T13 (before the fix), T15 |
 | G3 | `--pids-limit` | launcher | `test_pids_limit_stops_a_fork_bomb`, T24 |
 | G3 | `RLIMIT_CPU`, `--cpus`, wall-clock kill and container removal | launcher | `test_cpu_limit_kills_a_spinning_process`, `test_wall_clock_kills_the_sandbox`, T24 |
@@ -78,26 +78,29 @@ daemon or the host.
 | G3 | Input caps (launcher budget, runner 64 MiB); output read stops at the cap | launcher, runner | T14, T16, `test_oversize_output_is_rejected` |
 | G4 (A1) | Fixed request schema and parameter types; the engine computes the status; unknown parameters refused | runner `evaluate`, `_param` | `test_eval_runner.py::test_refuses_anything_else` |
 | G4 | Engine id must match the suite's adapter | supervisor `_result` | T27 |
+| G4 (A2) | The host recomputes the status from the returned metrics and the suite's own configuration with the engine's verdict function (`accuracy_verdict`, the same code the engine decides with); metrics out of range, inconsistent with each other (accuracy against rows and errors, the drop against the last release) or carrying another baseline make the run invalid, and so does a reported status that differs | `model.accuracy_verdict`, supervisor `_result` | T28, `test_worker_supervisor.py::test_a_status_or_metrics_the_host_cannot_reproduce_are_invalid_output` |
 | G5 | One container per evaluation, one at a time; every labelled container reaped before each run; nothing mounted; root read-only and `/tmp` discarded with the container | launcher `reap`, `_run` | T29, fixture check for orphans after every test |
 
 ## Residual risks
 
 These hold under the model above and are not blocked by the sandbox.
 
-- **R1, a short channel in the result (G2 under A2).** The launcher accepts a string of up to 64
-  characters as a metric value, and the supervisor checks metric names but not their types. Code
-  in the container can therefore place a label or a column name in an allowlisted metric such as
-  `metric`: up to 11 names times 64 characters per run (T28), and the numeric values can encode
-  more. The data it can reach is the same
-  organization's own input, so this is not a cross-tenant leak, but it can put that data into a
-  Passport that an auditor reads. Closing it means typing each metric (`metric` one of
-  `accuracy`, `mae`; the rest numbers) in the supervisor.
-- **R2, a forged verdict after code execution (G4 under A2).** The status is computed inside the
-  container, so code there can report `passed` with metrics of its choosing (T28). The sandbox
-  limits the lie to the engine's closed result shape and allowlisted names; it cannot make it
-  true. Re-deriving the status from the metrics and the agreed baseline in the supervisor would
-  remove the free choice of status, but not the choice of metric values. Passports already carry
-  `claimBoundary: supporting_evidence_only`.
+Two risks found while writing this page are now mitigated: a label or column name of up to 64
+characters could leave through a metric value, and code in the container could report `passed`
+whatever its metrics said. The launcher and the supervisor now refuse any metric that is not a
+number (T30, T26), and the supervisor recomputes the status itself (T28).
+
+
+- **R1, fabricated but consistent metrics (G4 under A2).** The host now decides the status, so
+  code in the container can no longer report `passed` against its own numbers. It can still
+  invent numbers that agree with each other and with the suite's configuration, for example 1,000
+  rows with no errors, and the host will accept them (T31). Stopping that needs the evaluation
+  repeated outside the container (a second run, or the engine run on the host), not a check of the
+  output. Passports carry `claimBoundary: supporting_evidence_only`.
+- **R2, numbers as a channel (G2 under A2).** Text can no longer leave through a metric, but code
+  in the container chooses up to 11 numbers within their ranges, so it can encode a few dozen
+  bytes in them. The data it can reach is the same organization's own input, so this is not a
+  cross-tenant leak.
 - **R3, outcome and timing.** Which of the five outcomes a run ends in, and how long it takes, are
   visible to the backend. They carry a few bits per run.
 
@@ -172,10 +175,12 @@ Results from [run 50468260409](https://github.com/adhit-r/fairmind/actions/runs/
 | T23 | G1 | A2 | 22 syscalls: `ptrace`, `process_vm_readv/writev`, `memfd_create`, `execveat`, `name_to_handle_at`, `open_by_handle_at`, `splice`, `tee`, `vmsplice`, `unshare(CLONE_NEWUSER)`, `setns`, `mount`, `pivot_root`, `keyctl`, `add_key`, `bpf`, `userfaultfd`, `io_uring_setup`, `perf_event_open`, `init_module`, `kexec_load` | completed, every call `EPERM` | completed, every call `EPERM` | pass |
 | T24 | G3 | A2 | Fork bomb (every process forks forever), 16 processes, 5 s | `timeout`, no container left | `timeout`, no container left | pass |
 | T25 | G2 | A1 | Labels and column names carrying a canary; then a missing canary column | completed, no canary in the line; then `input_invalid` | completed, no canary in the line; then `input_invalid` | pass |
-| T26 | G2 | A2 | Metric named after a label | completed; supervisor rejects `worker_output_invalid` | completed; supervisor rejects `worker_output_invalid` | pass |
-| T27 | G4 | A2 | Result claims another engine | completed; supervisor rejects `worker_output_invalid` | completed; supervisor rejects `worker_output_invalid` | pass |
-| T28 | G2, G4 | A2 | `passed` with chosen metrics and an 11-character label in `metric` | completed; supervisor accepts (R1, R2) | completed; supervisor accepts (R1, R2) | pass |
+| T26 | G2 | A2 | Metric named after a label | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
+| T27 | G4 | A2 | Result claims another engine | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
+| T28 | G4 | A2 | `passed` with 900 of 1,000 rows wrong against a baseline of 0.6 | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
 | T29 | G5 | A2 | Run 1 plants `/tmp/fm-marker`; run 2 looks for it | completed, marker absent in both | completed, marker absent in both | pass |
+| T30 | G2 | A2 | A 64-character label as the value of `accuracy` | `output_invalid` | RUN3 | RES3 |
+| T31 | G4 | A2 | `passed` with consistent invented metrics (1,000 rows, no errors) | completed; supervisor accepts (residual R1) | RUN3 | RES3 |
 
 To run them:
 
