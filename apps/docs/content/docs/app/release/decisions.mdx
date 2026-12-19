@@ -42,6 +42,8 @@ A **Broken** seal means the stored record no longer matches its hash. Investigat
 
 Approval is refused while the linked system has open critical remediation tasks. See [Findings](./findings.mdx).
 
+Retiring a system preserves its past decisions and seals. A retired system always fails the [CI gate](/docs/app/settings/settings#gate-releases-in-ci), even if its last decision was **Approved**. Your team controls deployment separately.
+
 For the full approval flow, read [Reports and approvals](../../journeys/reports-approvals.mdx).
 
 <PageAnatomy route="decisions" />
