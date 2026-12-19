@@ -153,6 +153,10 @@ export const mine = (userId: string | undefined, id: string | null | undefined) 
 /** The area's own auditor may conclude checks, only while it is in fieldwork. */
 export const canConclude = (a: AreaView['area'], userId: string | undefined) => mine(userId, a.auditorId) && a.status === 'fieldwork' && a.auditStatus === 'fieldwork'
 
+/** The lead can accept submitted areas during fieldwork. The server also checks independence. */
+export const canAcceptArea = (a: AreaView['area'], userId: string | undefined) =>
+  mine(userId, a.leadAuditorId) && a.status === 'sent_to_lead' && a.auditStatus === 'fieldwork'
+
 /** Blocking conflicts need a reassignment; the rest are warnings. */
 export const blockingConflict = (cs: Conflict[], areaId: string) => cs.find((c) => c.areaId === areaId && c.blocking)
 export const warningFor = (cs: Conflict[], areaId: string) => cs.find((c) => c.areaId === areaId && !c.blocking)

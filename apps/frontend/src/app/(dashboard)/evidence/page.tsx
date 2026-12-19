@@ -29,6 +29,7 @@ import {
 } from '@/lib/api/hooks/useGovernanceAssurance'
 import { useSystemSeals } from '@/astryx/data/evidence'
 
+import Link from 'next/link'
 import { EvidenceUploader } from './components/EvidenceUploader'
 import { EvidenceDetailDrawer } from './components/EvidenceDetailDrawer'
 import { EVIDENCE_GRID_HREF, EvidenceGrid } from './EvidenceGrid'
@@ -140,9 +141,15 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
   const { data, summary, summaryAvailable, loading, error, collectEvidence, updateEvidence, addLink, removeLink, refreshEvidence } = useEvidence(selectedSystem.id, selectedOrg?.id)
   const seal = useSystemSeals(selectedSystem.id)
 
-  const [search, setSearch] = useState('')
+  const params = useSearchParams()
+  const [search, setSearch] = useState(params.get('q') ?? '')
+  function filterLibrary(value: string) {
+    setSearch(value)
+    // Back from either the current check or a linked clause restores this search.
+    window.history.replaceState(null, '', evidenceSystemHref(selectedSystem.id, value))
+  }
   const [adding, setAdding] = useState(false)
-  const [saved, setSaved] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ id: string; systemId: string; title: string } | null>(null)
   const selected = evidenceId ? data.find((item) => item.systemId === selectedSystem.id && item.id === evidenceId) : null
   const openedFromList = useRef(false)
 
@@ -181,7 +188,7 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
         <VStack gap={0}>
           <Button label={r.title} variant="ghost" size="sm" onClick={() => {
             openedFromList.current = true
-            router.push(evidenceRecordHref(selectedSystem.id, r.id), { scroll: false })
+            router.push(evidenceRecordHref(selectedSystem.id, r.id, search), { scroll: false })
           }} />
           <Text color="secondary" size="sm" maxLines={1}>{r.type}</Text>
         </VStack>
@@ -219,8 +226,8 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
   ]
 
   const handleCollect = async (params: Parameters<typeof collectEvidence>[0]) => {
-    await collectEvidence(params)
-    setSaved(`${params.title || params.type} added to ${selectedSystem.name}.`)
+    const item = await collectEvidence(params)
+    setSaved({ id: item.id, systemId: item.systemId, title: `${params.title || params.type} added to ${selectedSystem.name}.` })
     void seal.reload()
   }
 
@@ -287,7 +294,8 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
           </dl>
         </section>
 
-        {saved && <Banner status="success" title={saved} isDismissable onDismiss={() => setSaved(null)} />}
+        {saved?.systemId === selectedSystem.id && <Banner status="success" title={saved.title} isDismissable onDismiss={() => setSaved(null)}
+          description={<Link className="underline" href={evidenceRecordHref(saved.systemId, saved.id, search)} onClick={() => { openedFromList.current = true }}>Open saved evidence</Link>} />}
         {!loading && !error && !summaryAvailable && <Banner status="warning" title="Evidence gap summary unavailable" />}
         {summaryAvailable && summary.missingSignals.length > 0 && (
           <Banner status="warning" title="Evidence gaps reported" description={summary.missingSignals.join(', ')} />
@@ -306,10 +314,10 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
         ) : (
           <VStack gap={3}>
             <div className="fm-ev-search">
-              <TextInput label="Search evidence" isLabelHidden value={search} onChange={setSearch} placeholder="Search by title, type, folder or tag" />
+              <TextInput label="Search evidence" isLabelHidden value={search} onChange={filterLibrary} placeholder="Search by title, type, folder or tag" />
             </div>
             {rows.length === 0 ? (
-              <EmptyState title="No matching evidence" description="Nothing matches the search." actions={<Button label="Clear search" onClick={() => setSearch('')} />} />
+              <EmptyState title="No matching evidence" description="Nothing matches the search." actions={<Button label="Clear search" onClick={() => filterLibrary('')} />} />
             ) : (
               <Table<Row> data={rows} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />
             )}
@@ -333,6 +341,7 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
       <EvidenceDetailDrawer
         key={evidenceId}
         systemName={selectedSystem.name}
+        retired={selectedSystem.stage === 'retired'}
         evidence={selected ?? null}
         open={Boolean(selected)}
         onClose={() => {
@@ -340,7 +349,7 @@ function SystemEvidence({ selectedSystem, systems, evidenceId, check, onSelectSy
             openedFromList.current = false
             router.back()
           } else {
-            router.replace(evidenceSystemHref(selectedSystem.id), { scroll: false })
+            router.replace(evidenceSystemHref(selectedSystem.id, search), { scroll: false })
           }
         }}
         onUpdate={updateEvidence}

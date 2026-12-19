@@ -284,6 +284,38 @@ def _facts(factory, iid, source, people, left):
         db.commit()
 
 
+def test_shadow_dates_follow_source_observations_and_ignore_reads(env):
+    c, factory, _ = env
+    shadow = "/api/v1/shadow-ai"
+    logs = _integration(c, "proxy_logs")
+    assert c.get(shadow).json()["coverage"]["observedKinds"] == []
+    aid = _asset(factory, logs, "proxy_logs", "service:deepseek", "DeepSeek", "ai_service", {"hosts": ["deepseek.com"], "requests": 3}, minutes_ago=200)
+    _raw_facts(factory, logs, "proxy_logs", {"unknown_hosts": [{"host": "api.fal.ai", "requests": 2, "users": []}]})
+    assert c.put(f"{shadow}/tools/deepseek", json={"status": "not_allowed"}).status_code == 200
+
+    def read_dates():
+        response = c.get(shadow).json()
+        assert response["coverage"]["observedKinds"] == ["proxy_logs"]
+        finding = response["findings"][0]
+        unknown = c.get(f"{shadow}/unknown-apps").json()["open"][0]
+        return finding["firstSeen"], finding["lastSeen"], unknown["firstSeen"], unknown["lastSeen"]
+
+    with factory() as db:
+        seen = db.execute(text("SELECT updated_at FROM governance_discovered_assets WHERE id=:id"), {"id": aid}).scalar()
+        read = db.execute(text("SELECT read_at FROM governance_source_facts WHERE integration_id=:id"), {"id": logs}).scalar()
+    assert read_dates() == (seen, seen, read, read)
+    # Another discovery in the same source must not refresh a different finding.
+    _asset(factory, logs, "proxy_logs", "service:chatgpt", "ChatGPT", "ai_service", {"hosts": ["chatgpt.com"]})
+    assert read_dates() == (seen, seen, read, read)
+    refreshed = datetime.now(timezone.utc).isoformat()
+    with factory() as db:
+        db.execute(text("UPDATE governance_discovered_assets SET updated_at=:at WHERE id=:id"), {"id": aid, "at": refreshed})
+        db.execute(text("UPDATE governance_source_facts SET read_at=:at WHERE integration_id=:id"), {"id": logs, "at": refreshed})
+        db.commit()
+    assert read_dates() == (seen, refreshed, read, refreshed)
+    assert read_dates() == (seen, refreshed, read, refreshed)
+
+
 def test_shadow_ai_checks(env, monkeypatch):
     c, factory, sent = env
     okta = _integration(c, "okta", domain="acme.okta.com")

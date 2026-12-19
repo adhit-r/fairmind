@@ -34,7 +34,7 @@ export const NAV: Group[] = [
     title: 'Home',
     icon: Home,
     places: [
-      { href: '/dashboard', label: 'Home', icon: Gauge },
+      { href: '/dashboard', label: 'Overview', icon: Gauge },
       { href: '/needs-you', label: 'Review queue', icon: Inbox, count: 'needs' },
     ],
   },
@@ -57,7 +57,7 @@ export const NAV: Group[] = [
     places: [
       { href: '/frameworks', label: 'Frameworks', icon: Scale },
       { href: '/policies', label: 'Policies', icon: ScrollText },
-      { href: '/plan', label: 'Plan', icon: ListChecks },
+      { href: '/plan', label: 'Team tasks', icon: ListChecks },
     ],
   },
   {

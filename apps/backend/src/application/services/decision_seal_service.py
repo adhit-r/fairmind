@@ -76,7 +76,12 @@ def _applicability_evidence_id(db: Session, system_id: str, entries: List[Dict[s
 
 def seal_decision(db: Session, *, system_id: str, request_id: str, decision_id: str, decision: str, sealed_by: Optional[str], gate: Dict[str, Any], actor_id: Optional[str] = None) -> Dict[str, Any]:
     entries = evidence_entries(db, system_id)
+    # Never infer the version of an earlier decision from today's system.
+    org_id, version = db.execute(
+        text("SELECT org_id, version FROM governance_ai_systems WHERE id = :id"), {"id": system_id}
+    ).one()
     gate_summary = {
+        "systemVersion": version,
         "verdict": gate.get("verdict"), "confidence": gate.get("confidence"),
         "checks": [{"key": c.get("key"), "state": c.get("state"), "confidence": c.get("confidence")} for c in gate.get("checks", [])],
         "riskTier": gate.get("riskTier"),
@@ -100,7 +105,6 @@ def seal_decision(db: Session, *, system_id: str, request_id: str, decision_id: 
     )
     # The same transaction as the seal: a decision is on the organisation's ledger exactly when it is sealed.
     # sealed_by can be an email address, so the ledger takes the internal id instead.
-    org_id = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).scalar()
     if org_id:
         ledger_service.append(
             db, org_id, f"release.{decision}", "ai_system", system_id, actor_id,
@@ -121,6 +125,7 @@ def verify(sealed: List[Dict[str, Any]], current: List[Dict[str, Any]]) -> Dict[
 def _serialize(row: Dict[str, Any], sealed: List[Dict[str, Any]], current: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "id": row["id"], "systemId": row["system_id"], "requestId": row["request_id"], "decisionId": row["decision_id"], "decision": row["decision"],
+        "evidenceIds": [entry["id"] for entry in sealed],
         "chainHead": row["chain_head"], "evidenceCount": row["evidence_count"], "gate": json.loads(row["gate_json"] or "{}"),
         "sealedBy": row["sealed_by"], "createdAt": row["created_at"], "verification": verify(sealed, current),
     }

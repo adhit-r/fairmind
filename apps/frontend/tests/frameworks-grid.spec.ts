@@ -5,11 +5,14 @@ test.describe('Frameworks grid', () => {
   test.beforeEach(async ({ page }) => installGridFixtures(page))
 
   test('/frameworks lists the frameworks and links to each grid', async ({ page }) => {
+    await page.route('**/api/v1/ai-governance/packs/frameworks?**', route => route.fulfill({ json: [{ key: GRID_FW, name: 'ISO/IEC 42001' }] }))
+    await page.route('**/api/v1/ai-governance/organizations/org-1/frameworks', route => route.fulfill({ json: [{ framework_key: 'iso-42001', name: 'ISO/IEC 42001' }] }))
     await page.goto('/frameworks')
     await expect(page).toHaveURL(/\/frameworks$/)
     const followed = page.getByRole('region', { name: 'You follow 1' })
     await expect(followed.getByRole('link', { name: 'ISO/IEC 42001:2023' })).toHaveAttribute('href', `/frameworks/${GRID_FW}`, { timeout: 30_000 })
     await expect(followed.getByRole('img', { name: /1 of 2 met/ })).toBeVisible()
+    await expect(followed.getByText('Scope review · Clause mapping and audit export · System reports after assignment')).toBeVisible()
   })
 
   test('the framework page maps every requirement and opens its trace', async ({ page }) => {

@@ -8,7 +8,7 @@ import type { Journey, ReqStatus } from '@/lib/api/hooks/usePacks'
 export type ReqState = CellState | 'none'
 
 /** Weakest first: the state "all systems" shows is the first one any system has. */
-export const WEAKEST_FIRST: ReqState[] = ['fails', 'stale', 'open', 'planned', 'estimated', 'partial', 'attested', 'excluded', 'proven', 'atorg', 'none']
+export const WEAKEST_FIRST: ReqState[] = ['fails', 'stale', 'open', 'planned', 'estimated', 'partial', 'attested', 'proven', 'atorg', 'excluded', 'none']
 /** States that put a requirement on the work queue. */
 export const NEEDS_WORK: ReqState[] = ['fails', 'stale', 'open']
 /** The order the legend and the state bar read in. */
@@ -99,20 +99,22 @@ export function StateBar({ states }: { states: Partial<Record<ReqState, number>>
   )
 }
 
-/** The four states a person reads readiness in. The detailed states stay on the trace; these answer "how ready are we". */
-export type Readiness = 'met' | 'progress' | 'attention' | 'notstarted'
-export const READINESS_ORDER: Readiness[] = ['met', 'progress', 'attention', 'notstarted']
-export const READINESS_LABEL: Record<Readiness, string> = { met: 'Met', progress: 'In progress', attention: 'Needs attention', notstarted: 'Not started' }
-/** Met: proven by evidence, attested by a person, or excluded with a justification. Needs attention: failing or out of date. */
+/** Readiness of applicable requirements, with exclusions counted separately. The detailed states stay on the trace; these answer "how ready are we". */
+export type Readiness = 'met' | 'progress' | 'attention' | 'notstarted' | 'excluded'
+export const READINESS_ORDER: Readiness[] = ['met', 'progress', 'attention', 'notstarted', 'excluded']
+export const READINESS_LABEL: Record<Readiness, string> = { met: 'Met', progress: 'In progress', attention: 'Needs attention', notstarted: 'Not started', excluded: 'Excluded' }
+/** Only proven and attested requirements count as met. Needs attention: failing or out of date. */
 export const READINESS_OF: Record<ReqState, Readiness> = {
-  proven: 'met', attested: 'met', excluded: 'met',
+  proven: 'met', attested: 'met', excluded: 'excluded',
   partial: 'progress', estimated: 'progress', planned: 'progress', atorg: 'progress',
   fails: 'attention', stale: 'attention',
   open: 'notstarted', none: 'notstarted',
 }
 
-export function readinessCounts(states: Partial<Record<ReqState, number>>): Record<Readiness, number> {
-  const out: Record<Readiness, number> = { met: 0, progress: 0, attention: 0, notstarted: 0 }
+export type ReadinessCounts = Record<Readiness, number> & { proven: number; attested: number }
+
+export function readinessCounts(states: Partial<Record<ReqState, number>>): ReadinessCounts {
+  const out: ReadinessCounts = { met: 0, progress: 0, attention: 0, notstarted: 0, excluded: 0, proven: states.proven ?? 0, attested: states.attested ?? 0 }
   for (const [s, n] of Object.entries(states)) out[READINESS_OF[s as ReqState] ?? 'notstarted'] += n ?? 0
   return out
 }
@@ -130,19 +132,22 @@ export function ReadinessLegend() {
   )
 }
 
-/** One bar in the four readiness states, with "X of N met" and the other counts written out. */
-export function ReadinessBar({ counts }: { counts: Record<Readiness, number> }) {
-  const total = READINESS_ORDER.reduce((a, r) => a + counts[r], 0)
-  const words = `${counts.met} of ${total} met, ${counts.progress} in progress, ${counts.attention} need attention, ${counts.notstarted} not started`
+/** Exclusions are outside the denominator and the progress bar. */
+export function ReadinessBar({ counts }: { counts: ReadinessCounts }) {
+  const applicable = READINESS_ORDER.filter((r) => r !== 'excluded')
+  const total = applicable.reduce((a, r) => a + counts[r], 0)
+  const words = `${counts.met} of ${total} met, ${counts.proven} proven, ${counts.attested} attested, ${counts.excluded} excluded, ${counts.progress} in progress, ${counts.attention} need attention, ${counts.notstarted} not started`
   return (
     <div className="fx-ready">
       <div className="fx-rbar" role="img" aria-label={words}>
-        {READINESS_ORDER.filter((r) => counts[r] > 0).map((r) => (
+        {applicable.filter((r) => counts[r] > 0).map((r) => (
           <i key={r} className={`r-${r}`} style={{ flexGrow: counts[r], flexBasis: 0 }} />
         ))}
       </div>
       <div className="fx-counts" aria-hidden="true">
         <span><b>{counts.met} of {total}</b> met</span>
+        {counts.met > 0 && <span>{counts.proven} proven · {counts.attested} attested</span>}
+        {counts.excluded > 0 && <span>{counts.excluded} excluded</span>}
         {counts.progress > 0 && <span>{counts.progress} in progress</span>}
         {counts.attention > 0 && <span className="warn">{counts.attention} need attention</span>}
         {counts.notstarted > 0 && <span>{counts.notstarted} not started</span>}

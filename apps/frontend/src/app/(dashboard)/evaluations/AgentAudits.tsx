@@ -20,6 +20,8 @@ import {
   type PlatformTest,
 } from '@/lib/api/hooks/usePacks'
 import { RESULT_COLOR, RESULT_WORD, fmtWhen } from '@/astryx/data/evaluations'
+import { useSystemContext } from '@/components/workflow/SystemContext'
+import { evaluationHref } from '@/lib/assurance/evaluationLinks'
 import { Categories } from './Categories'
 
 const PLATFORM = 'claude_managed_agents'
@@ -114,16 +116,25 @@ function ConnectionCard({ conn, reload }: { conn: PlatformConnection | null; rel
             </>
           )}
         </HStack>
-        <Text type="supporting" color="secondary">Only owners and admins can change this.</Text>
+        <Text type="supporting" color="secondary">Saving, testing and disconnecting require an owner, admin, editor or a member with model:write permission.</Text>
       </VStack>
     </section>
   )
 }
 
 /** The Agent audits category of Evaluations. */
-export function AgentAudits() {
+export function AgentAudits({ systemId }: { systemId?: string }) {
+  const { systems, loading, error, refreshSystems } = useSystemContext()
+  const system = systems.find((s) => s.id === systemId && s.metadata?.source !== 'fallback')
+  if (systemId && loading) return <div role="status">Loading AI systems…</div>
+  if (systemId && error) return <Banner status="error" title="AI systems unavailable" description={error} endContent={<Button label="Try again" onClick={refreshSystems} />} />
+  if (systemId && !system) return <EmptyState title="Evaluation link unavailable" description="This AI system is unavailable in this organisation." actions={<Button label="Open evaluation catalogue" href="/evaluations" />} />
+  return <AgentAuditChecks key={systemId} system={system} />
+}
+
+function AgentAuditChecks({ system }: { system?: { id: string; name: string } }) {
   const connections = usePlatformConnections()
-  const evals = useEvaluations()
+  const evals = useEvaluations({ system: system?.id })
   const [open, setOpen] = useState<Set<string>>(() => new Set())
 
   const conn = connections.data?.find((c) => c.platform === PLATFORM) ?? null
@@ -149,7 +160,7 @@ export function AgentAudits() {
             Checks on how your agents are set up: tools, MCP servers, memory, sessions and network reach. Only Claude Managed Agents is supported today.
           </Text>
         </VStack>
-        <Categories current="agent-audits" />
+        <Categories current="agent-audits" systemId={system?.id} />
 
         {connections.error && (
           <Banner
@@ -166,11 +177,11 @@ export function AgentAudits() {
         ) : null}
 
         <VStack gap={2}>
-          <Heading level={2}>Audit checks</Heading>
+          <Heading level={2}>Audit checks{system && ` for ${system.name}`}</Heading>
           <Text color="secondary">
             {ready
               ? 'Open a check to run it from the connection on a registered system. Results are the latest per system.'
-              : 'Connect Claude Managed Agents above to run the platform checks. Until then each check can run on an uploaded export instead.'}
+              : 'Connect Claude Managed Agents above to run the platform checks. Open a check to see whether it also supports an uploaded export.'}
           </Text>
         </VStack>
 
@@ -224,7 +235,7 @@ export function AgentAudits() {
                           </td>
                           <td>{systems.length}</td>
                           <td>
-                            <Button label="Run" variant="secondary" size="sm" href={`/compliance/evaluations/${e.id}`} />
+                            <Button label="Run" variant="secondary" size="sm" href={evaluationHref(e.id, system?.id)} />
                           </td>
                         </tr>
                         {isOpen && systems.length === 0 && (

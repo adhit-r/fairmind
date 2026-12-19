@@ -173,7 +173,7 @@ def reports_as_facts(db: Session, org: str, max_age_days: int = 30) -> List[tupl
     """Every laptop's latest report as one facts row, as the other laptop sources store theirs."""
     rows = db.execute(text("SELECT report_json, received_at FROM governance_laptop_reports WHERE org_id = :org"), {"org": org}).fetchall()
     cutoff = datetime.now(timezone.utc).timestamp() - max_age_days * 86400
-    devices = [json.loads(r[0]) for r in rows if datetime.fromisoformat(r[1]).timestamp() >= cutoff]
+    devices = [{**json.loads(r[0]), "observedAt": r[1]} for r in rows if datetime.fromisoformat(r[1]).timestamp() >= cutoff]
     return [(KIND, json.dumps({"devices": devices}))] if devices else []
 
 

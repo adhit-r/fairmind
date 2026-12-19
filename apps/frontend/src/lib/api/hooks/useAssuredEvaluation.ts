@@ -108,8 +108,8 @@ export class AssuredRequestError extends Error {
   get reasonCode() { return this.apiError?.reasonCode }
 }
 
-async function read<T>(endpoint: string, schema: z.ZodType<T>, fallback: string): Promise<T> {
-  const response = await apiClient.get<unknown>(endpoint)
+async function read<T>(endpoint: string, schema: z.ZodType<T>, fallback: string, options?: { enableRetry: boolean }): Promise<T> {
+  const response = await apiClient.get<unknown>(endpoint, options)
   if (!response.success) throw new AssuredRequestError(response.apiError, fallback)
   return schema.parse(response.data)
 }
@@ -153,9 +153,10 @@ export function fetchRunSummaries(orgId: string, systemId: string) {
 }
 
 export function lookupArtifacts(orgId: string, digests: string[]) {
+  // The panel offers an explicit retry. Report scan failures immediately while plans load independently.
   const query = digests.map((digest) => `sha256=${encodeURIComponent(digest)}`).join('&')
   return read(`${API_ENDPOINTS.aiGovernance.evaluationV2Artifacts(orgId)}?${query}`, z.array(artifactStateSchema),
-    'Unable to read the input scan state.')
+    'Unable to read the input scan state.', { enableRetry: false })
 }
 
 export async function cancelEvaluation(

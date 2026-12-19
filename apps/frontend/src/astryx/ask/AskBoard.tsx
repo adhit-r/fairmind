@@ -1,5 +1,7 @@
 'use client'
 
+import { snapshotStatus } from '@/lib/monitoring'
+
 import './noOpenUiDevtools'
 import './askBoard.css'
 import NextLink from 'next/link'
@@ -222,7 +224,7 @@ function EvalCompare({ props }: { props: { systemId: string } }) {
     })
     const [mon, monBefore] = byNewest(f.monitoringRuns)
     if (mon?.overallPsi != null) {
-      out.push({ key: 'monitoring', name: 'Monitoring: overall PSI', before: monBefore?.overallPsi != null ? monBefore.overallPsi.toFixed(2) : 'No earlier run', now: mon.overallPsi.toFixed(2), pill: verdict(mon.allChecksPass) })
+      out.push({ key: 'monitoring', name: 'Monitoring: overall PSI', before: monBefore?.overallPsi != null ? monBefore.overallPsi.toFixed(2) : 'No earlier run', now: mon.overallPsi.toFixed(2), pill: mon.allChecksPass && mon.driftStatus !== 'stable' ? { text: 'Drift unknown', tone: 'na' } : verdict(mon.allChecksPass) })
     }
     const runs = new Map<string, EngineRun[]>()
     byNewest(f.evaluationRuns).forEach((r) => runs.set(r.evaluationId, [...(runs.get(r.evaluationId) ?? []), r]))
@@ -264,7 +266,7 @@ function SystemTimeline({ props }: { props: { systemId: string } }) {
   const events = useMemo(() => {
     const all = [
       ...f.fairnessRuns.map((r) => ({ id: `fair:${r.evidenceId}`, at: r.createdAt, what: `Fairness run: ${verdict(r.allChecksPass).text.toLowerCase()}`, who: r.title })),
-      ...f.monitoringRuns.map((r) => ({ id: `mon:${r.evidenceId}`, at: r.createdAt, what: `Monitoring run: ${verdict(r.allChecksPass).text.toLowerCase()}`, who: r.title })),
+      ...f.monitoringRuns.map((r) => ({ id: `mon:${r.evidenceId}`, at: r.createdAt, what: `Monitoring run: ${snapshotStatus(r.driftStatus, r.allChecksPass).toLowerCase()}`, who: r.title })),
       ...f.evaluationRuns.map((r) => ({ id: `eval:${r.id}`, at: r.createdAt, what: `${r.evaluationId}: ${RUN_TEXT[r.status].text.toLowerCase()}`, who: r.summary })),
       ...f.seals.map((s) => ({ id: `seal:${s.id}`, at: s.createdAt, what: `Release decision: ${s.decision}`, who: s.sealedBy ? `by ${s.sealedBy}` : '' })),
     ]

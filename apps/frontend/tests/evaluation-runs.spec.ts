@@ -92,12 +92,6 @@ type MockOptions = {
   detailRun?: Record<string, unknown>
   listDelayMs?: number
   listError?: boolean
-  createRunError?: boolean
-  preflightResponses?: Record<string, {
-    response: Record<string, unknown>
-    waitFor?: Promise<void>
-    onRequest?: () => void
-  }>
   secondaryScope?: {
     systemId: string
     plans: Array<Record<string, unknown>>
@@ -111,11 +105,10 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
 }
 
 async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
-  let plans = structuredClone(options.plans ?? [])
-  let runs = structuredClone(options.runs ?? [])
+  const plans = structuredClone(options.plans ?? [])
+  const runs = structuredClone(options.runs ?? [])
   const evaluationRequestPaths: string[] = []
   const evaluationMutationPaths: string[] = []
-  const createdPlanInputs: Array<Record<string, unknown>> = []
   let currentSessionRequestCount = 0
 
   await page.addInitScript(() => {
@@ -162,17 +155,6 @@ async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
       if (path === `${secondaryPrefix}/evaluation-runs` && request.method() === 'GET') {
         return fulfillJson(route, options.secondaryScope?.runs ?? [])
       }
-      const secondaryPreflight = path.match(/\/evaluation-plans\/([^/]+)\/preflight$/)
-      if (secondaryPreflight && request.method() === 'GET') {
-        return fulfillJson(route, {
-          planId: secondaryPreflight[1],
-          canPrepareRun: true,
-          fairmindExecutionAvailable: false,
-          code: 'evidence_link_required',
-          message: 'Prepare the run, then link evidence from the configured provider.',
-          nextAction: 'Link an exact Evidence Passport revision after external execution.',
-        })
-      }
       return fulfillJson(route, [])
     }
     if (!path.startsWith(evaluationPrefix)) {
@@ -187,25 +169,6 @@ async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
     }
 
     if (path === `${evaluationPrefix}/evaluation-plans`) {
-      if (request.method() === 'POST') {
-        const input = request.postDataJSON()
-        createdPlanInputs.push(input)
-        const created = {
-          id: `plan-${plans.length + 1}`,
-          contractVersion: '1.0.0',
-          orgId: 'org-1',
-          workspaceId: 'workspace-1',
-          systemId: 'system-1',
-          ...input,
-          status: 'draft',
-          createdBy: 'user-1',
-          updatedBy: 'user-1',
-          createdAt: '2026-07-19T09:00:00Z',
-          updatedAt: '2026-07-19T09:00:00Z',
-        }
-        plans = [created, ...plans]
-        return fulfillJson(route, created, 201)
-      }
       if (options.listError) {
         return fulfillJson(route, { detail: 'Evaluation plan service unavailable' }, 422)
       }
@@ -217,74 +180,6 @@ async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
         return fulfillJson(route, { detail: 'Evaluation run service unavailable' }, 422)
       }
       return fulfillJson(route, runs)
-    }
-
-    const activateMatch = path.match(/\/evaluation-plans\/([^/]+)\/activate$/)
-    if (activateMatch && request.method() === 'POST') {
-      const planId = activateMatch[1]
-      let activated: Record<string, unknown> | undefined
-      plans = plans.map((plan) => {
-        if (plan.id !== planId) return plan
-        activated = { ...plan, status: 'active', updatedAt: '2026-07-19T09:05:00Z' }
-        return activated
-      })
-      return fulfillJson(route, activated)
-    }
-
-    const preflightMatch = path.match(/\/evaluation-plans\/([^/]+)\/preflight$/)
-    if (preflightMatch && request.method() === 'GET') {
-      const preflightOverride = options.preflightResponses?.[preflightMatch[1]]
-      if (preflightOverride) {
-        preflightOverride.onRequest?.()
-        if (preflightOverride.waitFor) await preflightOverride.waitFor
-        return fulfillJson(route, preflightOverride.response)
-      }
-      const plan = plans.find((candidate) => candidate.id === preflightMatch[1])
-      const isWorker = plan?.deliveryMode === 'fairmind_worker'
-      const isAutomatic = plan?.enforcementMode === 'automatic'
-      return fulfillJson(route, {
-        planId: preflightMatch[1],
-        canPrepareRun: !isWorker && !isAutomatic,
-        fairmindExecutionAvailable: false,
-        code: isAutomatic
-          ? 'automatic_enforcement_disabled'
-          : isWorker
-            ? 'executor_unavailable'
-            : 'evidence_link_required',
-        message: isAutomatic
-          ? 'Automatic enforcement is unavailable.'
-          : isWorker
-          ? 'FairMind execution workers are unavailable in this release.'
-          : 'Prepare the run, then link evidence from the configured provider.',
-        nextAction: isAutomatic
-          ? 'Use advisory or human approval.'
-          : isWorker
-          ? 'Choose an external provider or imported report delivery mode.'
-          : 'Link an exact Evidence Passport revision after external execution.',
-      })
-    }
-
-    const createRunMatch = path.match(/\/evaluation-plans\/([^/]+)\/runs$/)
-    if (createRunMatch && request.method() === 'POST') {
-      if (options.createRunError) {
-        return fulfillJson(route, {
-          detail: {
-            code: 'executor_unavailable',
-            message: 'Run preparation is temporarily blocked.',
-            nextAction: 'Use an imported report or retry after the executor is connected.',
-          },
-        }, 409)
-      }
-      const created = {
-        ...awaitingRun,
-        id: `run-prepared-${runs.length + 1}`,
-        planId: createRunMatch[1],
-        trigger: request.postDataJSON().trigger,
-        createdAt: '2026-07-19T09:10:00Z',
-        updatedAt: '2026-07-19T09:10:00Z',
-      }
-      runs = [created, ...runs]
-      return fulfillJson(route, created, 201)
     }
 
     const detailMatch = path.match(/\/evaluation-runs\/([^/]+)$/)
@@ -302,7 +197,6 @@ async function mockEvaluationWorkbench(page: Page, options: MockOptions = {}) {
     getEvaluationRequestCount: () => evaluationRequestPaths.length,
     getEvaluationRequestPaths: () => [...evaluationRequestPaths],
     getEvaluationMutationPaths: () => [...evaluationMutationPaths],
-    getCreatedPlanInputs: () => structuredClone(createdPlanInputs),
     getCurrentSessionRequestCount: () => currentSessionRequestCount,
   }
 }
@@ -351,64 +245,6 @@ test('treats the synthetic fallback system as missing and makes no evaluation re
   expect(mocks.getEvaluationRequestPaths()).toEqual([])
 })
 
-test('does not bind a delayed prior-plan preflight to the next selected plan', async ({ page }) => {
-  let releaseOldPreflight = () => {}
-  const oldPreflightGate = new Promise<void>((resolve) => {
-    releaseOldPreflight = resolve
-  })
-  let observeOldRequest = () => {}
-  const oldRequestObserved = new Promise<void>((resolve) => {
-    observeOldRequest = resolve
-  })
-  const oldPlan = {
-    ...basePlan,
-    id: 'plan-old',
-    name: 'Old automatic plan',
-    enforcementMode: 'automatic',
-  }
-  const nextPlan = {
-    ...basePlan,
-    id: 'plan-next',
-    name: 'Current human-review plan',
-  }
-  await mockEvaluationWorkbench(page, {
-    plans: [oldPlan, nextPlan],
-    preflightResponses: {
-      'plan-old': {
-        onRequest: observeOldRequest,
-        waitFor: oldPreflightGate,
-        response: {
-          planId: 'plan-old',
-          canPrepareRun: false,
-          fairmindExecutionAvailable: false,
-          code: 'automatic_enforcement_disabled',
-          message: 'Old automatic preflight must remain hidden.',
-          nextAction: 'Use human approval.',
-        },
-      },
-      'plan-next': {
-        response: {
-          planId: 'plan-next',
-          canPrepareRun: true,
-          fairmindExecutionAvailable: false,
-          code: 'evidence_link_required',
-          message: 'Current plan preflight is ready.',
-          nextAction: 'Link exact evidence after execution.',
-        },
-      },
-    },
-  })
-  await page.goto('/runs?tab=evaluations')
-  await oldRequestObserved
-
-  await page.getByLabel('Selected plan').selectOption(nextPlan.id)
-  await expect(page.getByText('Current plan preflight is ready.')).toBeVisible()
-  releaseOldPreflight()
-
-  await expect(page.getByText('Old automatic preflight must remain hidden.')).toHaveCount(0)
-  await expect(page.getByText('Current plan preflight is ready.')).toBeVisible()
-})
-
 test('requires an organization before rendering the scoped workbench', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page, { organizations: [] })
   await page.goto('/runs?tab=evaluations')
@@ -419,130 +255,38 @@ test('requires an organization before rendering the scoped workbench', async ({ 
   expect(mocks.getEvaluationRequestPaths()).toEqual([])
 })
 
-test('creates a version-pinned plan from the compact empty-state form', async ({ page }) => {
-  await mockEvaluationWorkbench(page)
-  await page.goto('/runs?tab=evaluations')
-
-  const form = page.getByRole('form', { name: 'Create evaluation plan' })
-  await expect(form.getByLabel('Plan name')).toBeVisible()
-  await expect(form.getByLabel('Target kind')).toBeVisible()
-  await expect(form.getByRole('group', { name: 'Lifecycle phases' })).toBeVisible()
-  await expect(form.getByLabel('Execution depth')).toBeVisible()
-  await expect(form.getByLabel('Enforcement mode')).toBeVisible()
-  await expect(form.getByLabel('Delivery mode')).toBeVisible()
-  await expect(form.getByLabel('Versioned suite references')).toBeVisible()
-
-  await form.getByLabel('Plan name').fill('Image generation release gate')
-  await form.getByLabel('Target kind').selectOption('image_generator')
-  await form.getByLabel('Realtime').check()
-  await form.getByLabel('Delivery mode').selectOption('imported_report')
-  await form.getByLabel('Versioned suite references').fill('fairmind/image-safety@2026.07')
-  await form.getByRole('button', { name: 'Create evaluation plan' }).click()
-
-  await expect(page.getByLabel('Selected plan')).toHaveValue('plan-1')
-  await expect(page.getByText('Draft', { exact: true })).toBeVisible()
-})
-
-test('never offers automatic enforcement or FairMind worker delivery in plan creation', async ({ page }) => {
+test('directs new work to system-scoped checks without offering retired plan creation', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page)
   await page.goto('/runs?tab=evaluations')
-
-  const form = page.getByRole('form', { name: 'Create evaluation plan' })
-  const enforcement = form.getByLabel('Enforcement mode')
-  const delivery = form.getByLabel('Delivery mode')
-  await expect(enforcement.locator('option[value="automatic"]')).toHaveCount(0)
-  await expect(delivery.locator('option[value="fairmind_worker"]')).toHaveCount(0)
-
-  await form.getByLabel('Plan name').fill('Human review release gate')
-  await form.getByLabel('Versioned suite references').fill('fairmind/agent-safety@2026.07')
-  await form.getByRole('button', { name: 'Create evaluation plan' }).click()
-
-  await expect(page.getByLabel('Selected plan')).toHaveValue('plan-1')
-  expect(mocks.getCreatedPlanInputs()).toEqual([
-    expect.objectContaining({
-      enforcementMode: 'human_approval',
-      deliveryMode: 'external_provider',
-    }),
-  ])
+  await expect(page.getByRole('link', { name: 'Choose an evaluation' })).toHaveAttribute('href', '/evaluations?system=system-1')
+  await expect(page.getByRole('link', { name: 'Open system assessment' })).toHaveAttribute('href', '/systems/system-1?stage=assess')
+  await expect(page.getByRole('form', { name: 'Create evaluation plan' })).toHaveCount(0)
+  expect(mocks.getEvaluationMutationPaths()).toEqual([])
 })
 
-test('shows historical automatic plans as readable but blocked', async ({ page }) => {
-  const automaticPlan = {
-    ...basePlan,
-    id: 'plan-automatic',
-    enforcementMode: 'automatic',
-  }
-  await mockEvaluationWorkbench(page, { plans: [automaticPlan] })
-  await page.goto('/runs?tab=evaluations')
-
-  const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
-  await expect(preflight.getByText('Automatic enforcement unavailable', { exact: true })).toBeVisible()
-  await expect(preflight.getByText('Run preparation: blocked', { exact: true })).toBeVisible()
-  await expect(preflight).toContainText('Use advisory or human approval.')
-  await expect(preflight.getByRole('button', { name: 'Prepare evidence run' })).toBeDisabled()
-})
-
-test('keeps historical FairMind worker plans readable with an explicit unavailable state', async ({ page }) => {
-  const workerPlan = { ...basePlan, id: 'plan-worker', deliveryMode: 'fairmind_worker' }
-  await mockEvaluationWorkbench(page, { plans: [workerPlan] })
-  await page.goto('/runs?tab=evaluations')
-
-  const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
-  await expect(preflight.getByText('Executor unavailable', { exact: true })).toBeVisible()
-  await expect(preflight.getByText('FairMind execution: unavailable', { exact: true })).toBeVisible()
-  await expect(preflight).toContainText('Choose an external provider or imported report delivery mode.')
-  await expect(preflight.getByRole('button', { name: 'Prepare evidence run' })).toBeDisabled()
-})
-
-test('requires an active plan even when delivery preflight can prepare evidence', async ({ page }) => {
-  const draftPlan = { ...basePlan, id: 'plan-draft', status: 'draft' }
-  await mockEvaluationWorkbench(page, { plans: [draftPlan] })
-  await page.goto('/runs?tab=evaluations')
-
-  const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
-  await expect(preflight.getByText('Run preparation: blocked', { exact: true })).toBeVisible()
-  await expect(preflight.getByText('Run preparation: allowed', { exact: true })).toHaveCount(0)
-  await expect(preflight).toContainText('Activate this plan version')
-  await expect(preflight.getByRole('button', { name: 'Prepare evidence run' })).toBeDisabled()
-
-  await page.unroute('**/api/proxy/**')
-  const archivedPlan = { ...basePlan, id: 'plan-archived', status: 'archived' }
-  await mockEvaluationWorkbench(page, { plans: [archivedPlan] })
-  await page.reload()
-
-  const archivedPreflight = page.getByRole('region', { name: 'Evaluation preflight' })
-  await expect(archivedPreflight.getByText('Run preparation: blocked', { exact: true })).toBeVisible()
-  await expect(archivedPreflight.getByText('Run preparation: allowed', { exact: true })).toHaveCount(0)
-  await expect(archivedPreflight).toContainText('Create a new plan version')
-  await expect(archivedPreflight.getByRole('button', { name: 'Prepare evidence run' })).toBeDisabled()
-})
-
-test('prepares external evidence runs without conflating technical status and governance verdict', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1000 })
-  await mockEvaluationWorkbench(page, {
-    plans: [basePlan],
-    runs: [reviewedRun, awaitingRun],
+test('keeps historical plans and evidence readable without legacy preflight or mutation controls', async ({ page }) => {
+  const mocks = await mockEvaluationWorkbench(page, {
+    plans: [basePlan, { ...basePlan, id: 'old', name: 'Automatic plan', status: 'draft', enforcementMode: 'automatic', deliveryMode: 'fairmind_worker' }],
+    runs: [reviewedRun],
   })
   await page.goto('/runs?tab=evaluations')
+  await expect(page.getByText('External provider')).toBeVisible()
+  await page.getByLabel('Selected plan').selectOption('old')
+  await expect(page.getByText('Automatic', { exact: true })).toBeVisible()
+  await expect(page.getByText('FairMind worker')).toBeVisible()
+  await expect(page.getByRole('button', { name: /New plan|Activate plan|Prepare evidence run/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open run run-reviewed' })).toHaveAttribute('href', '/tests/run-reviewed?system=system-1')
+  expect(mocks.getEvaluationRequestPaths().some((path) => path.includes('/preflight'))).toBe(false)
+  expect(mocks.getEvaluationMutationPaths()).toEqual([])
+})
 
-  const preflight = page.getByRole('region', { name: 'Evaluation preflight' })
-  await expect(preflight.getByText('Evidence link required', { exact: true })).toBeVisible()
-  await expect(preflight.getByText('FairMind execution: unavailable', { exact: true })).toBeVisible()
-  await expect(preflight.getByText('Run preparation: allowed', { exact: true })).toBeVisible()
-  await preflight.getByRole('button', { name: 'Prepare evidence run' }).click()
-
-  const table = page.getByRole('table', { name: 'Recent evaluation runs' })
-  await expect(table.getByRole('columnheader', { name: 'Technical status' })).toBeVisible()
-  await expect(table.getByRole('columnheader', { name: 'Overall verdict' })).toBeVisible()
-  await expect(table.getByText('Awaiting evidence').first()).toBeVisible()
-  await expect(table.getByText('Insufficient').first()).toBeVisible()
-  await expect(table.getByText('Review').first()).toBeVisible()
-  await expect(table.getByRole('link', { name: 'Open run run-reviewed' })).toHaveAttribute('href', '/tests/run-reviewed?system=system-1')
-  await expect(table.getByText('Passed', { exact: true })).toHaveCount(0)
-  await expect(table.getByText('Approved', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('Run prepared. Evidence is still required before governance review.')).toBeVisible()
-  await page.evaluate(() => window.scrollTo(0, 0))
-  await page.screenshot({ path: '/tmp/fairmind-evaluation-runs-desktop.png' })
+test('rejects unknown and ambiguous system links instead of selecting a different system', async ({ page }) => {
+  const mocks = await mockEvaluationWorkbench(page)
+  for (const query of ['system=missing', 'system=system-1&system=system-2']) {
+    await page.goto('/runs?tab=evaluations&' + query)
+    await expect(page.getByText('Evaluation link unavailable')).toBeVisible()
+  }
+  expect(mocks.getEvaluationRequestPaths()).toEqual([])
 })
 
 test('shows truthful run detail, distinct layer axes, and exact Passport identifiers', async ({ page }) => {
@@ -564,7 +308,7 @@ test('shows truthful run detail, distinct layer axes, and exact Passport identif
   await expect(page.getByText('passport-revision-7', { exact: true })).toBeVisible()
   await expect(page.getByText(/import \{MlopsRunLinks\}/)).toHaveCount(0)
   await expect(page.getByText('// ...', { exact: true })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Back to Evaluation runs' })).toHaveAttribute('href', '/runs?tab=evaluations')
+  await expect(page.getByRole('link', { name: 'Back to Evaluation runs' })).toHaveAttribute('href', '/runs?tab=evaluations&system=system-1')
 })
 
 test('labels absent layer axes as not assessed and never invents evidence', async ({ page }) => {
@@ -581,11 +325,11 @@ test('labels absent layer axes as not assessed and never invents evidence', asyn
   await expect(page.getByText('Synthetic artifact', { exact: true })).toHaveCount(0)
 })
 
-test('separates loading, server failure, and focused action failure states', async ({ page }) => {
+test('separates loading, failed history and empty history', async ({ page }) => {
   await mockEvaluationWorkbench(page, { listDelayMs: 500 })
   await page.goto('/runs?tab=evaluations')
   await expect(page.getByLabel('Loading evaluation workspace')).toBeVisible()
-  await expect(page.getByText('No evaluation runs yet', { exact: true })).toBeVisible()
+  await expect(page.getByText('No past plan runs', { exact: true })).toBeVisible()
 
   await page.unroute('**/api/proxy/**')
   await mockEvaluationWorkbench(page, { listError: true })
@@ -594,18 +338,8 @@ test('separates loading, server failure, and focused action failure states', asy
   await expect(serverAlert).toContainText('Evaluation plan service unavailable')
   await expect(serverAlert.getByRole('button', { name: 'Retry loading evaluations' })).toBeVisible()
   await expect(page.getByRole('form', { name: 'Create evaluation plan' })).toHaveCount(0)
-  await expect(page.getByText('Plan availability is unconfirmed', { exact: true })).toBeVisible()
-
-  await page.unroute('**/api/proxy/**')
-  await mockEvaluationWorkbench(page, {
-    plans: [basePlan],
-    createRunError: true,
-  })
-  await page.reload()
-  await page.getByRole('button', { name: 'Prepare evidence run' }).click()
-  const actionAlert = page.getByRole('alert').filter({ hasText: 'Run preparation is temporarily blocked.' })
-  await expect(actionAlert).toContainText('Use an imported report or retry after the executor is connected.')
-  await expect(actionAlert).toBeFocused()
+  await expect(page.getByText('No past plan runs')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Choose an evaluation' })).toBeVisible()
 })
 
 const secondSystem = { ...governedSystem, id: 'system-2', name: 'Claims Triage Model' }

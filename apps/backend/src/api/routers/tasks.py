@@ -246,8 +246,8 @@ def list_tasks(
     return {"tasks": [_out(r) for r in rows]}
 
 
-@router.post("/tasks", status_code=201)
-async def create_task(body: TaskBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+def insert_task(db: Session, m: OrgMembership, body: TaskBody, *, violation_id: str | None = None) -> tuple:
+    """Insert work and its events. The caller commits before notifications or agent runs."""
     if body.assignee_user_id and body.assignee_agent:
         raise HTTPException(status_code=400, detail="Assign a person or an agent, not both")
     due = _check_date(body.due_date)
@@ -259,23 +259,32 @@ async def create_task(body: TaskBody, m: OrgMembership = Depends(_manager), db: 
     for _attempt in range(3):  # two creates racing for the next number: the loser takes the one after
         number = (db.execute(text("SELECT COALESCE(MAX(number), 0) + 1 FROM org_tasks WHERE org_id = :org"), {"org": m.org_id}).scalar())
         try:
-            db.execute(
-                text("INSERT INTO org_tasks (id, org_id, number, title, description, status, priority, assignee_user_id, assignee_agent, "
-                     "agent_action, created_by, due_date, subject_type, subject_id, subject_label, system_id, created_at, updated_at) "
-                     "VALUES (:id, :org, :n, :title, :desc, 'open', :pri, :uid, :agent, :action, :by, :due, :st, :sid, :slabel, :sys, :now, :now)"),
-                {"id": task_id, "org": m.org_id, "n": number, "title": body.title.strip(), "desc": body.description, "pri": body.priority,
-                 "uid": body.assignee_user_id, "agent": body.assignee_agent, "action": body.agent_action if body.assignee_agent else None,
-                 "by": str(m.user_id), "due": due, "st": body.subject_type, "sid": body.subject_id, "slabel": body.subject_label,
-                 "sys": body.system_id, "now": now},
-            )
+            with db.begin_nested():
+                db.execute(
+                    text("INSERT INTO org_tasks (id, org_id, number, title, description, status, priority, assignee_user_id, assignee_agent, "
+                         "agent_action, created_by, due_date, subject_type, subject_id, subject_label, system_id, created_at, updated_at) "
+                         "VALUES (:id, :org, :n, :title, :desc, 'open', :pri, :uid, :agent, :action, :by, :due, :st, :sid, :slabel, :sys, :now, :now)"),
+                    {"id": task_id, "org": m.org_id, "n": number, "title": body.title.strip(), "desc": body.description, "pri": body.priority,
+                     "uid": body.assignee_user_id, "agent": body.assignee_agent, "action": body.agent_action if body.assignee_agent else None,
+                     "by": str(m.user_id), "due": due, "st": body.subject_type, "sid": body.subject_id, "slabel": body.subject_label,
+                     "sys": body.system_id, "now": now},
+                )
             break
         except IntegrityError:
-            db.rollback()
+            continue
     else:
         raise HTTPException(status_code=409, detail="Could not number the task; try again")
     _event(db, m.org_id, task_id, str(m.user_id), "created")
     if body.assignee_user_id or body.assignee_agent:
         _event(db, m.org_id, task_id, str(m.user_id), "assigned", to=body.assignee_user_id or f"agent:{body.assignee_agent}", due=due)
+    if violation_id:
+        _event(db, m.org_id, task_id, str(m.user_id), "violation_linked", violationId=violation_id)
+    return task_id, person, due
+
+
+@router.post("/tasks", status_code=201)
+async def create_task(body: TaskBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+    task_id, person, due = insert_task(db, m, body)
     db.commit()
     if person and body.notify and str(body.assignee_user_id) != str(m.user_id):
         await _notify({"id": task_id, "title": body.title, "subject_label": body.subject_label, "due_date": due}, person)

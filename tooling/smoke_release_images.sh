@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run both candidate digests against a disposable database with no published ports.
+# Run candidate images on disposable data. Optional Chromium checks expose only Next.js on loopback.
 set -euo pipefail
 backend=${1:?backend image}
 frontend=${2:?frontend image}
@@ -10,6 +10,9 @@ web="$name-web"
 cleanup() {
     docker rm -fv "$api" "$web" "$db" >/dev/null 2>&1 || true
     docker network rm "$name" >/dev/null 2>&1 || true
+    if [[ ${CHECK_BROWSER:-} == 1 ]]; then
+        docker network rm "$name-browser" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 docker network create --internal "$name" >/dev/null
@@ -28,7 +31,16 @@ export CHECK_PASSWORD SECRET_KEY JWT_SECRET
 opts=(--network "$name" -e "DATABASE_URL=postgresql://fairmind@$db:5432/fairmind_e2e"
       -e ENVIRONMENT=production -e SECRET_KEY -e JWT_SECRET -e ASSURANCE_MIGRATION_SCHEMA=public)
 docker run --rm "$backend" python -m pip check
-docker run -d --name "$web" --network "$name" -e "BACKEND_INTERNAL_URL=http://$api:8000" "$frontend" >/dev/null
+if [[ ${CHECK_BROWSER:-} == 1 ]]; then
+    # The browser reaches only Next.js through a random runner-local port.
+    # The API and PostgreSQL stay on the isolated internal network.
+    docker network create "$name-browser" >/dev/null
+    docker run -d --name "$web" --network "$name-browser" -p 127.0.0.1::3000 \
+        -e "BACKEND_INTERNAL_URL=http://$api:8000" "$frontend" >/dev/null
+    docker network connect "$name" "$web"
+else
+    docker run -d --name "$web" --network "$name" -e "BACKEND_INTERNAL_URL=http://$api:8000" "$frontend" >/dev/null
+fi
 for enabled in false true; do
     echo "Testing production images with ASSURANCE_V2_ENABLED=$enabled"
     docker run --rm "${opts[@]}" -e ASSURANCE_V2_ENABLED="$enabled" "$backend" python scripts/setup_db.py
@@ -44,8 +56,17 @@ for enabled in false true; do
         docker logs --tail 60 "$api"
         exit 1
     fi
-    docker run --rm --network "container:$web" -e E2E_BASE_URL=http://127.0.0.1:3000 \
-        -e CHECK_EMAIL -e CHECK_PASSWORD "$backend" python -m tests.e2e.release_journey check
+    result=$(docker run --rm --network "container:$web" -e E2E_BASE_URL=http://127.0.0.1:3000 \
+        -e CHECK_EMAIL -e CHECK_PASSWORD "$backend" python -m tests.e2e.release_journey check)
+    printf '%s\n' "$result"
+    if [[ ${CHECK_BROWSER:-} == 1 && $enabled == true ]]; then
+        # All requests share one proxy address. Leave the API suite's 60-second
+        # request window before exercising the normal browser budget.
+        sleep 61
+        E2E_BASE_URL="http://$(docker port "$web" 3000/tcp)" \
+            BROWSER_FIXTURE="$(sed -n 's/^BROWSER_FIXTURE=//p' <<<"$result")" \
+            node apps/frontend/tests/release-browser.mjs
+    fi
     docker stop --time 30 "$api" >/dev/null
     # Uvicorn may propagate SIGTERM after completing lifespan shutdown.
     case "$(docker inspect --format '{{.State.ExitCode}}' "$api")" in

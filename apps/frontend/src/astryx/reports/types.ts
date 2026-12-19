@@ -104,7 +104,7 @@ export type Auditor = {
   soa: null | {
     systemId: string
     systemName: string
-    controls: { key: string; control: string; title: string; group: string | null; readiness: ReadinessKey; applicability: string | null; justification: string | null }[]
+    controls: { key: string; control: string; title: string; group: string | null; readiness: ReadinessKey | 'excluded'; applicability: string | null; justification: string | null }[]
   }
   packs: { id: string; title: string; createdAt: string; manifestHash: string; items: number }[]
 }
@@ -112,7 +112,7 @@ export type Auditor = {
 export type RiskModel = {
   risks: { id: string; title: string; systemName: string; severity: string; likelihood: string; impact: number; chance: number; status: string; owner: string | null }[]
   heat: { chance: number; impact: number; count: number }[]
-  acceptanceWaiting: { id: string; title: string; systemName: string; owner: string | null; proposedBy: string | null; waitingDays: number | null }[]
+  acceptanceWaiting: { id: string; title: string; systemId?: string; systemName: string; owner: string | null; proposedBy: string | null; waitingDays: number | null }[]
 }
 
 export type Decision = { id: string; systemName: string; requestedBy: string | null; waitingDays: number | null }

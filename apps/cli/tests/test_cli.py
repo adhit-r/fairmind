@@ -42,6 +42,25 @@ def run_cli(argv, handler, env=None, monkeypatch=None):
     return code, "\n".join(printed), seen
 
 
+def test_connection_is_read_only_and_checks_the_returned_destination():
+    record = {"systemId": "demo", "orgId": "team", "systemName": "Claims", "lifecycleStage": "assess", "latestEvidenceAt": None}
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/ai-governance/systems/demo/connection"
+        return httpx.Response(200, json=record)
+
+    args = ["connection", "--system", "demo"]
+    code, message, _ = run_cli(args, handler)
+    assert code == EXIT_GO and "Claims" in message and "none" in message
+    assert run_cli(args + ["--expect-org", "wrong"], handler)[0] == EXIT_ERROR
+    record["latestEvidenceAt"] = "2026-06-01T12:33:00Z"
+    code, msg, _ = run_cli(args + ["--expect-org", "team", "--json"], handler)
+    assert code == EXIT_GO and json.loads(msg) == record
+    record["systemId"] = "other"
+    assert run_cli(args, handler)[0] == EXIT_ERROR
+
+
 @pytest.mark.parametrize("verdict,allow,expected", [
     ("go", False, EXIT_GO),
     ("conditional_go", False, EXIT_CONDITIONAL),
@@ -137,6 +156,25 @@ def test_systems_lists_what_the_key_can_see(monkeypatch):
     systems = [{"id": "s1", "name": "Loan scoring", "riskTier": "high", "lifecycleStage": "assess"}]
     code, text, _ = run_cli(["systems", "--api-key", "k"], lambda r: httpx.Response(200, json=systems), monkeypatch=monkeypatch)
     assert code == EXIT_GO and "Loan scoring" in text and "s1" in text
+
+
+@pytest.mark.parametrize("status,present,expected", [
+    (None, False, "Drift unknown"),
+    ("unknown", True, "Drift unknown"),
+    ("stable", True, "Stable against the baseline"),
+])
+def test_monitor_does_not_claim_stability_without_comparison(tmp_path, monkeypatch, status, present, expected):
+    csv = tmp_path / "d.csv"
+    csv.write_text("gender,approved\nF,1\nM,1\n")
+    result = {"rows": 2, "all_checks_pass": True, "baseline": {"present": present}, "attributes": []}
+    if status:
+        result["drift_status"] = status
+    response = {"evidenceId": "m1", "gate": GATE, "result": result}
+    code, text, _ = run_cli(["monitor", "--system", "s", "--file", str(csv), "--attributes", "gender", "--prediction", "approved", "--api-key", "k"],
+                            lambda _: httpx.Response(200, json=response), monkeypatch=monkeypatch)
+    assert code == EXIT_GO and expected in text
+    if status != "stable":
+        assert "Stable against the baseline" not in text
 
 
 def test_monitor_posts_the_snapshot_and_reports_drift(tmp_path, monkeypatch):

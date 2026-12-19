@@ -4,6 +4,8 @@ Refactored Dataset Service using BaseService.
 Handles dataset upload, schema inference, and management.
 """
 
+import hashlib
+import json
 import os
 import uuid
 import pandas as pd
@@ -62,6 +64,7 @@ class DatasetMetadata:
     updated_at: datetime
     description: Optional[str] = None
     owner_id: Optional[str] = None
+    sha256: Optional[str] = None
 
 
 @dataclass
@@ -99,12 +102,21 @@ class DatasetService(AsyncBaseService):
         # Ensure upload directory exists
         self.upload_dir.mkdir(parents=True, exist_ok=True)
     
+    def scoped_path(self, dataset_id: uuid.UUID, suffix: str, org_id: str, owner_id: str) -> Path:
+        """Bind new files to their uploader and workspace without persisting personal identifiers."""
+        if not org_id or not owner_id or suffix not in self.allowed_extensions:
+            raise ValueError("Missing dataset scope or invalid file type")
+        scope = json.dumps([str(org_id), str(owner_id), str(dataset_id)], separators=(",", ":"))
+        stem = hashlib.sha256(scope.encode("utf-8")).hexdigest()
+        return self.upload_dir / f"{stem}{suffix}"
+
     async def upload_dataset(
         self, 
         file: UploadedFile,
         name: Optional[str] = None,
         description: Optional[str] = None,
-        owner_id: Optional[str] = None
+        owner_id: Optional[str] = None,
+        org_id: Optional[str] = None,
     ) -> DatasetMetadata:
         """
         Upload and process a dataset file.
@@ -114,6 +126,7 @@ class DatasetService(AsyncBaseService):
             name: Optional name
             description: Optional description
             owner_id: Optional owner ID
+            org_id: Workspace for user-scoped downloads
             
         Returns:
             DatasetMetadata domain object
@@ -140,11 +153,13 @@ class DatasetService(AsyncBaseService):
             file_id = str(uuid.uuid4())
             original_filename = file.filename or "unknown"
             file_extension = Path(original_filename).suffix.lower()
-            filename = f"{file_id}{file_extension}"
-            file_path = self.upload_dir / filename
+            if org_id is not None:
+                file_path = self.scoped_path(uuid.UUID(file_id), file_extension, org_id, owner_id or "")
+            else:
+                file_path = self.upload_dir / f"{file_id}{file_extension}"
             
             # Save file
-            await self._save_file(file, file_path)
+            checksum = await self._save_file(file, file_path)
             
             # Analyze file
             schema = await self._analyze_file(file_path, file_extension)
@@ -162,6 +177,7 @@ class DatasetService(AsyncBaseService):
                 column_count=schema.column_count,
                 created_at=datetime.now(),
                 updated_at=datetime.now(),
+                sha256=checksum,
                 owner_id=owner_id
             )
             
@@ -500,7 +516,7 @@ class DatasetService(AsyncBaseService):
                 details={"extension": file_extension}
             )
     
-    async def _save_file(self, file: UploadedFile, file_path: Path) -> None:
+    async def _save_file(self, file: UploadedFile, file_path: Path) -> str:
         """Save uploaded file to disk."""
         try:
             # Reset cursor just in case
@@ -512,6 +528,7 @@ class DatasetService(AsyncBaseService):
                 
             with open(file_path, "wb") as buffer:
                 buffer.write(content)
+            return hashlib.sha256(content).hexdigest()
                 
         except Exception as e:
             raise InvalidDataError(f"Failed to save file: {str(e)}")

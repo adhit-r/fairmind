@@ -4,6 +4,7 @@ The judge's provider is an OpenAI-compatible endpoint answered by an httpx mock 
 """
 
 import functools
+import hashlib
 import json
 
 import httpx
@@ -115,10 +116,11 @@ def test_advanced_analysis_is_stored_listed_and_scoped(tmp_database):
     stored = res.json()["stored_id"]
     listed = client.get(f"{ADV}/systems/{system}/analyses").json()
     assert [r["id"] for r in listed] == [stored] and listed[0]["kind"] == "intersectional"
-    assert client.get(f"{ADV}/analyses/{stored}").json()["result"]["analysis_method"]
+    assert client.get(res.json()["stored_url"]).json()["result"]["analysis_method"]
+    _, other = _org(tmp_database)
+    assert other.get(res.json()["stored_url"]).status_code == 404
     # A judge id is not readable through the advanced route.
     assert client.get(f"{JUDGE}/analyses/{stored}").status_code == 404
-
 
 
 def _rows():
@@ -128,7 +130,8 @@ def _rows():
     ]
 
 
-METHOD_BODIES = {  # the shapes the advanced-bias page builds from a CSV
+METHOD_BODIES = {
+    "intersectional-analysis": lambda rows: {"data": rows, "intersection_groups": [["gender", "region"]], "outcome_variable": "approved"},
     "causal-analysis": lambda rows: {"data": rows, "treatment_variable": "score", "outcome_variable": "approved", "protected_attributes": ["gender"]},
     "counterfactual-analysis": lambda rows: {"model_predictions": [{**r, "prediction": r["approved"]} for r in rows], "protected_attributes": ["gender"]},
     "adversarial-testing": lambda rows: {"model_predictions": [{**r, "prediction": r["approved"]} for r in rows], "attack_vectors": ["attribute_perturbation"], "protected_attributes": ["gender"]},
@@ -138,9 +141,65 @@ METHOD_BODIES = {  # the shapes the advanced-bias page builds from a CSV
 
 
 @pytest.mark.parametrize("route", sorted(METHOD_BODIES))
-def test_each_method_accepts_the_csv_shape_and_stores(tmp_database, route):
+def test_each_method_returns_a_readable_record_with_options_and_input_digest(tmp_database, route):
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
-    res = client.post(f"{ADV}/{route}", json={**METHOD_BODIES[route](_rows()), "system_id": system})
+    rows = _rows()
+    rows[0]["reference"] = "Données privées"
+    body = METHOD_BODIES[route](rows)
+    res = client.post(f"{ADV}/{route}", json={**body, "system_id": system})
     assert res.status_code == 200, res.text
-    assert client.get(f"{ADV}/systems/{system}/analyses").json()[0]["id"] == res.json()["stored_id"]
+    saved = res.json()
+    assert saved["stored_url"] == f"{ADV}/analyses/{saved['stored_id']}"
+    detail = client.get(saved["stored_url"])
+    assert detail.status_code == 200, detail.text
+    record = detail.json()
+    assert record["id"] == saved["stored_id"] and record["systemId"] == system
+    assert record["kind"] == route.split("-")[0]
+    assert record["result"]["analysis_method"] == saved["analysis_method"]
+    assert "Données privées" not in json.dumps(record, ensure_ascii=False)
+
+    data_key = next(key for key in ("data", "model_predictions", "time_series_data") if key in body)
+    submitted = body.pop(data_key)
+    encoded = json.dumps(submitted, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    options = dict(body)
+    if route == "causal-analysis":
+        options["confounders"] = []
+    if route == "counterfactual-analysis":
+        options["intervention_strategy"] = "minimal"
+    inputs = record["inputs"]
+    assert inputs["rows_sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert inputs["options"] == options and inputs["rows"] == len(submitted)
+    assert inputs["groups" if route == "intersectional-analysis" else "attributes"] == (
+        [["gender", "region"]] if route == "intersectional-analysis" else ["gender"]
+    )
+    listed = client.get(f"{ADV}/systems/{system}/analyses").json()
+    assert listed[0]["id"] == saved["stored_id"] and listed[0]["inputs"] == inputs
+
+
+def test_advanced_input_digest_preserves_row_order_and_ignores_key_order_and_options(tmp_database):
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    rows = [{**row, "age": i + 18} for i, row in enumerate(_rows())]
+
+    def inputs(data, **options):
+        body = METHOD_BODIES["causal-analysis"](data)
+        res = client.post(f"{ADV}/causal-analysis", json={**body, **options, "system_id": system})
+        assert res.status_code == 200, res.text
+        return client.get(res.json()["stored_url"]).json()["inputs"]
+
+    baseline = inputs(rows)
+    reordered = inputs([dict(reversed(row.items())) for row in rows], confounders=["age"])
+    assert reordered["options"]["confounders"] == ["age"]
+    assert baseline["rows_sha256"] == reordered["rows_sha256"]
+    assert baseline["rows_sha256"] != inputs(rows[::-1])["rows_sha256"]
+
+
+def test_advanced_one_off_analysis_has_no_stored_link_or_record(tmp_database):
+    _, client = _org(tmp_database)
+    body = METHOD_BODIES["intersectional-analysis"](_rows())
+    res = client.post(f"{ADV}/intersectional-analysis", json=body)
+    assert res.status_code == 200, res.text
+    assert res.json()["stored_id"] is None and res.json()["stored_url"] is None
+    with tmp_database.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM governance_bias_analyses")).scalar_one() == 0
