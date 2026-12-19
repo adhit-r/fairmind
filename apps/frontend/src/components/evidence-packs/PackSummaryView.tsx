@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react'
 import '@/app/(dashboard)/reports/system/system-assurance.css'
 import { ReportReview } from '@/app/(dashboard)/reports/system/ReportReview'
-import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry } from '@/lib/api/hooks/useEvidencePacks'
+import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry, PackViolationRemediation } from '@/lib/api/hooks/useEvidencePacks'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 
@@ -150,12 +150,57 @@ function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: Pa
   )
 }
 
+function ViolationTask({ task }: { task: PackViolationRemediation }) {
+  const label = `Plan task #${task.task_number}`
+  const status = (value: string) => value.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+  return (
+    <article aria-label={label} className="min-w-0 border-b border-[var(--fm-line)] py-4 text-sm [overflow-wrap:anywhere] last:border-0">
+      <h3 className="font-semibold text-[var(--fm-ink)]">{label} · {task.title}</h3>
+      <p className="mt-1 text-[var(--fm-ink2)]">
+        {task.owner ? `Owner · ${task.owner}` : 'No owner recorded'} · {status(task.priority)} priority{task.due_date && ` · Due ${task.due_date}`}
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div className="grid content-start gap-2">
+          <Stat label="Task status">{status(task.status)}</Stat>
+          <Stat label="Task ID">{task.task_id}</Stat>
+        </div>
+        <div className="grid content-start gap-2">
+          <Stat label="Violation status">{status(task.violation_status)}</Stat>
+          <Stat label="Violation ID">{task.violation_id}</Stat>
+        </div>
+        <div className="grid content-start gap-2">
+          <Stat label="Finding status">{status(task.finding_status)}</Stat>
+          <Stat label="Finding ID">{task.finding_id}</Stat>
+        </div>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {task.evaluation_id ? <Stat label="Evaluation ID">{task.evaluation_id}</Stat> : <Stat label="Review method">Manual review</Stat>}
+        {task.retest_evidence_id
+          ? <Stat label="Retest evidence ID">{task.retest_evidence_id}</Stat>
+          : task.evaluation_id && <Stat label="Retest evidence">No retest verified yet</Stat>}
+        {task.verified_by && <Stat label="Reviewer ID">{task.verified_by}</Stat>}
+        {task.verified_at && (
+          <Stat label="Verified at">
+            <time dateTime={task.verified_at}>
+              {new Date(task.verified_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })} UTC
+            </time>
+          </Stat>
+        )}
+      </div>
+      {task.verification_note && <div className="mt-3"><Stat label="Verification note"><p className="whitespace-pre-wrap">{task.verification_note}</p></Stat></div>}
+      {task.violation_status === 'in_remediation' && <p className="mt-3 text-[var(--fm-ink2)]">Verification pending</p>}
+    </article>
+  )
+}
+
 function SystemCard({ entry }: { entry: PackSystemEntry }) {
   const seal = sealStatus(entry)
   const verdict = entry.gate.verdict
   const soa = entry.controlApplicability ?? []
   const risks = entry.risks ?? []
   const remediation = entry.remediation ?? []
+  const tasks = remediation.filter((t) => t.source !== 'compliance_violation')
+  const violations = remediation.filter((t) => t.source === 'compliance_violation')
   const links = entry.controlLinks ?? []
   return (
     <Card className="p-5">
@@ -317,13 +362,14 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
       )}
       {remediation.length > 0 && (
         <Section title={`Remediation: ${remediation.length}`}>
-          <DataTable rows={remediation} rowKey={(t) => t.id} columns={[
+          {violations.map((task) => <ViolationTask key={task.task_id} task={task} />)}
+          {tasks.length > 0 && <DataTable rows={tasks} rowKey={(t) => t.id} columns={[
             ['Task', (t) => <span className={RECORD_NAME}>{t.title}</span>],
             ['Owner', (t) => t.owner || ''],
             ['Priority', (t) => t.priority],
             ['Status', (t) => t.status],
             ['Due', (t) => <span className="whitespace-nowrap">{formatDate(t.due_date)}</span>],
-          ]} />
+          ]} />}
         </Section>
       )}
       {links.length > 0 && (

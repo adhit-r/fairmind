@@ -143,6 +143,79 @@ test('an auditor sees the approved snapshot without live system actions or a mis
   await expect(page.getByRole('button', { name: 'Save pack.json' })).toBeVisible()
 })
 
+const reviewedTask = {
+  id: 'task-25', source: 'compliance_violation', task_id: 'task-25', task_number: 25, title: 'Correct the distribution',
+  owner: 'agent:autopilot', priority: 'high', status: 'done', due_date: '2026-07-31',
+  violation_id: 'violation-25', violation_status: 'resolved', finding_id: 'finding-25', finding_status: 'mitigated',
+  evaluation_id: 'EV-DAT-01', retest_evidence_id: 'retest-' + 'f'.repeat(64), retest_status: 'passed',
+  verified_by: 'reviewer-25', verified_at: '2026-07-31T23:45:00Z', verification_note: 'Checked the corrected sample against the baseline.',
+}
+
+function remediationPack() {
+  const remediation = [
+    { id: 'older', title: 'Review training data', status: 'open', owner: 'Quality team', priority: 'medium' },
+    reviewedTask,
+    {
+      ...reviewedTask, id: 'task-26', task_id: 'task-26', task_number: 26, title: 'Review the second sample',
+      violation_id: 'violation-26', violation_status: 'in_remediation', finding_id: 'finding-26', finding_status: 'open',
+      retest_evidence_id: null, retest_status: 'pending', verified_by: null, verified_at: null, verification_note: null,
+    },
+    {
+      ...reviewedTask, id: 'task-27', task_id: 'task-27', task_number: 27, title: 'Review the policy',
+      violation_id: 'violation-27', finding_id: 'finding-27', evaluation_id: null, retest_evidence_id: null, retest_status: 'not_applicable',
+      verification_note: 'Reviewed policy ' + 'P'.repeat(130),
+    },
+  ]
+  const entry = { system, gate: {}, evidence: [], seals: [], chainHead: '', clauseMap: { frameworks: [] }, remediation }
+  return {
+    id: 'work', title: 'Remediation review', manifestHash: 'a'.repeat(64),
+    manifest: { version: 3, title: 'Remediation review', frameworks: ['AIUC1'], systems: [entry], ledger: [], createdAt: '2026-08-01T12:00:00Z' },
+  }
+}
+
+test('standalone pack discloses violation records before sharing and shows the same review in preview', async ({ page }) => {
+  await install(page)
+  await page.route('**/api/v1/ai-governance/packs/work?*', route => json(route, { ...remediationPack(), share: { shared: false } }))
+  await page.goto('/evidence/packs/work')
+  await expect(page.getByText(/reviewer IDs, verification notes and retest evidence IDs/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create auditor link' })).toBeVisible()
+  const review = page.getByRole('article', { name: 'Plan task #25' })
+  await page.getByText('Remediation: 4', { exact: true }).click()
+  await expect(review.getByText(reviewedTask.verification_note)).toBeVisible()
+  await page.getByRole('link', { name: 'Preview as auditor' }).click()
+  await page.getByText('Full record', { exact: true }).click()
+  await page.getByText('Remediation: 4', { exact: true }).click()
+  await expect(review.getByText(reviewedTask.verification_note)).toBeVisible()
+  await expect(review.getByText(reviewedTask.retest_evidence_id)).toBeVisible()
+})
+
+test('mobile auditor separates pending, manual and retested violations alongside older tasks', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/v1/public/packs/work?*', route => json(route, remediationPack()))
+  await page.goto('/verify/work?t=test')
+  await page.getByText('Full record', { exact: true }).click()
+  await page.getByText('Remediation: 4', { exact: true }).click()
+  await expect(page.getByRole('cell', { name: 'Review training data' })).toBeVisible()
+  const review = page.getByRole('article', { name: 'Plan task #25' })
+  for (const value of [reviewedTask.task_id, reviewedTask.violation_id, reviewedTask.finding_id, reviewedTask.evaluation_id,
+    reviewedTask.retest_evidence_id, reviewedTask.verified_by, reviewedTask.verification_note, 'Resolved', 'Mitigated']) {
+    await expect(review.getByText(value, { exact: true })).toBeVisible()
+  }
+  await expect(review.getByText(/agent:autopilot.*Due 2026-07-31/)).toBeVisible()
+  await expect(review.locator('time')).toHaveAttribute('datetime', reviewedTask.verified_at)
+  const pending = page.getByRole('article', { name: 'Plan task #26' })
+  for (const value of ['Done', 'In remediation', 'Open', 'Verification pending', 'No retest verified yet']) {
+    await expect(pending.getByText(value, { exact: true })).toBeVisible()
+  }
+  await expect(pending.getByText(/Reviewer ID|Verified at|Verification note|Passed/)).toHaveCount(0)
+  const manual = page.getByRole('article', { name: 'Plan task #27' })
+  await expect(manual.getByText('Manual review')).toBeVisible()
+  await expect(manual.getByText(/Retest|Passed/)).toHaveCount(0)
+  const tasks = page.getByRole('article', { name: /Plan task #/ })
+  await expect(tasks.getByRole('link')).toHaveCount(0)
+  expect(await tasks.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth))).toBe(true)
+})
+
 test('auditor sees both systems’ outcomes from the same published policy run', async ({ page }) => {
   const keyWarnings: string[] = []
   page.on('console', (message) => {

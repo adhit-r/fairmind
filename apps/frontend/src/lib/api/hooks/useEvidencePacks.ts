@@ -83,7 +83,7 @@ export interface PackRisk {
   decision?: { decision: string; rationale: string; owner: string | null; decidedBy: string; decidedAt: string; proposedBy?: string | null; approvedBy?: string | null } | null
 }
 
-export interface PackRemediation {
+interface PackTask {
   id: string
   title: string
   owner: string | null
@@ -95,6 +95,24 @@ export interface PackRemediation {
   created_at: string
   updated_at: string
 }
+
+export interface PackViolationRemediation extends PackTask {
+  source: 'compliance_violation'
+  task_id: string
+  task_number: number
+  violation_id: string
+  violation_status: 'in_remediation' | 'resolved'
+  finding_id: string
+  finding_status: string
+  evaluation_id: string | null
+  verified_by: string | null
+  verified_at: string | null
+  verification_note: string | null
+  retest_evidence_id: string | null
+}
+
+/** Existing remediation tasks have no source field. */
+export type PackRemediation = (PackTask & { source?: undefined }) | PackViolationRemediation
 
 export interface PackControlLink {
   id: string

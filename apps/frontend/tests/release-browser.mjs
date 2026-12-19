@@ -29,7 +29,7 @@ try {
     const [file] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save pack.json').click()])
     assert.equal(file.suggestedFilename(), 'pack.json')
     const document = JSON.parse(await readFile(await file.path(), 'utf8'))
-    verify(document.manifest)
+    await verify(document.manifest)
     step = 'revoke the shared link'
     if (new URL(owner.url()).pathname !== '/evidence/packs/' + packId) await management.click()
     const revoke = owner.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/packs/' + packId + '/share'))
@@ -189,6 +189,67 @@ try {
   assert.equal(saved.remediation.verified_by, fixture.ownerId)
   assert.equal(saved.remediation.verification_note, note)
   console.log('Compliance violation assigned, task completed, drift retested and resolution verified')
+
+  // Let the proxy's rolling request window reset before starting the auditor journey.
+  await sleep(61_000)
+  step = 'build a standalone remediation pack'
+  await owner.goto('/audits')
+  await owner.getByText('Owner record', { exact: true }).first().waitFor()
+  await button(owner, 'Build a pack').first().click()
+  const title = 'Drift remediation record'
+  await owner.getByPlaceholder(/For example, release review/).fill(title)
+  const builder = owner.locator('.fm-pk-body').filter({ hasText: 'Frameworks filter' })
+  await builder.getByRole('checkbox', { name: /ISO.*42001/ }).first().check()
+  await builder.getByRole('checkbox', { name: 'Drift check' }).check()
+  const pack = await submit('Build pack', 'POST', '/ai-governance/packs')
+  await owner.getByRole('heading', { name: title, exact: true }).waitFor()
+  const path = '/evidence/packs/' + pack.id
+  await owner.goto(path)
+  step = 'download remediation CSV'
+  const [csv] = await Promise.all([owner.waitForEvent('download'), button(owner, 'Download CSV').click()])
+  const contents = await readFile(await csv.path(), 'utf8')
+  const row = contents.split(/\r?\n/).find((line) => line.includes('compliance_violation') && line.includes(work.task_id))
+  assert.ok(row)
+  for (const value of [fixture.violationId, finding.id, passed.id, fixture.ownerId, note]) assert.ok(row.includes(value))
+
+  async function inspectReview(page) {
+    await page.getByText('Full record', { exact: true }).click()
+    await page.getByText('Remediation: 1', { exact: true }).click()
+    const review = page.getByRole('article', { name: 'Plan task #' + work.task_number })
+    for (const value of [work.task_id, fixture.violationId, finding.id, passed.id, note]) {
+      await review.getByText(value, { exact: true }).waitFor()
+    }
+  }
+
+  step = 'preview the reviewed retest'
+  await owner.getByRole('link', { name: 'Preview as auditor' }).click()
+  await inspectReview(owner)
+  await owner.goto(path)
+  step = 'share remediation and inspect the mobile record'
+  await button(owner, 'Create auditor link').click()
+  const publicLink = await owner.getByLabel('Auditor link', { exact: true }).inputValue()
+  await readAndRevoke(publicLink, pack.id, async (manifest) => {
+    assert.equal(manifest.systems.length, 1)
+    const [item] = manifest.systems
+    assert.equal(item.system.id, systemId)
+    assert.equal(item.remediation.length, 1)
+    const [record] = item.remediation
+    assert.equal(record.source, 'compliance_violation')
+    assert.equal(record.violation_id, fixture.violationId)
+    assert.equal(record.violation_status, 'resolved')
+    assert.equal(record.task_id, work.task_id)
+    assert.equal(record.status, 'done')
+    assert.equal(record.finding_id, finding.id)
+    assert.equal(record.finding_status, 'resolved')
+    assert.equal(record.evaluation_id, 'EV-DAT-01')
+    assert.equal(record.retest_evidence_id, passed.id)
+    assert.ok(item.evidence.some((entry) => entry.id === record.retest_evidence_id))
+    assert.equal(record.verified_by, fixture.ownerId)
+    assert.equal(record.verification_note, note)
+    assert.ok(record.verified_at)
+    await inspectReview(reader)
+  })
+  console.log('Remediation verified in CSV, preview, mobile auditor view and downloaded JSON, then revoked')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')
