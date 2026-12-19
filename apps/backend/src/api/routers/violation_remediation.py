@@ -18,9 +18,8 @@ from src.api.schemas.compliance_automation import RemediationAssignment, Remedia
 from src.application.services.eval_engines import REGISTRY
 from src.application.services.fairness_run_service import proof_status
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, OrgMembership
+from src.application.services.remediation_export_service import NAMESPACE
 from src.application.services.system_lifecycle_service import CLOSED_RISK_STATUSES
-
-NAMESPACE = "compliance.violation.remediation"
 
 
 def _audit(db, m, violation, action, details):
