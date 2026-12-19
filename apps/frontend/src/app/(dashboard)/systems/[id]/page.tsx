@@ -141,11 +141,12 @@ function SystemFileBody({ id }: { id: string }) {
   const file = useSystemFile(id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
-  const changes = useSystemChanges(id)
-  const retirement = useRetirement(id)
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
+  // Only start the auxiliary readers once the selected system has been confirmed.
+  const changes = useSystemChanges(system?.id)
+  const retirement = useRetirement(system?.id)
   const ap = useAutopilot(system?.id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
   const env = useEnvironmentalImpact(selectedOrg?.id, id)
