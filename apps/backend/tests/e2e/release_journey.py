@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+DRIFT_VIOLATION = "release-drift"
+
 
 def seed_owner() -> None:
     import psycopg2
@@ -33,9 +35,16 @@ def seed_owner() -> None:
             "VALUES (%s, %s, %s, 'owner', 'active', now())",
             (str(uuid.uuid4()), org, user),
         )
+        # This legacy alert has no registered model. The owner selects its system in Chromium.
+        cursor.execute(
+            "INSERT INTO compliance_violations "
+            "(id, org_id, framework, violation_type, severity, description, detected_at, resolved) "
+            "VALUES (%s, %s, 'ISO_IEC_42001', 'data_drift', 'high', 'Input distribution shifted.', now(), FALSE)",
+            (DRIFT_VIOLATION, org),
+        )
 
 
-def exercise_exports(client: httpx.Client, workspace_id: str) -> None:
+def exercise_exports(client: httpx.Client, workspace_id: str, owner_id: str) -> None:
     """Freeze an approved report per catalogue and verify policy evidence as an outside reader."""
     org = client.get("organizations").raise_for_status().json()["organizations"][0]["id"]
     organisation = f"organizations/{org}"
@@ -116,6 +125,7 @@ def exercise_exports(client: httpx.Client, workspace_id: str) -> None:
     print("Approved ISO, AIUC-1 and OECD snapshots, policy evidence, public hashes and revocation verified")
     # Only ordinary record IDs cross the process boundary. The browser issues new links.
     print("BROWSER_FIXTURE=" + json.dumps({
+        "orgId": org, "workspaceId": workspace_id, "ownerId": owner_id, "violationId": DRIFT_VIOLATION,
         "report": f"/reports/{definition['id']}/versions/{approved['id']}",
         "reportId": approved["id"], "packId": pack["id"], "systemId": sid, "policyId": policy["id"],
     }))
@@ -156,7 +166,7 @@ def exercise() -> None:
         assert seals[0]["verification"]["status"] == "intact"
         assert seals[0]["evidenceCount"] == len(seals[0]["evidenceIds"]) >= 1
         assert seals[0]["gate"]["systemVersion"] == "v2"
-        exercise_exports(client, workspace["id"])
+        exercise_exports(client, workspace["id"], session["user"]["id"])
     print("Proxy login, evidence, change, gate refusal, rejection and seal verified")
 
 

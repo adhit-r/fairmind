@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from '@playwright/test'
 
 // Standalone, fixture-free Chromium check for the disposable release images.
@@ -68,6 +69,126 @@ try {
     assert.equal(rule.outcome, 'pass')
   })
   console.log('Policy evidence shared, verified in mobile download and revoked')
+
+  step = 'create a separate drift system'
+  const api = '/api/proxy/api/v1'
+  const headers = { Authorization: 'Bearer ' + await owner.evaluate(() => localStorage.getItem('access_token')) }
+  const created = await owner.request.post(api + '/ai-governance/systems', {
+    headers, failOnStatusCode: true,
+    data: { workspace_id: fixture.workspaceId, name: 'Drift check', owner: 'Test', risk_tier: 'low', lifecycle_stage: 'govern', metadata: { asset_kind: 'ml_model' } },
+  })
+  const { id: systemId } = await created.json()
+  // The report, task list and compliance pages share one proxy IP and a rolling minute of requests.
+  await sleep(61_000)
+
+  async function initialDrift() {
+    const csv = (name, offset) => ({
+      name, mimeType: 'text/csv',
+      buffer: Buffer.from('x\n' + Array.from({ length: 20 }, (_, i) => i + 1 + offset).join('\n') + '\n'),
+    })
+    const response = await owner.request.post(api + '/packs/evaluations/EV-DAT-01/runs?org_id=' + fixture.orgId, {
+      headers, failOnStatusCode: true,
+      multipart: { system_id: systemId, reference: csv('reference.csv', 0), current: csv('current.csv', 5) },
+    })
+    return response.json()
+  }
+
+  async function get(path) {
+    const response = await owner.request.get(api + path, { headers, failOnStatusCode: true })
+    return response.json()
+  }
+
+  async function submit(label, method, path) {
+    const [response] = await Promise.all([
+      owner.waitForResponse((r) => r.request().method() === method && new URL(r.url()).pathname === api + path),
+      button(owner, label).click(),
+    ])
+    assert.ok(response.ok())
+    return response.json()
+  }
+
+  step = 'open the catalogue finding'
+  const failed = await initialDrift()
+  assert.equal(failed.status, 'failed')
+  const { risks } = await get('/ai-governance/dashboard/risk?system_id=' + systemId)
+  const finding = risks.find((r) => r.metadata.evidenceId === failed.id)
+  assert.equal(finding.status, 'open')
+
+  step = 'assign the violation to the owner and existing finding'
+  const violation = '/compliance/violations/' + fixture.violationId
+  const page = '/compliance-automation?violation=' + fixture.violationId
+  await owner.goto(page)
+  await button(owner, 'Assign remediation').click()
+  const select = (name, value) => owner.getByRole('combobox', { name, exact: true }).selectOption({ value })
+  await select('System', systemId)
+  await select('Assignee', fixture.ownerId)
+  await select('Finding', finding.id)
+  await owner.getByText(/No email will be sent/).waitFor()
+  const assigned = await submit('Create task', 'POST', violation + '/remediation')
+  assert.equal(assigned.status, 'in_remediation')
+  const work = assigned.remediation
+  assert.equal(work.system_id, systemId)
+  assert.equal(work.finding_id, finding.id)
+  assert.equal(work.assignee_user_id, fixture.ownerId)
+  assert.equal(work.evaluation_id, 'EV-DAT-01')
+  const retest = owner.getByRole('link', { name: 'Retest finding' })
+  assert.equal(await retest.getAttribute('href'), `/compliance/evaluations/EV-DAT-01?system=${systemId}&finding=${finding.id}`)
+
+  step = 'find the assigned task from Findings'
+  await owner.getByRole('link', { name: work.finding_title, exact: true }).click()
+  const drawer = owner.getByRole('dialog', { name: 'Finding: ' + work.finding_title })
+  await drawer.getByRole('link', { name: 'Task #' + work.task_number, exact: true }).waitFor()
+  assert.equal(await drawer.getByText(/No task is linked/).count(), 0)
+  assert.equal(await drawer.getByRole('button', { name: 'Propose acceptance' }).count(), 0)
+  await drawer.getByRole('link', { name: 'Violation ' + fixture.violationId }).click()
+  step = 'complete the linked task on the plan'
+  await owner.getByRole('link', { name: 'Task #' + work.task_number, exact: true }).click()
+  await owner.getByRole('link', { name: 'View violation', exact: true }).waitFor()
+  const task = await submit('Mark done', 'PATCH', '/tasks/' + work.task_id)
+  assert.equal(task.status, 'done')
+  assert.equal(task.assigneeUserId, fixture.ownerId)
+  assert.equal(task.subject.id, finding.id)
+  step = 'reject verification without a passing retest'
+  const premature = await owner.request.post(api + violation + '/verify', {
+    headers, data: { task_id: work.task_id, note: 'Reviewed the original run.', retest_evidence_id: failed.id },
+  })
+  assert.equal(premature.status(), 409)
+  const pending = await get(violation)
+  assert.equal(pending.status, 'in_remediation')
+  assert.equal(pending.remediation.task_status, 'done')
+  assert.equal(pending.remediation.retest_evidence_id, null)
+
+  step = 'retest the same catalogue finding'
+  await owner.getByRole('link', { name: 'View violation', exact: true }).click()
+  await retest.click()
+  await owner.getByText(/Retest for finding/).waitFor()
+  const inputs = owner.locator('input[type=file]')
+  const sample = Buffer.from('x\n' + Array.from({ length: 20 }, (_, i) => i + 1).join('\n') + '\n')
+  for (const [index, name] of ['reference.csv', 'current.csv'].entries()) {
+    await inputs.nth(index).setInputFiles({ name, mimeType: 'text/csv', buffer: sample })
+  }
+  const passed = await submit('Run evaluation', 'POST', '/packs/evaluations/EV-DAT-01/runs')
+  assert.equal(passed.status, 'passed')
+  assert.notEqual(passed.id, failed.id)
+  await owner.goto(page)
+  await owner.getByRole('link', { name: 'View retest ' + passed.id }).waitFor()
+
+  step = 'verify and persist resolution'
+  const note = 'Reviewed the passing drift retest against the reference distribution.'
+  await owner.getByLabel('Verification note', { exact: true }).fill(note)
+  const verified = await submit('Verify and resolve', 'POST', violation + '/verify')
+  assert.equal(verified.status, 'resolved')
+  await owner.getByText(/Verified by/).waitFor()
+  await owner.getByText(note, { exact: true }).waitFor()
+  const saved = await get(violation)
+  assert.equal(saved.resolved, true)
+  assert.equal(saved.remediation.task_id, work.task_id)
+  assert.equal(saved.remediation.finding_id, finding.id)
+  assert.equal(saved.remediation.finding_status, 'resolved')
+  assert.equal(saved.remediation.retest_evidence_id, passed.id)
+  assert.equal(saved.remediation.verified_by, fixture.ownerId)
+  assert.equal(saved.remediation.verification_note, note)
+  console.log('Compliance violation assigned, task completed, drift retested and resolution verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')
