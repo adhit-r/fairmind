@@ -34,10 +34,19 @@ const COLUMNS: { key: RetireTask['column']; label: string }[] = [
 ]
 
 type ISODate = NonNullable<ComponentProps<typeof DateInput>['value']>
-const today = () => new Date().toISOString().slice(0, 10)
+// The form collects the operator's calendar day, not an instant in UTC.
+const today = () => {
+  const now = new Date()
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-')
+}
 const addYears = (iso: string, years: number) => {
   const d = new Date(`${iso}T00:00:00Z`)
-  d.setUTCFullYear(d.getUTCFullYear() + years)
+  const year = d.getUTCFullYear() + years
+  if (!Number.isInteger(year) || years < 1 || years > 50 || year > 9999) return null
+  const month = d.getUTCMonth()
+  d.setUTCFullYear(year)
+  // Match system_lifecycle_service.add_years for a leap day in a non-leap year.
+  if (d.getUTCMonth() !== month) d.setUTCDate(0)
   return d.toISOString().slice(0, 10)
 }
 
@@ -50,7 +59,7 @@ export default function RetirePage() {
   const [reason, setReason] = useState<RetireReason>('replaced')
   const [replacedBy, setReplacedBy] = useState<string>('')
   const ret = useRetirement(id, reason, reason === 'replaced' ? replacedBy || undefined : undefined)
-  const [lastDay, setLastDay] = useState<string | undefined>(today())
+  const [lastDay, setLastDay] = useState<string | undefined>(today)
   const [years, setYears] = useState<number | null>(null)
   const [confirmed, setConfirmed] = useState<string[]>([])
   const [note, setNote] = useState('')
@@ -60,7 +69,7 @@ export default function RetirePage() {
   const s = file.system
   if (file.loading || (ret.loading && !ret.data)) return <VStack gap={4}><Skeleton height={40} /><Skeleton height={320} /></VStack>
   if (!s) return <EmptyState title="System not found" description={file.error ?? 'This system could not be loaded.'} />
-  if (ret.data?.retired || s.lifecycleStage === 'retired') {
+  if (ret.data?.retired || s.lifecycleStage === 'retired' || file.gate?.retired) {
     return <EmptyState title="Already retired" description="This system's file is read only." actions={<Button label="Open the system file" variant="secondary" href={`/systems/${id}`} />} />
   }
 
@@ -69,12 +78,13 @@ export default function RetirePage() {
   const doneCount = tasks.filter(isDone).length
   const retention = ret.data?.retention ?? null
   const retainYears = years ?? retention?.years ?? null
+  const retainUntil = lastDay && retainYears ? addYears(lastDay, retainYears) : null
   const others = systems.filter((o) => o.id !== id && o.stage !== 'retired' && o.metadata?.source !== 'fallback')
-  const ready = tasks.length > 0 && doneCount === tasks.length && !!lastDay && !!retainYears && (reason !== 'replaced' || !!replacedBy)
+  const ready = !ret.loading && !ret.error && tasks.length > 0 && doneCount === tasks.length && !!retainUntil && (reason !== 'replaced' || !!replacedBy)
 
   const toggle = (key: string) => setConfirmed((c) => (c.includes(key) ? c.filter((k) => k !== key) : [...c, key]))
   const submit = async () => {
-    if (!lastDay || !retainYears) return
+    if (!ready || !lastDay || !retainYears) return
     setBusy(true)
     setError(null)
     try {
@@ -95,7 +105,7 @@ export default function RetirePage() {
         <span>Retire</span>
       </HStack>
       <Heading level={1}>Retire {s.name}</Heading>
-      {error && <Banner status="error" title="Not retired" description={error} />}
+      {error && <Banner status="error" title="Could not confirm retirement" description={error} />}
       {ret.error && <Banner status="error" title="Could not load the closing tasks" description={ret.error} />}
 
       <section className="fm-card" aria-labelledby="rt-why">
@@ -148,7 +158,7 @@ export default function RetirePage() {
                     <div key={t.key} className={`fm-lc-task${done ? ' done' : ' blocked'}`}>{body}</div>
                   )
                 })}
-                {col.key === 'close_out' && lastDay && retainYears ? <Lifespan lastDay={lastDay} until={addYears(lastDay, retainYears)} /> : null}
+                {col.key === 'close_out' && lastDay && retainUntil ? <Lifespan lastDay={lastDay} until={retainUntil} /> : null}
               </div>
             ))}
           </div>
@@ -161,6 +171,9 @@ export default function RetirePage() {
             <NumberInput label="Keep records for (years)" value={retainYears} onChange={(v: number | null) => setYears(v)} min={1} max={50} />
             <Text type="supporting" color="secondary">{retention ? retention.basis : 'No rule here sets this for the risk tier; enter the period your policy requires.'}</Text>
           </HStack>
+          {lastDay && retainYears != null && !retainUntil && (
+            <Banner status="error" title="Invalid retention period" description="Choose 1 to 50 whole years ending by 9999." />
+          )}
           <TextArea label="Note" isOptional value={note} onChange={setNote} rows={2} />
           <HStack gap={2} vAlign="center" wrap="wrap">
             <Button label="Retire system" variant="primary" isDisabled={!ready || busy} isLoading={busy} onClick={() => void submit()} />
