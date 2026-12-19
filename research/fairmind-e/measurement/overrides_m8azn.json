@@ -1,0 +1,7 @@
+{
+  "_comment": "Workload scaling for the AWS m8azn.metal-12xl bare-metal host (AMD EPYC, 1 socket, 48 cores, SMT off, RAPL package and core readable, no DRAM domain), 2026-12-18. Timing pass with overrides_m5zn.json: W1 52.5s, W2 41.7s, W3 19.0s, W4 32.7s. All four scaled to about 80s. Linear repeat knobs only.",
+  "classical_ml_training": {"repeats": 111},
+  "transformer_finetune": {"steps": 7680},
+  "rag_inference": {"repeats": 46},
+  "batch_embeddings": {"repeats": 117}
+}

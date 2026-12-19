@@ -9,7 +9,8 @@ window and reports package and DRAM energy next to codecarbon's total.
 Both sides read the same RAPL counters for the CPU, so agreement on the package
 share checks integration, not accuracy. The DRAM column is RAPL's own DRAM
 domain, which codecarbon does not read; it shows how far the RAM estimate is
-from the counter. Counter wraparound is handled with ``max_energy_range_uj``.
+from the counter. AMD hosts expose no DRAM domain: the DRAM cell is left empty
+and codecarbon is compared with the package alone. Counter wraparound is handled with ``max_energy_range_uj``.
 Stdlib only.
 
 Usage:
@@ -67,18 +68,20 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     names, ranges, times, rows = read_log(args.log)
+    has_dram = any(n.endswith(":dram") for n in names)
     out = []
     for r in csv.DictReader(args.runs.open()):
         if r["measurement_method"] != "codecarbon" or r["method_available"] != "true" or not r["started_at"]:
             continue
         s, e = float(r["started_at"]), float(r["ended_at"])
         pkg = window_kwh(names, ranges, times, rows, s, e, "package")
-        dram = window_kwh(names, ranges, times, rows, s, e, "dram")
+        dram = window_kwh(names, ranges, times, rows, s, e, "dram") if has_dram else 0.0
         cc = float(r["energy_kwh"])
         out.append({
             "workload_id": r["workload_id"], "run_id": r["run_id"],
             "seconds": f"{e - s:.1f}", "codecarbon_kwh": f"{cc:.6f}",
-            "rapl_package_kwh": f"{pkg:.6f}", "rapl_dram_kwh": f"{dram:.6f}",
+            "rapl_package_kwh": f"{pkg:.6f}", "rapl_dram_kwh": f"{dram:.6f}" if has_dram else "",
+            # on a host without a DRAM domain this is codecarbon against the package alone
             "codecarbon_vs_package_plus_dram_pct": f"{(cc / (pkg + dram) - 1) * 100:.2f}",
             "provenance_class": r["provenance_class"],
         })
@@ -90,7 +93,8 @@ def main() -> None:
         print(row["workload_id"], row["run_id"], row["seconds"], row["codecarbon_kwh"],
               row["rapl_package_kwh"], row["rapl_dram_kwh"], row["codecarbon_vs_package_plus_dram_pct"])
     errs = [abs(float(x["codecarbon_vs_package_plus_dram_pct"])) for x in out]
-    print(f"{len(out)} runs; median |codecarbon - (package + DRAM)| = {statistics.median(errs):.2f}%")
+    ref = "package + DRAM" if has_dram else "package; no DRAM domain"
+    print(f"{len(out)} runs; median |codecarbon - ({ref})| = {statistics.median(errs):.2f}%")
 
 
 assert counter_delta([10, 20, 5], wrap=30) == 25  # 10 up, then wrap: 30 - 20 + 5
