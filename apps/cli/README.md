@@ -5,7 +5,7 @@ The release gate and fairness tests from a terminal or a CI job. One dependency,
 ```bash
 pipx install fairmind-cli
 # from a checkout of this repository: pipx install ./apps/cli
-export FAIRMIND_API_URL=https://fairmind.example.com
+export FAIRMIND_API_URL=https://fairmind.example.com/api/proxy  # use the API base shown in Settings → Developers
 export FAIRMIND_API_KEY=...        # minted at POST /api/v1/auth/api-keys, valid 365 days
 ```
 
@@ -25,7 +25,11 @@ fairmind test --system <id> --file predictions.csv \
 fairmind test ... --gate                          # exit by the gate's verdict after the run
 ```
 
-`test` uploads the CSV, runs disparate impact, demographic parity, equal opportunity, equalized odds and calibration per attribute with bootstrap intervals, and stores the result as measured evidence on the system. `gate` reads the release gate, including four checks plus environmental impact when enabled, confidence, the verdict and the latest release decision. A rejected decision makes the verdict no go until a reviewer approves a new request. With `--require-approval`, an approved conditional go exits 0.
+`test` uploads the CSV, runs disparate impact, demographic parity, equal opportunity, equalized odds and calibration per attribute with bootstrap intervals, and stores the result as measured evidence on the system. `gate` reads the release gate, including four checks plus environmental impact when enabled, confidence, the verdict and the latest release decision.
+
+By default, a go passes even when approval is pending. `--allow-conditional` also accepts a conditional go. With `--require-approval`, only an approved go or approved conditional go passes, even if both flags are set.
+
+A no go always blocks release. A rejection stays in force until a reviewer approves a new request. A retired system returns `no_go` even when its last recorded decision was `approved`.
 
 `test --gate` uses the gate returned with the test. The fairness check must reference the uploaded evidence for the requested system. If group sizes are insufficient or a concurrent run has displaced this evidence, the command exits 3. A completed test outside its thresholds follows the gate verdict and any `--allow-conditional` or `--require-approval` policy.
 
@@ -82,4 +86,4 @@ A clause's state comes from the release gate's five checks (fairness, data gover
     require-approval: "true"                      # optional: fail unless the release decision is approved
 ```
 
-With `predictions`, a missing file, rejected submission or missing evidence fails the job. Without `predictions`, the Action reads the current system gate once. Both paths use the same response for the job log, decision and `verdict` and `approval` outputs. If you override `cli-source`, that CLI must support `--github-output` and the gate options above.
+With `predictions`, a missing file, rejected submission or missing evidence fails the job. Without `predictions`, the Action reads the current system gate once. Both paths use the same response for the job log, decision and `verdict` and `approval` outputs. Make your deployment depend on the gate job succeeding. The `approval` output alone can reflect a decision made before retirement. If you override `cli-source`, that CLI must support `--github-output` and the gate options above.

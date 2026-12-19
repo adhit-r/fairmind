@@ -1,10 +1,13 @@
 """Release autopilot: data sources, who does each route step, and the agent's runs on the evidence ledger."""
 
+import asyncio
 import io
 import uuid
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
@@ -40,6 +43,13 @@ def _confirmed_run(client, sid: str, data: bytes, **extra):
 
 def _client():
     return TestClient(app, client=(f"ap-{uuid.uuid4().hex[:8]}", 50000), headers=auth_headers())
+
+
+def _retire(client, sid):
+    client.post(f"{ROOT}/systems/{sid}/retire", json={
+        "reason": "not_needed", "lastDay": "2026-12-01", "retainYears": 3,
+        "confirmed": ["stopped", "personal_data", "disconnected", "told"],
+    }).raise_for_status()
 
 
 def test_autopilot_routes_steps_keeps_sources_and_runs_the_measurable_ones(monkeypatch):
@@ -109,6 +119,91 @@ def test_a_failing_fetch_is_recorded_and_the_step_stays_on_the_route(monkeypatch
     assert client.delete(f"{base}/data-sources/monitoring").json()["sources"]["monitoring"] is None
 
 
+def test_retirement_stops_due_monitoring_and_queued_runs_but_preserves_the_trace(monkeypatch):
+    from database.connection import db_manager
+
+    client = _client()
+    sid = _system(client)
+    base = f"{ROOT}/systems/{sid}"
+    _confirmed_run(client, sid, _csv()).raise_for_status()
+    monkeypatch.setattr(llm, "_public_https", lambda url, what: url)
+    fetch = AsyncMock(return_value=_csv(seed=11))
+    monkeypatch.setattr(autopilot, "_fetch", fetch)
+    source = {"url": "https://data.example.com/d.csv"}
+    client.put(f"{base}/data-sources/monitoring", json=source).raise_for_status()
+    client.put(f"{base}/autopilot", json={"mode": "run"}).raise_for_status()
+    fetch.assert_awaited_once()
+    fetch.reset_mock()
+    monkeypatch.setattr(autopilot, "_monitoring_due", lambda db, system_id: True)
+    before = client.get(f"{base}/autopilot").json()
+    assert before["lastRunAt"] and before["events"][0]["status"] == "done"
+    assert any(s["action"] == "monitoring_snapshot" for s in before["steps"])
+    assert client.get(f"{ROOT}/estate/autopilot").json()["doneThisWeek"] == 1
+
+    _retire(client, sid)
+    closed = client.get(f"{base}/autopilot").json()
+    assert closed["mode"] == "off" and closed["canConnect"] is False
+    assert closed["steps"] == [] and closed["target"] is None
+    assert closed["events"] == before["events"] and closed["lastRunAt"] == before["lastRunAt"]
+    assert client.get(f"{ROOT}/estate/autopilot").json() == {"systems": 0, "needsPerson": 0, "doneThisWeek": 0}
+    assert client.put(f"{base}/autopilot", json={"mode": "run"}).status_code == 409
+    assert client.post(f"{base}/autopilot/run?action=monitoring_snapshot").status_code == 409
+    assert client.put(f"{base}/data-sources/monitoring", json=source).status_code == 409
+    assert client.delete(f"{base}/data-sources/monitoring").status_code == 409
+
+    # Work may have been queued before retirement, including a task calling the runner directly.
+    asyncio.run(autopilot._run_later(db_manager.engine, sid, "someone"))
+    with autopilot._system_lock(db_manager.engine, sid) as got:
+        assert got
+        asyncio.run(autopilot._run_later(db_manager.engine, sid, "someone"))
+    with db_manager.SessionLocal() as db:
+        system = autopilot._system(db, sid)
+        assert asyncio.run(autopilot.run_steps(db, sid, autopilot.AUTOPILOT_ACTOR, scheduled=True)) == []
+        with pytest.raises(autopilot.AutopilotError, match="retired"):
+            asyncio.run(autopilot.RUNNERS["monitoring_snapshot"](db, system.org_id, sid))
+    fetch.assert_not_awaited()
+    assert client.get(f"{base}/autopilot").json() == closed
+
+
+def test_retirement_during_url_validation_prevents_saving_the_source(monkeypatch):
+    client = _client()
+    sid = _system(client)
+    base = f"{ROOT}/systems/{sid}"
+    _confirmed_run(client, sid, _csv()).raise_for_status()
+
+    def validate(url, what):
+        _retire(client, sid)
+        return url
+
+    monkeypatch.setattr(llm, "_public_https", validate)
+    response = client.put(f"{base}/data-sources/monitoring", json={"url": "https://data.example.com/d.csv"})
+    assert response.status_code == 409
+    assert client.get(f"{base}/autopilot").json()["sources"]["monitoring"] is None
+
+
+def test_a_runner_rechecks_retirement_after_fetching_the_source(monkeypatch):
+    from database.connection import db_manager
+
+    client = _client()
+    sid = _system(client)
+    base = f"{ROOT}/systems/{sid}"
+    _confirmed_run(client, sid, _csv()).raise_for_status()
+    monkeypatch.setattr(llm, "_public_https", lambda url, what: url)
+    client.put(f"{base}/data-sources/monitoring", json={"url": "https://data.example.com/d.csv"}).raise_for_status()
+    before = client.get(f"{base}/evidence").json()
+
+    async def fetch(url):
+        _retire(client, sid)
+        return _csv(seed=11)
+
+    monkeypatch.setattr(autopilot, "_fetch", fetch)
+    with db_manager.SessionLocal() as db:
+        system = autopilot._system(db, sid)
+        with pytest.raises(autopilot.AutopilotError, match="retired"):
+            asyncio.run(autopilot.RUNNERS["monitoring_snapshot"](db, system.org_id, sid))
+    assert client.get(f"{base}/evidence").json() == before
+
+
 def test_an_unexpected_error_in_a_background_run_is_recorded_and_stamps_the_run(monkeypatch):
     client = _client()
     sid = _system(client)
@@ -161,16 +256,15 @@ def test_a_run_in_progress_answers_409_and_starts_no_second_run(monkeypatch):
     assert client.post(f"{base}/autopilot/run").status_code == 200 and started == [sid]  # released, so the next run starts
 
 
-def test_the_sweep_skips_a_system_whose_run_is_in_progress(monkeypatch):
-    import asyncio
-
+def test_the_sweep_skips_busy_and_retired_systems(monkeypatch):
     from database.connection import db_manager
 
     client = _client()
-    busy, free = _system(client), _system(client)
+    busy, free, retired = _system(client), _system(client), _system(client)
     monkeypatch.setattr(autopilot, "_run_later", lambda *a, **kw: None)  # turning the mode on starts nothing here
-    for sid in (busy, free):
+    for sid in (busy, free, retired):
         assert client.put(f"{ROOT}/systems/{sid}/autopilot", json={"mode": "run"}).status_code == 200
+    _retire(client, retired)
     swept = []
 
     async def record(db, system_id, actor, **kw):
@@ -181,14 +275,12 @@ def test_the_sweep_skips_a_system_whose_run_is_in_progress(monkeypatch):
     with autopilot._system_lock(db_manager.engine, busy) as got:
         assert got
         asyncio.run(autopilot.sweep(db_manager.SessionLocal))
-    assert free in swept and busy not in swept
+    assert free in swept and busy not in swept and retired not in swept
     with autopilot._system_lock(db_manager.engine, busy) as again:
         assert again  # leaving the block released it
 
 
 def test_a_requested_run_that_loses_the_lock_leaves_a_skipped_event():
-    import asyncio
-
     from sqlalchemy import text
 
     from database.connection import db_manager

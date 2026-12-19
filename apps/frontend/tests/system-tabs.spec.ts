@@ -58,6 +58,68 @@ test.describe('System page tabs', () => {
     })
   })
 
+  for (const example of [
+    { zone: 'Asia/Kolkata', at: '2026-12-19T19:00:00Z', day: '2026-12-20', label: '20 Dec 2026', until: '2029-12-20', through: '20 Dec 2029' },
+    { zone: 'America/Los_Angeles', at: '2028-03-01T00:30:00Z', day: '2028-02-29', label: '29 Feb 2028', until: '2031-02-28', through: '28 Feb 2031' },
+  ]) {
+    test.describe(`Retirement dates in ${example.zone}`, () => {
+      test.use({ timezoneId: example.zone })
+      test('previews, submits and reopens the local last day and retention date', async ({ page }) => {
+        await page.clock.setFixedTime(new Date(example.at))
+        const tasks = [{ key: 'stopped', label: 'Stopped serving decisions', who: 'person', column: 'wind_down' }]
+        let submissions = 0
+        const record = {
+          reason: 'not_needed', lastDay: example.day, retainUntil: example.until, retiredAt: example.at,
+          tasks, retiredBy: 'owner', seal: '1234567890', gateSnapshot: [],
+        }
+        await page.route('**/systems/sys-a/retirement**', (route) => json(route, {
+          retired: submissions ? record : null, tasks: submissions ? [] : tasks, retention: null, chain: { status: 'intact' },
+        }))
+        await page.route('**/api/v1/ai-governance/systems/sys-a/retire**', (route) => {
+          if (route.request().method() !== 'POST') return route.fallback()
+          submissions++
+          // Simulate losing the response after the server committed the record.
+          if (example.zone === 'Asia/Kolkata') return route.fulfill({ status: 502, body: 'Bad Gateway' })
+          return json(route, { retired: record })
+        })
+        await page.goto('/systems/sys-a/retire')
+        await page.getByRole('button', { name: 'No longer needed' }).click()
+        await page.getByRole('button', { name: /Stopped serving decisions/ }).click()
+        const years = page.getByLabel('Keep records for (years)')
+        await years.fill('3')
+        await years.blur()
+        await expect(page.getByText(`In use to ${example.label}`)).toBeVisible()
+        await expect(page.getByText(`Records kept to ${example.through}`)).toBeVisible()
+        const submitted = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/systems/sys-a/retire'))
+        await page.getByRole('button', { name: 'Retire system' }).click()
+        expect((await submitted).postDataJSON()).toMatchObject({ lastDay: example.day, retainYears: 3 })
+        await page.waitForURL('**/systems/sys-a')
+        expect(submissions).toBe(1)
+        await expect(page.getByText(`Last day in use ${example.label}`, { exact: false })).toBeVisible()
+        await expect(page.getByText(`Retired ${example.label}`, { exact: true })).toBeVisible()
+        await expect(page.getByText(`Records kept to ${example.through}`)).toBeVisible()
+        await expect(page.getByText(`Signed off by owner, ${example.label}`)).toBeVisible()
+      })
+    })
+  }
+
+  test('keeps a retired file read-only if the retirement record is temporarily unavailable', async ({ page }) => {
+    await page.route('**/systems/sys-a/gate**', route => json(route, { ...gate, retired: true, verdict: 'no_go' }))
+    await page.goto('/systems/sys-a')
+    await expect(page.getByRole('button', { name: 'Retry retirement record' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Manage' })).toHaveCount(0)
+    await page.route('**/systems/sys-a/retirement**', route => json(route, {
+      retired: {
+        reason: 'not_needed', lastDay: '2026-11-02', retainUntil: '2029-11-02', retiredAt: '2026-11-05T12:00:00Z',
+        tasks: [], retiredBy: 'owner', seal: '1234567890', gateSnapshot: [],
+      },
+      chain: { status: 'intact' },
+    }))
+    await page.getByRole('button', { name: 'Retry retirement record' }).click()
+    await expect(page.getByText('Retired 5 Nov 2026', { exact: true })).toBeVisible()
+    await expect(page.getByText(/Last day in use 2 Nov 2026/)).toBeVisible()
+  })
+
   test('opens the system once the organisation is known without duplicating lifecycle or automation reads', async ({ page }) => {
     const reads: string[] = []
     let release!: () => void

@@ -805,12 +805,38 @@ function AuditSection() {
   )
 }
 
-/** The GitHub Action that fails a job unless a system's release gate is green, filled in for one of the organisation's systems. */
+const CI_POLICIES = [
+  {
+    value: 'go', label: 'Go only (default)',
+    requireApproval: false, allowConditional: false,
+    summary: 'Only a go passes, even if approval is pending.',
+  },
+  {
+    value: 'approval', label: 'Require human approval',
+    requireApproval: true, allowConditional: false,
+    summary: 'A go or conditional go passes only after a reviewer approves the release.',
+  },
+  {
+    value: 'conditional', label: 'Allow conditional go',
+    requireApproval: false, allowConditional: true,
+    summary: 'A go or conditional go passes even if approval is pending.',
+  },
+] as const
+type CiPolicy = (typeof CI_POLICIES)[number]
+
+/** Generate a job for the repository. These choices do not change the organisation's gate. */
 function CiGate() {
-  const { systems } = useSystemContext()
+  const { systems, loading, error, refreshSystems } = useSystemContext()
   const [systemId, setSystemId] = useState('')
-  const chosen = systemId || systems[0]?.id || ''
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL?.startsWith('http') ? process.env.NEXT_PUBLIC_API_URL : null
+  const [policy, setPolicy] = useState<CiPolicy>(CI_POLICIES[0])
+  const selected = systemId ? systems.find((s) => s.id === systemId) : systems[0]
+  const chosen = loading || error ? undefined : selected
+  function choosePolicy(value: string) {
+    const next = CI_POLICIES.find((p) => p.value === value)
+    if (next) setPolicy(next)
+  }
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api/proxy'
+  const apiUrl = typeof window === 'undefined' ? apiBase : new URL(apiBase, window.location.origin).href.replace(/\/+$/, '')
   const yaml = `jobs:
   release-gate:
     runs-on: ubuntu-latest
@@ -821,34 +847,44 @@ function CiGate() {
           system: \${{ vars.FAIRMIND_SYSTEM_ID }}
           api-url: \${{ vars.FAIRMIND_API_URL }}
           api-key: \${{ secrets.FAIRMIND_API_KEY }}
+          require-approval: "${policy.requireApproval}"
+          allow-conditional: "${policy.allowConditional}"
           # For fresh fairness evidence, supply your CSV and column names
           # predictions: artifacts/predictions.csv
           # outcome: repaid
           # prediction: approved
-          # attributes: gender,region
-          # Pass on a conditional go
-          # allow-conditional: "true"
-          # Require a recorded approval
-          # require-approval: "true"`
+          # attributes: gender,region`
   return (
     <VStack gap={3}>
       <Heading level={3}>Gate releases in CI</Heading>
-      <Text color="secondary">
-        Set the repository variables and secret below. This GitHub Action is read-only by default. It checks the current gate once and passes only on a go verdict, even if approval is pending.
-        Set <code>require-approval: &quot;true&quot;</code> to fail the job until a person approves the release. An approved conditional go then passes too.
-      </Text>
-      <Text color="secondary">
-        For fresh fairness evidence, set <code>predictions</code> and the column names below. The Action uploads the CSV, runs the test and fails if the gate does not use that result.
-      </Text>
-      {systems.length > 0 && (
-        <Selector label="System" value={chosen} onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.name }))} />
+      {loading ? <Skeleton height={40} /> : error ? <Problem message={error} retry={refreshSystems} /> : systems.length > 0 ? (
+        <>
+          <Selector label="System" value={chosen?.id} placeholder="Choose a system" onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.stage === 'retired' ? `${s.name} (retired)` : s.name }))} />
+          {!chosen && <Banner status="warning" title="The selected system is no longer available" description="Choose another system to set up the gate." />}
+        </>
+      ) : <Text color="secondary">Register a system first.</Text>}
+      {chosen?.stage === 'retired' ? (
+        <Banner status="warning" title="Retired systems always block CI" description="Past approvals remain in the decision history. Choose an active system to set up the gate." />
+      ) : chosen && (
+        <>
+          <Selector label="CI policy" value={policy.value} onChange={choosePolicy} options={[...CI_POLICIES]} />
+          <Text color="secondary" role="status">
+            {policy.summary} A no go always blocks the job.
+          </Text>
+          <MetadataList label={{ width: 170 }}>
+            <MetadataListItem label="FAIRMIND_SYSTEM_ID"><Text hasTabularNumbers>{chosen.id}</Text></MetadataListItem>
+            <MetadataListItem label="FAIRMIND_API_URL"><Text>{apiUrl}</Text></MetadataListItem>
+            <MetadataListItem label="FAIRMIND_API_KEY"><Text>Store the key value shown once at creation as a repository secret.</Text></MetadataListItem>
+          </MetadataList>
+          <Text color="secondary">
+            Set the first two values as repository variables and the key as a secret. The GitHub Action is read-only by default. For fresh fairness evidence, uncomment the CSV inputs and set the path and column names. If the upload fails or the gate skips this result, the job fails even after an earlier go.
+          </Text>
+          <CodeBlock code={yaml} language="yaml" hasCopyButton size="sm" />
+          <Text color="secondary">
+            Your team controls deployment. Add <code>needs: release-gate</code> to your deployment job so it runs only after the gate passes.
+          </Text>
+        </>
       )}
-      <MetadataList label={{ width: 170 }}>
-        <MetadataListItem label="FAIRMIND_SYSTEM_ID"><Text hasTabularNumbers>{chosen || 'Register a system first'}</Text></MetadataListItem>
-        <MetadataListItem label="FAIRMIND_API_URL"><Text>{apiUrl ?? 'Your FairMind API address'}</Text></MetadataListItem>
-        <MetadataListItem label="FAIRMIND_API_KEY"><Text>A key from the list above, as a secret</Text></MetadataListItem>
-      </MetadataList>
-      <CodeBlock code={yaml} language="yaml" hasCopyButton size="sm" />
     </VStack>
   )
 }

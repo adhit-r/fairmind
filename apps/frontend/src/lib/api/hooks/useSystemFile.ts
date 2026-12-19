@@ -117,6 +117,8 @@ export interface ReleaseGate {
   attested: number
   open: number
   failing?: number
+  /** Retirement takes precedence over a historical approval. */
+  retired?: boolean
   /** The latest approval request's status, or not_requested. */
   approvalStatus?: string
   systemId?: string
