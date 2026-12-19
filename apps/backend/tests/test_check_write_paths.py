@@ -114,7 +114,7 @@ def test_dangling_edge_flagged_and_unreachable_write_has_no_paths():
 def test_catalogue():
     report = cwp.run(json.loads(cwp.CATALOGUE.read_text())["workflows"])
     c = report["claims"]
-    assert report["workflows_checked"] == 90 and report["steps_checked"] == 820
+    # No size pin: adding a workflow without writes must not fail this test. The dated report keeps the totals.
     assert report["dangling_edges"] == []
     perm, flag = c["permission_rule"], c["flag_rule"]
     assert (perm["external_write_steps"], perm["external_writes_all_paths_gated"]) == (14, 13)
