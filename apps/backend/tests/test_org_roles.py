@@ -112,6 +112,29 @@ def test_editors_and_viewers_manage_nobody(org):
         assert client.get(f"{base}/compliance/audit-report", params={"start_date": "2026-01-01", "end_date": "2026-12-31"}).status_code == 403
 
 
+def test_create_list_assign_and_audit_custom_role(org):
+    act, people, base, engine, org_id = org
+    client = act("owner")
+    spec = {"name": "Report reviewer", "permissions": ["read:reports", "read:datasets"]}
+    created = client.post(f"{base}/roles", json=spec)
+    assert created.status_code == 201, created.text
+    role_id = created.json()["role_id"]
+    assert client.post(f"{base}/roles", json=spec).status_code == 409
+    roles = client.get(f"{base}/roles").json()["roles"]
+    [saved] = [role for role in roles if role["id"] == role_id]
+    assert saved["name"] == spec["name"] and saved["permissions"] == spec["permissions"]
+    assert saved["is_system_role"] is False
+    member = people["viewer"]["member_id"]
+    assigned = client.put(f"{base}/members/{member}", json={"role": saved["name"]})
+    assert assigned.status_code == 200, assigned.text
+    assert _role(engine, member) == (spec["name"], "active")
+    with engine.connect() as conn:
+        changes = conn.execute(text(
+            "SELECT changes FROM org_audit_logs WHERE org_id = :org AND action = 'create_role' AND resource_id = :id"
+        ), {"org": org_id, "id": role_id}).scalar_one()
+    assert changes == spec
+
+
 def test_same_day_audit_report_includes_the_whole_day_in_every_format(org, monkeypatch):
     act, people, base, engine, org_id = org
     # Migration 007 uses timestamptz, unlike the ORM-only fixture. Exercise

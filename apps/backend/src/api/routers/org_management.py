@@ -1398,14 +1398,14 @@ async def create_org_role(
                 """
                 INSERT INTO org_roles
                 (id, org_id, name, description, permissions, is_system_role, created_at)
-                VALUES (:id, :org_id, :name, :description, :permissions, FALSE, :created_at)
+                VALUES (:id, :org_id, :name, :description, CAST(:permissions AS jsonb), FALSE, :created_at)
                 """,
                 {
                     "id": role_id,
                     "org_id": org_id,
                     "name": payload.name,
                     "description": payload.description,
-                    "permissions": payload.permissions,
+                    "permissions": json.dumps(payload.permissions),
                     "created_at": datetime.utcnow()
                 }
             )
