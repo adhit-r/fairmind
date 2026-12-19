@@ -166,6 +166,41 @@ test('a retired system keeps its source record and cannot prepare a finding rete
   await expect(drawer.getByRole('link', { name: 'Prepare a retest' })).toHaveCount(0)
 })
 
+test('closing and reopening the last task refreshes the finding, open count and actions', async ({ page }) => {
+  await fixtures(page)
+  const task = { id: 'task-a', systemId: 'sys-a', title: 'Correct distribution', linkedRiskIds: ['finding-a'], status: 'open' }
+  await page.route('**/api/v1/ai-governance/remediation?**', route => route.fulfill({ json: { tasks: [task] } }))
+  await page.route('**/api/v1/ai-governance/remediation/task-a', route => {
+    expect(route.request().method()).toBe('PATCH')
+    task.status = route.request().postDataJSON().status
+    return route.fulfill({ json: task })
+  })
+  await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => {
+    const status = task.status === 'closed' ? 'resolved' : 'open'
+    return route.fulfill({ json: { risks: [{ ...rows[0], status }] } })
+  })
+
+  await page.goto(source)
+  const drawer = page.getByRole('dialog', { name: 'Finding: ' + title })
+  const status = drawer.getByRole('combobox', { name: 'Status' })
+  const count = page.getByLabel('Findings shown by severity').locator('li').filter({ hasText: 'Open' }).locator('b')
+  const retest = drawer.getByRole('link', { name: 'Prepare a retest' })
+  const mitigate = drawer.getByRole('button', { name: 'Record mitigation' })
+  await expect(retest).toBeVisible()
+  await status.click()
+  await page.getByRole('option', { name: 'Closed', exact: true }).click()
+  await expect(drawer.getByText('Resolved', { exact: true })).toBeVisible()
+  await expect(count).toHaveText('0')
+  await expect(retest).toHaveCount(0)
+  await expect(mitigate).toHaveCount(0)
+
+  await status.click()
+  await page.getByRole('option', { name: 'Open', exact: true }).click()
+  await expect(count).toHaveText('1')
+  await expect(retest).toBeVisible()
+  await expect(mitigate).toBeVisible()
+})
+
 test('a reviewer can propose acceptance, withdraw, and record mitigation in the selected organisation', async ({ page }) => {
   await fixtures(page)
   let status = 'open'
