@@ -138,6 +138,49 @@ test.describe('Evidence page', () => {
     await expect(page.getByRole('button', { name: 'Old monitoring snapshot' })).toBeVisible()
   })
 
+  test('a measured run links to its check and exact current or explicitly linked clauses, preserving library search', async ({ page }) => {
+    const run = item('ev-run', 'Data shift', {
+      type: 'evaluation_run', gateCheck: 'data_governance', source: '', metadata: { version: 2 },
+      content: { evaluationId: 'EV-DAT-01', engine: { codeVersion: 'v3' }, files: { reference: 'training.csv' } },
+      linkedEntities: [{ id: 'link', entityType: 'control', entityId: 'assigned-4' }],
+    })
+    const clause = (control: string, extra: object) => ({ key: `ISO42001|${control}`, control, title: 'Review', checks: [], ...extra })
+    const map = {
+      systemId: 'sys-a', scoped: true, confirmed: [{ key: 'ISO42001' }], gateChecks: ['data_governance'],
+      frameworks: [{ key: 'ISO42001', name: 'ISO 42001', clauses: [
+        clause('4.1', { checks: [{ fails: true, evidenceId: 'newer', failureEvidenceIds: [run.id] }] }),
+        clause('4.2', { assessmentIds: ['assigned-4'] }),
+        clause('9.1', { assessmentIds: ['another-control'], checks: [{ evidenceId: 'another-record' }] }),
+      ] }],
+    }
+    await page.route('**/evidence-v2/sys-a?**', route => json(route, [...evidence, run]))
+    await page.route('**/systems/sys-a/clause-map?**', route => {
+      expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
+      return json(route, map)
+    })
+    await page.goto('/evidence?system=sys-a')
+    const search = page.getByLabel('Search evidence')
+    await search.fill('Data shift')
+    await page.getByRole('button', { name: run.title }).click()
+    const drawer = page.getByRole('dialog', { name: run.title })
+    await expect(drawer.getByText('Version · 2', { exact: true })).toBeVisible()
+    await expect(drawer.getByText('Engine version · v3')).toBeVisible()
+    await expect(drawer.getByText('Input files · training.csv')).toBeVisible()
+    await expect(drawer.getByRole('link', { name: 'View current data governance check' })).toHaveAttribute('href', '/systems/sys-a?stage=assess#check-data_governance')
+    await expect(drawer.getByRole('link', { name: 'Open recorded evaluation' })).toHaveAttribute('href', '/compliance/evaluations/EV-DAT-01?system=sys-a&run=ev-run')
+    const clauses = drawer.getByRole('navigation', { name: 'Related clauses' })
+    await expect(clauses.getByRole('link')).toHaveCount(2)
+    await expect(clauses.getByRole('link', { name: /4\.2/ })).toHaveAttribute('href', '/frameworks/ISO42001/4.2?system=sys-a')
+    await clauses.getByRole('link', { name: /4\.1/ }).click()
+    await expect(page.getByRole('heading', { name: '4.1 Organisation and its context' })).toBeVisible()
+    await page.goBack()
+    await expect(drawer).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
+    await expect(search).toHaveValue('Data shift')
+    await expect(page.getByRole('button', { name: 'Fairness report' })).toHaveCount(0)
+  })
+
   test('the evidence matrix keeps one keyboard stop and restores focus after inspection', async ({ page }) => {
     await page.route((url) => url.pathname.endsWith('/api/v1/packs/controls'), (route) => json(route, {
       controls: [

@@ -2,6 +2,7 @@
 
 import { apiClient } from '../api-client'
 import { API_ENDPOINTS } from '../endpoints'
+import { withOrg } from './usePacks'
 import type { ReleaseGate } from './useSystemFile'
 
 export type Tier = 'low' | 'medium' | 'high' | 'critical'
@@ -145,8 +146,9 @@ export async function suggestApplicability(answers: Partial<ApplicabilityAnswers
   return res.data
 }
 
-export async function confirmApplicability(systemId: string, body: ApplicabilityConfirmBody) {
-  const res = await apiClient.put<ApplicabilityResult>(GOV.systemApplicability(systemId), body, { enableRetry: false })
+export async function confirmApplicability(systemId: string, body: ApplicabilityConfirmBody, orgId?: string) {
+  const path = GOV.systemApplicability(systemId)
+  const res = await apiClient.put<ApplicabilityResult>(orgId ? withOrg(path, orgId) : path, body, { enableRetry: false })
   if (!res.success || !res.data) throw new Error(res.error || 'Could not record the tier and rules')
   return res.data
 }

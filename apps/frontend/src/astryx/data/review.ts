@@ -12,6 +12,13 @@ function unwrap<T>(res: ApiResponse<T>): T {
 
 /* ------------------------------------------------------------------ Discovery review */
 
+export function waitingHref(source: string | null, candidate?: string) {
+  const query = new URLSearchParams({ view: 'found', show: 'waiting' })
+  if (candidate) query.set('c', candidate)
+  if (source) query.set('source', source)
+  return `/discovery?${query}`
+}
+
 export type Strength = 'strong' | 'fair' | 'single'
 export type Tier = 'low' | 'medium' | 'high' | 'critical'
 
@@ -178,7 +185,7 @@ export interface ShadowAI {
     teams: string[]
     cells: Record<string, Record<string, { company: number; personal: number; unapproved: number }>>
   }
-  coverage: { proxyLogs: boolean; okta: boolean; entra: boolean; gateway: boolean; mcpRegistry: boolean; people: number; approvedTools: number; ssoTools: number; seatLists: string[]; laptops: number; sourceKinds: string[]; laptopScript?: boolean; browsers?: number }
+  coverage: { proxyLogs: boolean; okta: boolean; entra: boolean; gateway: boolean; mcpRegistry: boolean; people: number; approvedTools: number; ssoTools: number; seatLists: string[]; laptops: number; sourceKinds: string[]; observedKinds?: string[]; blockedTools?: number; laptopScript?: boolean; browsers?: number }
 }
 
 export interface ToolStance {

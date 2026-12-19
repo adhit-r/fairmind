@@ -291,6 +291,13 @@ def test_evaluations_filter_by_pillar_and_engine(tmp_database):
     _, client = _org(tmp_database)
     everything = client.get(f"{PACKS}/evaluations").json()
     assert len(everything) == 109
+    sources = {e["id"]: e["derivedFrom"] for e in everything if e["derivedFrom"]}
+    assert sources == {
+        "EV-FAI-01": "fairness_test", "EV-FAI-02": "fairness_test", "EV-FAI-06": "fairness_test",
+        "EV-FAI-07": "monitoring", "EV-ENV-01": "environmental_impact",
+    }
+    assert all(not e["runnable"] for e in everything if e["derivedFrom"])
+    assert client.get(f"{PACKS}/evaluations/EV-FAI-01").json()["derivedFrom"] == "fairness_test"
     secure = client.get(f"{PACKS}/evaluations", params={"pillar": "SECURE", "engine": "Engine exists"}).json()
     assert secure and all(e["pillar"] == "SECURE" and e["engine"] == "Engine exists" for e in secure)
     assert client.get(f"{PACKS}/evaluations", params={"engine": "Partial"}).json() == []
@@ -806,6 +813,35 @@ def test_without_a_provider_the_agent_does_steps_by_rules(tmp_database):
     assert collected["waitingFor"] == "approval" and collected["proposalBy"] == "agent"
 
 
+def test_reviewing_a_draft_does_not_advance_or_choose_the_branch(tmp_database):
+    _, client = _org(tmp_database)
+    client.post(f"{PACKS}/{MONITORING}/install")
+    workflow = "agent_activity_monitoring"
+    steps = client.get(f"{PACKS}/workflows/{workflow}").json()["steps"]
+    assert {s["execution"] for s in steps} == {"input", "automatic", "decision"}
+    run = _submit(client, _submit(client, _start(client, workflow)))
+    url = f"{PACKS}/runs/{run['id']}"
+    step = f"{url}/steps/suggest"
+    draft = client.post(f"{step}/draft").json()
+    assert draft["mode"] == "rules" and draft["route"] == "exception" and draft["summary"]
+    assert client.get(url).json()["events"] == run["events"]
+    edited = {"summary": "Checked the record", "route": "routine", "draft_mode": "rules"}
+    accepted = client.post(f"{step}/output", json=edited).json()
+    assert accepted["currentStep"] == "record"
+    assert _completed(accepted, "suggest")["summary"] == edited["summary"]
+    assert _completed(accepted, "suggest")["source"] == "manual"
+    assert client.post(f"{step}/output", json=edited).status_code == 409
+    record = f"{url}/steps/record/output"
+    claim = {"summary": "Filed ticket", "external_completed": True, "external_reference": " "}
+    assert client.post(record, json=claim).status_code == 422
+    assert client.get(url).json()["events"] == accepted["events"]
+    claim["external_reference"] = "CASE-42"
+    filed = client.post(record, json=claim).json()
+    assert _completed(filed, "record")["externalReference"] == "CASE-42"
+    gate = _submit(client, _submit(client, _submit(client, _start(client, workflow))), route="exception")
+    assert client.post(f"{PACKS}/runs/{gate['id']}/steps/ask/draft").status_code == 409
+
+
 def test_rules_send_a_run_with_gaps_down_the_exception_branch(tmp_database):
     org_id, client = _org(tmp_database)
     client.post(f"{PACKS}/{MONITORING}/install")
@@ -973,6 +1009,48 @@ def test_the_agent_only_does_a_step_that_is_waiting_for_output(tmp_database):
     assert client.post(f"{PACKS}/runs/{gate['id']}/steps/{gate['currentStep']}/agent").status_code == 409
 
 
+def test_ask_counts_the_fleet_and_labels_limited_details(tmp_database, monkeypatch):
+    from api.routes import llm
+
+    org, client = _installed_org(tmp_database)
+    _save_provider(client)
+    for i in range(61):
+        _system(tmp_database, org, f"System {i:02d}")
+    for _ in range(31):
+        _start(client)
+    other, other_client = _installed_org(tmp_database)
+    _system(tmp_database, other, "Another organisation")
+    _start(other_client)
+    prompts = []
+
+    async def answer(conn, system_prompt, user, schema):
+        prompts.append(json.loads(user)["facts"])
+        return {"answer": "Some systems need review."}, {"model": conn.model}
+
+    monkeypatch.setattr(llm, "complete", answer)
+
+    def ask(question):
+        response = client.post(f"{PACKS}/ask", json={"question": question})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert ask("How many AI systems do we have?")["answer"] == "61 registered systems."
+    assert ask("How many workflow runs are waiting?")["answer"] == "31 waiting workflow runs."
+    combined = ask("How many systems and waiting runs are there?")
+    assert combined["scope"]["exactCounts"] and combined["answer"] == "61 registered systems and 31 waiting workflow runs."
+    assert ask("How many systems are in our portfolio?")["answer"] == "61 registered systems."
+    assert not prompts
+
+    body = ask("How many systems have missing evidence?")
+    assert body["answer"] == "Some systems need review."
+    assert body["systemsRead"] == 60 and body["runsRead"] == 30
+    assert body["scope"] == prompts[0]["scope"]
+    assert body["scope"]["systemsTotal"] == 61 and body["scope"]["waitingRunsTotal"] == 31
+    assert body["scope"]["systemsTruncated"] and body["scope"]["waitingRunsTruncated"]
+    assert [s["name"] for s in prompts[0]["systems"]] == [f"System {i:02d}" for i in range(60)]
+    assert len(prompts[0]["waitingRuns"]) == 30
+
+
 def test_ask_answers_from_the_estate_and_cites_only_this_orgs_systems(tmp_database, monkeypatch):
     from api.routes import llm
 
@@ -995,6 +1073,8 @@ def test_ask_answers_from_the_estate_and_cites_only_this_orgs_systems(tmp_databa
     assert body["answer"] == "Credit model fails fairness."
     assert body["systems"] == [{"id": system, "name": "Credit model", "reason": "Fairness fails"}]
     assert body["systemsRead"] == 1 and seen["prompt"]["question"] == "Which systems are blocked?"
+    assert body["scope"]["systemsTotal"] == 1 and body["scope"]["waitingRunsTotal"] == 0
+    assert not body["scope"]["systemsTruncated"] and not body["scope"]["waitingRunsTruncated"]
     assert body["board"] == 'root = Board([m])\nm = ReleaseMatrix("failing")'  # trimmed, passed on for the page to check
     assert "ReleaseMatrix(filter:" in seen["system"] and "board" in seen["schema"]["required"]  # the model is told the widgets
     assert "choose it even if the facts do not answer" in seen["system"]  # a widget may answer what the facts lack

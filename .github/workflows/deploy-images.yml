@@ -14,6 +14,8 @@ on:
     paths:
       - "deploy/**"
       - "tooling/smoke_release_images.sh"
+      - "apps/backend/tests/e2e/release_journey.py"
+      - "apps/frontend/tests/release-browser.mjs"
       - ".github/workflows/deploy-images.yml"
       - "apps/backend/Dockerfile"
       - "apps/backend/pyproject.toml"
@@ -112,11 +114,24 @@ jobs:
           load: true
           tags: fairmind-frontend:check
           cache-from: type=gha,scope=frontend
+          # The isolated PR environment uses synthetic logins and no external human-check service.
           build-args: |
-            NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+            NEXT_PUBLIC_TURNSTILE_SITE_KEY=
             NEXT_PUBLIC_DEMO=${{ vars.NEXT_PUBLIC_DEMO }}
             NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED=${{ vars.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED }}
             NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED=${{ vars.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED }}
             NEXT_PUBLIC_ASSURANCE_V2_EVALUATOR_CATALOG_UI_ENABLED=${{ vars.NEXT_PUBLIC_ASSURANCE_V2_EVALUATOR_CATALOG_UI_ENABLED }}
-      - name: Verify the images through Next.js on PostgreSQL 18
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+      - name: Install the staging browser
+        working-directory: apps/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Verify the images through Next.js and Chromium on PostgreSQL 18
+        env:
+          CHECK_BROWSER: "1"
         run: bash tooling/smoke_release_images.sh fairmind-backend:check fairmind-frontend:check

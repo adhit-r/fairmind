@@ -223,7 +223,7 @@ def _blockers(result: EnvironmentalEngineResult) -> list[dict[str, str]]:
             {
                 "code": "environmental_mitigation_missing",
                 "severity": "medium",
-                "message": "conditional_go requires documented mitigation or a valid exception.",
+                "message": "Remeasure a completed mitigation against its baseline and show a reduction above uncertainty, or record a valid exception with an owner, expiry and rationale.",
             }
         )
     return items
@@ -379,7 +379,7 @@ def _create_risk_and_task(
                 f"FairMind-E recommendation is {result.recommendation} with "
                 f"{result.impact_tier} impact and {result.confidence_score:.2f} confidence."
             ),
-            "mitigation": "Provide higher quality evidence, documented mitigation, or a valid exception.",
+            "mitigation": "Improve the evidence. For a conditional result, demonstrate a measured reduction above uncertainty or record a valid owned exception.",
             "likelihood": "possible",
             "risk_score": 85.0 if severity == "high" else 60.0,
             "source": ENV_EVIDENCE_TYPE,
@@ -405,7 +405,7 @@ def _create_risk_and_task(
             "id": task_id,
             "system_id": system_id,
             "title": "Resolve environmental gate blocker",
-            "description": "Attach measured or tool-estimated evidence and document mitigation before release approval.",
+            "description": "Attach measured or tool-estimated evidence. A conditional result requires a verified reduction above uncertainty or a valid owned exception.",
             "source_type": "environmental_assessment",
             "source_id": assessment_id,
             "linked_risk_ids_json": _json_dumps([risk_id]),

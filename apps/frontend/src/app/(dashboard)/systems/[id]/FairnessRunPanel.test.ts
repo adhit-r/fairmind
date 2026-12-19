@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import type { CsvInspection, FairnessMetric, FairnessRunResult } from '@/lib/api/hooks/useSystemFile'
-import { MIXED_ENCODING, confirmState, listText, needsFavourable, resultHeadline, sourceLine, uncoveredGrounds } from './FairnessRunPanel'
+import { MIXED_ENCODING, confirmState, listText, measurementBasis, needsFavourable, resultHeadline, sourceLine, uncoveredGrounds } from './FairnessRunPanel'
 
 type Status = CsvInspection['columns'][number]['attribute']['status']
 const col = (name: string, sample: string[] = [], distinct = sample.length, status: Status = 'suggested', ground: string | null = null) => ({
@@ -167,4 +167,13 @@ test('a value just under the threshold never prints as the threshold itself', ()
 
 test('a failing run keeps its failing headline', () => {
   assert.deepEqual(resultHeadline({ ...run(metric(0.5, 0.8, true)), all_checks_pass: false }), { pass: false, text: 'At least one check outside thresholds', caveats: [] })
+})
+
+test('measurement basis keeps input counts, exclusions and the mapping returned by the server', () => {
+  const result = run(metric(0.5, 0.8, true))
+  assert.equal(measurementBasis(result), '40 rows measured')
+  assert.equal(measurementBasis({ ...result, mapping: {
+    outcome: 'actual', prediction: 'predicted', score: null, attributes: ['gender'], favorable_label: 'accepted',
+  } }, 43), '43 rows inspected · 40 rows measured · 3 rows excluded · Outcome actual · Prediction predicted · Favourable label accepted')
+  assert.doesNotMatch(measurementBasis(result, 38), /excluded/)
 })

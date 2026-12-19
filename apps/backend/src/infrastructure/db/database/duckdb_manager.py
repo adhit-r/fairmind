@@ -15,7 +15,9 @@ from core.interfaces import ILogger
 class DuckDBManager(BaseService):
     def __init__(self, logger: Optional[ILogger] = None):
         super().__init__(logger)
-        self.db_path = "apps/backend/fairmind_analytics.duckdb"
+        # Profiling reads the uploaded CSV or Parquet directly. No catalogue
+        # needs to outlive this process or depend on the source checkout.
+        self.db_path = ":memory:"
         self.conn = None
         
     def get_connection(self):

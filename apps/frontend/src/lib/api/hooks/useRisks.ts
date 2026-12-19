@@ -5,7 +5,8 @@
 import { useMemo } from 'react'
 import { apiClient, type ApiResponse } from '../api-client'
 import { API_ENDPOINTS } from '../endpoints'
-import { useOrgResource } from './usePacks'
+import { useOrg } from '@/context/OrgContext'
+import { withOrg, useOrgResource } from './usePacks'
 
 /** Statuses that settle a risk; every other status (open, acceptance_pending, ...) still blocks release, matching the backend. */
 export const CLOSED_RISK_STATUSES = ['accepted', 'closed', 'resolved', 'mitigated']
@@ -36,6 +37,7 @@ export interface Risk {
 
 /** An acceptance one person proposed, waiting for a different person to approve it (status "acceptance_pending"). */
 export interface PendingAcceptance {
+  proposalId?: string
   rationale: string
   owner: string | null
   proposedBy: string
@@ -74,6 +76,7 @@ function validSummary(value: RiskSummary | undefined): value is RiskSummary {
 }
 
 export function useRisks(systemId?: string) {
+  const { selectedOrg } = useOrg()
   const endpoint = API_ENDPOINTS.aiGovernance.riskDashboard
   const path = systemId ? `${endpoint}?system_id=${encodeURIComponent(systemId)}` : endpoint
   const response = useOrgResource<{ risks: Array<Risk & { system_id?: string }>; suggested?: SuggestedRisk[]; summary?: RiskSummary }>(path)
@@ -116,15 +119,20 @@ export function useRisks(systemId?: string) {
 
   // A person accepts or mitigates an open finding, with the reason; the server keeps the decision as a record.
   const treatRisk = async (riskId: string, body: { status: 'accepted' | 'mitigated'; rationale: string; owner?: string | null }) => {
-    const response: ApiResponse<unknown> = await apiClient.patch(API_ENDPOINTS.aiGovernance.treatRisk(riskId), body)
+    if (!selectedOrg) throw new Error('Select an organisation first.')
+    const response: ApiResponse<unknown> = await apiClient.patch(withOrg(API_ENDPOINTS.aiGovernance.treatRisk(riskId), selectedOrg.id), body)
     if (!response.success) throw new Error(response.error || 'Could not record the decision')
     reload()
   }
 
   // A different person approves a pending acceptance, or either person withdraws it.
-  const settleAcceptance = async (riskId: string, action: 'approve' | 'withdraw') => {
-    const response: ApiResponse<unknown> = await apiClient.post(API_ENDPOINTS.aiGovernance.riskAcceptance(riskId, action))
-    if (!response.success) throw new Error(response.error || 'Could not record the decision')
+  const settleAcceptance = async (riskId: string, action: 'approve' | 'withdraw', proposalId: string) => {
+    if (!selectedOrg) throw new Error('Select an organisation first.')
+    const response: ApiResponse<unknown> = await apiClient.post(withOrg(API_ENDPOINTS.aiGovernance.riskAcceptance(riskId, action), selectedOrg.id), { proposalId })
+    if (!response.success) {
+      if (response.apiError?.status === 409) reload()
+      throw new Error(response.error || 'Could not record the decision')
+    }
     reload()
   }
 

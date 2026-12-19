@@ -108,9 +108,9 @@ def reports_as_facts(db: Session, org: str, max_age_days: int = 30) -> List[tupl
             if site not in SITES or datetime.fromisoformat(a["at"]).timestamp() < cutoff:
                 continue
             if a["class"] in ("work", "personal"):
-                accounts.append({"service": SITES[site], "class": a["class"], "user": rep["person"], "browser": where, "reason": a.get("reason")})
+                accounts.append({"service": SITES[site], "class": a["class"], "user": rep["person"], "browser": where, "reason": a.get("reason"), "observedAt": a["at"]})
             else:
-                visits.append({"service": SITES[site], "user": rep["person"], "browser": where})
+                visits.append({"service": SITES[site], "user": rep["person"], "browser": where, "observedAt": a["at"]})
     return [(KIND, json.dumps({"browser_accounts": accounts, "browser_visits": visits}))] if accounts or visits else []
 
 

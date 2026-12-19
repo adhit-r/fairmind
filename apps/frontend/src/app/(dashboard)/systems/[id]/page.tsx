@@ -38,10 +38,11 @@ import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
 import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
+import { snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
-import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
+import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
 import {
   KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
 } from '@/astryx/data/system-file'
@@ -57,7 +58,7 @@ import { OwnerPanel } from './OwnerPanel'
 import { RequirementsTab } from './RequirementsTab'
 import { RecordTab } from './RecordTab'
 import { LeavesOpen } from './LeavesOpen'
-import { HASH_PANEL, VerdictExplainer, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
+import { HASH_PANEL, VerdictExplainer, releaseSummary, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
 import { RetiredCard, VersionsCard } from './Lifecycle'
 import { useRetirement, useSystemChanges } from '@/lib/api/hooks/useLifecycle'
 import { SystemReviewHistory, SystemReviewTrail } from './SystemReviewTrail'
@@ -71,6 +72,13 @@ const CHECK_STATE = {
   stale: 'Out of date', open: 'Nothing on file', partial: 'Partial evidence', excluded: 'Out of scope',
   planned: 'Planned', atorg: 'Covered by the organisation',
 } as const
+function checkStatus(check: GateCheck) {
+  const cell = checkCell(check)
+  if (cell === 'proven' && check.key === 'monitoring' && check.detail?.drift_status === 'unknown') {
+    return 'Recorded · Drift unknown'
+  }
+  return CHECK_STATE[cell]
+}
 const READINESS_LABEL: Record<string, string> = {
   empty: 'No evidence yet',
   needs_evidence: 'Needs evidence',
@@ -112,9 +120,12 @@ const DECIDE_LINE = {
 /** Remounts per organisation and system, so open forms, errors and busy flags never carry over to another system. */
 export default function SystemFilePage() {
   const { id } = useParams<{ id: string }>()
-  const { selectedOrg } = useOrg()
+  const { selectedOrg, isLoading } = useOrg()
+  const pending = <div className="fm-system-file"><Skeleton width="100%" height={280} /></div>
+  // Wait for the scope before mounting the lifecycle and monitoring readers.
+  if (isLoading && !selectedOrg) return pending
   return (
-    <Suspense fallback={<div className="fm-system-file"><Skeleton width="100%" height={280} /></div>}>
+    <Suspense fallback={pending}>
       <SystemFileBody key={systemFileScopeKey(selectedOrg?.id, id)} id={id} />
     </Suspense>
   )
@@ -130,12 +141,13 @@ function SystemFileBody({ id }: { id: string }) {
   const file = useSystemFile(id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
-  const changes = useSystemChanges(id)
-  const retirement = useRetirement(id)
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
-  const ap = useAutopilot(id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
+  // Only start the auxiliary readers once the selected system has been confirmed.
+  const changes = useSystemChanges(system?.id)
+  const retirement = useRetirement(system?.id)
+  const ap = useAutopilot(system?.id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
   const env = useEnvironmentalImpact(selectedOrg?.id, id)
   const failures = (gate?.checks ?? []).filter((check) => checkCell(check) === 'fails')
@@ -160,15 +172,27 @@ function SystemFileBody({ id }: { id: string }) {
   const [railOpen, setRailOpen] = useState(false)
   const isNarrow = useMediaQuery('(max-width: 1024px)')
 
+  useEffect(() => {
+    if (!gateSystemId || urlStage !== 'assess' || tab !== 'file') return
+    const anchor = window.location.hash.slice(1)
+    if (anchor.startsWith('check-')) document.getElementById(anchor)?.focus()
+  }, [gateSystemId, tab, urlStage])
+
   // An evaluation page links here with #target when the model is not connected yet.
   useEffect(() => {
     if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
+    if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
     if (window.location.hash === '#operate') {
       setPicked('operate')
       const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
       setPanel({ kind: 'monitoring', findingId })
     }
   }, [])
+
+  // The Autopilot section is mounted only after the system file has loaded.
+  useEffect(() => {
+    if (!loading && window.location.hash === '#autopilot') document.getElementById('autopilot')?.focus()
+  }, [loading])
 
   // The legacy pages read the system from the URL or the context.
   useEffect(() => {
@@ -329,6 +353,12 @@ function SystemFileBody({ id }: { id: string }) {
         <div className="fm-sf-verdict" data-verdict={gate?.verdict ?? 'unavailable'}>
           <i aria-hidden />{verdict?.label ?? 'Release status unavailable'}
         </div>
+        {gate && (
+          <p className="fm-sf-context">
+            <strong>{retired ? 'Retired · Historical checks' : releaseSummary(gate, status)}</strong>
+            <br />{gate.proven} proven by evidence · {gate.attested} attested by people
+          </p>
+        )}
         <h2>{lead ? (lead.key === 'fairness' ? 'Fairness check failed' : lead.label) : gate ? 'Release readiness' : 'Release gate unavailable'}</h2>
         {lead ? (
           <>
@@ -357,7 +387,7 @@ function SystemFileBody({ id }: { id: string }) {
           {gate && visibleChecks.length > 0 ? (
             <ul>
               {visibleChecks.map((check) => <li key={check.key}><span>{check.label}</span>
-                <span className="fm-sf-check-state" data-state={checkCell(check)}>{CHECK_STATE[checkCell(check)]}</span></li>)}
+                <span className="fm-sf-check-state" data-state={checkCell(check)}>{checkStatus(check)}</span></li>)}
             </ul>
           ) : <p className="fm-sf-context">Check results are unavailable for this system.</p>}
         </div>
@@ -451,7 +481,7 @@ function SystemFileBody({ id }: { id: string }) {
               </Text>
             ) : <Text type="body">None run</Text>}
           </MetadataListItem>
-          <MetadataListItem label="Monitoring"><Text type="body">{monitoringRuns.length ? `${monitoringRuns[0].allChecksPass === false ? 'Drifting' : 'Stable'} on ${when(monitoringRuns[0].createdAt)}` : 'None recorded'}</Text></MetadataListItem>
+          <MetadataListItem label="Monitoring"><Text type="body">{monitoringRuns.length ? `${snapshotStatus(monitoringRuns[0].driftStatus, monitoringRuns[0].allChecksPass)} on ${when(monitoringRuns[0].createdAt)}` : 'None recorded'}</Text></MetadataListItem>
           <MetadataListItem label="Live runs">
             {file.liveRuns?.lastRunAt
               ? <Link onClick={() => setPanel({ kind: 'watch' })}>{`${file.liveRuns.week.runs.toLocaleString()} this week, last run ${when(file.liveRuns.lastRunAt)}`}</Link>
@@ -619,7 +649,7 @@ function SystemFileBody({ id }: { id: string }) {
         <section className="fm-card" aria-labelledby="sf-operate">
           <VStack gap={3}>
             <Heading level={2} id="sf-operate">Monitoring</Heading>
-            <Text type="body" color="secondary">{monitoringRuns.length ? `${stageNote.operate} recorded, latest ${when(monitoringRuns[0].createdAt)}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
+            <Text type="body" color="secondary">{monitoringRuns.length ? `${stageNote.operate} recorded, latest ${when(monitoringRuns[0].createdAt)}. ${snapshotStatus(monitoringRuns[0].driftStatus, monitoringRuns[0].allChecksPass)}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
             <HStack gap={2} wrap="wrap">
               <Button label="Record a monitoring snapshot" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'monitoring' })} />
               <Button label="Monitoring and live runs" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'watch' })} />
@@ -639,13 +669,13 @@ function SystemFileBody({ id }: { id: string }) {
                 {visibleChecks.map((c) => {
                   const cell = checkCell(c)
                   return (
-                    <li key={c.key} className="fm-sf-check" data-state={cell}>
+                    <li key={c.key} id={`check-${c.key}`} tabIndex={-1} className="fm-sf-check" data-state={cell}>
                       <div>
                         <h3>{c.label}</h3>
                         {c.evidenceClass && <p>{classLabel(c.evidenceClass)}{c.stale ? ' · Out of date' : ''}</p>}
                         {(c.evidenceId || cell === 'fails') && <CheckEvidenceLinks systemId={gateSystemId} check={c} failed={cell === 'fails'} showRecordId={false} />}
                       </div>
-                      <span className="fm-sf-check-state" data-state={cell}>{CHECK_STATE[cell]}</span>
+                      <span className="fm-sf-check-state" data-state={cell}>{checkStatus(c)}</span>
                       {c.key === 'human_oversight' && reasons && (
                         <div className="fm-sf-check-more">
                           <ReasonStack held={Number(reasons.reasonHeld ?? 0)} notHeld={Number(reasons.reasonTested ?? 0) - Number(reasons.reasonHeld ?? 0)}
@@ -791,7 +821,7 @@ function SystemFileBody({ id }: { id: string }) {
             <HStack gap={2} wrap="wrap">
             <Button label="Run a fairness test" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'fairness' })} />
             <Button label="Stored analyses" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'analyses' })} />
-            <Button label="Open plan" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}/plan`} />
+            <Button label="System setup" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}/plan`} />
             <Button label="Run an evaluation" variant="secondary" size="sm" onClick={() => open('/evaluations')} />
             <Button label="Frameworks" variant="secondary" size="sm" href="/frameworks" />
             <Button label="Runs" variant="secondary" size="sm" href="/runs" />
@@ -820,11 +850,10 @@ function SystemFileBody({ id }: { id: string }) {
         </VStack>
       </section>
 
-      <section className="fm-card fm-sf-embed" aria-label="Autopilot" hidden={stage !== 'assess'}>
+      <section className="fm-card fm-sf-embed" id="autopilot" tabIndex={-1} aria-label="Autopilot" hidden={stage !== 'assess'}>
         <AutopilotCard
-          systemId={id}
-          reloadKey={`${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}`}
-          onChanged={() => { void refresh(); void ap.reload() }}
+          ap={ap}
+          onChanged={refresh}
           onPersonStep={(step) => {
             if (step.action === 'attest') return isAttestable(step.check) && setPanel({ kind: 'attest', check: step.check })
             if (step.action === 'request_release') return requestRelease()

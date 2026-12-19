@@ -175,7 +175,7 @@ function ClauseView() {
           {READINESS_ORDER.map((r) => (
             <div key={r} className={`fx-sbox r-${r}`}>
               <b>{readiness[r]}</b>
-              <span>{r === 'met' ? 'Met, by evidence or attestation' : r === 'attention' ? 'Need attention: failing or out of date' : READINESS_LABEL[r]}</span>
+              <span>{r === 'met' ? `Met · ${readiness.proven} proven, ${readiness.attested} attested` : r === 'attention' ? 'Need attention: failing or out of date' : READINESS_LABEL[r]}</span>
             </div>
           ))}
         </div>
@@ -216,7 +216,7 @@ function ClauseView() {
                     <tr key={sys.id}>
                       <td><Link href={`/systems/${encodeURIComponent(sys.id)}`}>{sys.name}</Link></td>
                       <td>{sys.riskTier}</td>
-                      <td style={{ minWidth: 320 }}><span className="fx-counts" style={{ marginTop: 0 }}><span><b>{c.met} of {allReqs.length}</b> met</span><span>{c.progress} in progress</span>{c.attention > 0 && <span className="warn">{c.attention} need attention</span>}<span>{c.notstarted} not started</span></span></td>
+                      <td style={{ minWidth: 320 }}><span className="fx-counts" style={{ marginTop: 0 }}><span><b>{c.met} of {allReqs.length - c.excluded}</b> met</span><span>{c.excluded} excluded</span><span>{c.progress} in progress</span>{c.attention > 0 && <span className="warn">{c.attention} need attention</span>}<span>{c.notstarted} not started</span></span></td>
                     </tr>
                   )
                 })}

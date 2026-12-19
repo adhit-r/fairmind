@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -47,6 +46,7 @@ from src.application.services.evidence_pack_service import (
     token_matches,
 )
 from src.application.services.governance_assurance_service import GovernanceAssuranceService, OrgMembership
+from src.application.services.policy_export_service import PolicyExportError
 
 router = APIRouter(tags=["evidence-packs"], dependencies=[Depends(_enforce_org_scope)])
 public_router = APIRouter(tags=["evidence-packs-public"])
@@ -118,22 +118,35 @@ def create_pack(
             raise HTTPException(status_code=404, detail="AI system not found")
         systems.append({"id": system.id, "name": system.name, "riskTier": system.risk_tier, "gate": _gate_payload(db, system_id, system.risk_tier)})
     frameworks = list(dict.fromkeys(body.frameworks))
-    manifest = build_manifest(db, org_id=str(org_id), title=body.title.strip(), frameworks=frameworks, systems=systems, created_by=_authenticated_actor(current_user))
+    try:
+        manifest = build_manifest(db, org_id=str(org_id), title=body.title.strip(), frameworks=frameworks, systems=systems, created_by=_authenticated_actor(current_user))
+    except PolicyExportError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    pack_id = insert_pack(db, org_id, system_ids, manifest)
+    db.commit()
+    return _summary(_pack_row(db, pack_id, org_id))
+
+
+def insert_pack(
+    db: Session, org_id: str, system_ids: List[str], manifest: Dict[str, Any], *, share: Optional[Dict[str, str]] = None
+) -> str:
+    """The caller commits the pack and any associated delivery together."""
     pack_id = str(uuid.uuid4())
     db.execute(
         text(
-            "INSERT INTO governance_evidence_packs (id, org_id, title, frameworks_json, system_ids_json, manifest_json, manifest_hash, created_by, created_at) "
-            "VALUES (:id, :org_id, :title, :frameworks, :system_ids, :manifest, :hash, :created_by, :created_at)"
+            "INSERT INTO governance_evidence_packs (id, org_id, title, frameworks_json, system_ids_json, manifest_json, manifest_hash, "
+            "created_by, created_at, share_token_hash, share_expires_at) "
+            "VALUES (:id, :org_id, :title, :frameworks, :system_ids, :manifest, :hash, :created_by, :created_at, :token_hash, :expiry)"
         ),
         {
-            "id": pack_id, "org_id": org_id, "title": manifest["title"], "frameworks": json.dumps(frameworks), "system_ids": json.dumps(system_ids),
+            "id": pack_id, "org_id": org_id, "title": manifest["title"], "frameworks": json.dumps(manifest["frameworks"]), "system_ids": json.dumps(system_ids),
             # stored as the canonical text so the hash is always recomputable from the column
             "manifest": canonical_bytes(manifest).decode(), "hash": manifest_digest(manifest), "created_by": manifest["createdBy"],
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": manifest["createdAt"], "token_hash": share["hash"] if share else None,
+            "expiry": share["expiresAt"] if share else None,
         },
     )
-    db.commit()
-    return _summary(_pack_row(db, pack_id, org_id))
+    return pack_id
 
 
 @router.get("/packs")
@@ -169,11 +182,28 @@ def download_pack(
     return Response(body, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="inspection-pack-{row[0]}.json"'})
 
 
+def ensure_report_link_available(db: Session, org_id: str, report_id: str, replacing: str = "") -> None:
+    # Serialize competing clicks on the same version. A one-time token cannot be replayed.
+    db.execute(text("SELECT id FROM governance_audit_reports WHERE id = :id FOR UPDATE"), {"id": report_id})
+    links = db.execute(text(
+        "SELECT p.share_expires_at FROM report_deliveries d JOIN governance_evidence_packs p "
+        "ON p.id = d.pack_id AND p.org_id = d.org_id WHERE d.org_id = :org AND d.report_id = :report "
+        "AND d.channel = 'auditor_pack' AND p.share_token_hash IS NOT NULL AND p.id <> :replacing"
+    ), {"org": org_id, "report": report_id, "replacing": replacing})
+    if any(not is_expired(expiry) for expiry in links.scalars()):
+        raise HTTPException(status_code=409, detail="This version already has an active link. Open its pack to manage the link.")
+
+
 @router.post("/packs/{pack_id}/share")
 def share_pack(pack_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     org_id = _caller_org(http)
     _pack_row(db, pack_id, org_id)
     _require_org_mutator(db, org_id, current_user)
+    report_id = db.execute(text(
+        "SELECT report_id FROM report_deliveries WHERE org_id = :org AND pack_id = :pack AND channel = 'auditor_pack'"
+    ), {"org": org_id, "pack": pack_id}).scalar()
+    if report_id:
+        ensure_report_link_available(db, org_id, report_id, replacing=pack_id)
     share = new_share_token()
     db.execute(
         text("UPDATE governance_evidence_packs SET share_token_hash = :h, share_expires_at = :e WHERE id = :id"),

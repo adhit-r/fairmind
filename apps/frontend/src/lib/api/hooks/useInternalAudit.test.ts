@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 
 import { apiClient } from '../api-client'
-import { blockingConflict, type Conflict, canConclude, warningFor, canIssue, concludeCheck, createAudit, needsOverride, uploadPlan, type AreaView, type AuditView } from './useInternalAudit'
+import { acceptArea, canAcceptArea, blockingConflict, type Conflict, canConclude, warningFor, canIssue, concludeCheck, createAudit, needsOverride, uploadPlan, type AreaView, type AuditView } from './useInternalAudit'
 
 const area = (over: Partial<AreaView['area']> = {}) => ({ auditorId: 'u1', status: 'fieldwork', auditStatus: 'fieldwork', ...over }) as AreaView['area']
 
@@ -11,6 +11,27 @@ test('only the area auditor concludes, and only in fieldwork', () => {
   assert.equal(canConclude(area(), 'u2'), false)
   assert.equal(canConclude(area({ status: 'sent_to_lead' }), 'u1'), false)
   assert.equal(canConclude(area(), undefined), false)
+})
+
+test('only the lead accepts a submitted area during fieldwork', () => {
+  const submitted = area({ leadAuditorId: 'lead', status: 'sent_to_lead' })
+  assert.equal(canAcceptArea(submitted, 'lead'), true)
+  assert.equal(canAcceptArea(submitted, 'u1'), false)
+  assert.equal(canAcceptArea(submitted, undefined), false)
+  assert.equal(canAcceptArea({ ...submitted, status: 'accepted' }, 'lead'), false)
+  assert.equal(canAcceptArea({ ...submitted, status: 'fieldwork' }, 'lead'), false)
+  assert.equal(canAcceptArea({ ...submitted, auditStatus: 'issued' }, 'lead'), false)
+})
+
+test('acceptance targets only the selected area in this organisation', async () => {
+  const post = mock.method(apiClient, 'post', async () => ({ success: true, data: { id: 'area B', status: 'accepted' } }))
+  try {
+    await acceptArea('org-1', 'area B')
+    assert.equal(post.mock.calls.length, 1)
+    assert.equal((post.mock.calls[0].arguments as unknown as [string])[0], '/api/v1/ai-governance/internal-audits/areas/area%20B/accept?org_id=org-1')
+  } finally {
+    post.mock.restore()
+  }
 })
 
 test('only blocking conflicts are blocking; unverifiable is a warning', () => {

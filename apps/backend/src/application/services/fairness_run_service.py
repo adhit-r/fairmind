@@ -506,6 +506,22 @@ def psi(expected_counts: List[int], actual_counts: List[int]) -> Optional[float]
     return float(np.sum((a - e) * np.log(a / e)))
 
 
+def monitoring_drift_status(attributes: List[Dict[str, Any]]) -> str:
+    """Report baseline comparisons separately from the current snapshot's disparity check.
+
+    A failed comparison stands even if another attribute has incomplete coverage.
+    Historical snapshots may predate some of these measurements.
+    """
+    complete = bool(attributes)
+    for attr in attributes:
+        checks = attr.get("checks") or {}
+        if any(checks.get(key) is False for key in ("selection_rate_stable", "score_stable", "impact_ratio_stable")):
+            return "drifting"
+        if checks.get("selection_rate_stable") is not True or checks.get("impact_ratio_stable") is not True:
+            complete = False
+    return "stable" if complete else "unknown"
+
+
 def run_monitoring(
     data: bytes,
     *,
@@ -555,7 +571,15 @@ def run_monitoring(
         ratio = large_group_ratio({"selection_rates": rates, "groups": sizes})
         base = base_attrs.get(attribute) or {}
         base_ratio = large_group_ratio(base) if base.get("selection_rates") and base.get("groups") else None
+        # Comparing ratios over different populations can hide a missing or newly arrived group.
+        comparable = rates.keys() == base_rates.keys() and all(
+            (count >= MIN_GROUP_SIZE) == (base.get("groups", {}).get(group, 0) >= MIN_GROUP_SIZE)
+            for group, count in sizes.items()
+        )
+        ratio_change = round(abs(ratio - base_ratio), 6) if comparable and ratio is not None and base_ratio is not None else None
         checks = {"disparate_impact": bool(di_ratio >= DI_THRESHOLD)}
+        if ratio_change is not None:
+            checks["impact_ratio_stable"] = ratio_change < RATE_DRIFT_THRESHOLD
         if drift:
             checks["selection_rate_stable"] = bool(max(drift.values()) < RATE_DRIFT_THRESHOLD)  # EV-FAI-07 alerts on a change of 0.05 or more
         if worst_psi is not None:
@@ -572,7 +596,7 @@ def run_monitoring(
                 "disparate_impact_ratio": di_ratio,
                 "impact_ratio": ratio,
                 "baseline_impact_ratio": base_ratio,
-                "impact_ratio_change": round(abs(ratio - base_ratio), 6) if ratio is not None and base_ratio is not None else None,
+                "impact_ratio_change": ratio_change,
                 "psi_by_group": psi_by_group,
                 "worst_psi": worst_psi,
                 "checks": checks,
@@ -589,6 +613,7 @@ def run_monitoring(
             "thresholds": {"disparate_impact_ratio": DI_THRESHOLD, "rate_drift": RATE_DRIFT_THRESHOLD, "psi_moderate": PSI_MODERATE, "psi_significant": PSI_SIGNIFICANT},
             "baseline": {"present": bool(baseline), "rows": (baseline or {}).get("rows")},
             "overall_psi": overall_psi,
+            "drift_status": monitoring_drift_status(per_attribute),
             "attributes": per_attribute,
             "all_checks_pass": bool(all_pass),
             "evidence_confidence": round(min(confidence, 1.0), 2),
@@ -861,6 +886,8 @@ def release_gate(
                 detail = {"all_checks_pass": status == "passed", "evaluationId": content.get("evaluationId")}
             elif key in ("fairness", "monitoring") and evidence_class in PROVEN_CLASSES and isinstance(content, dict):
                 detail = {"all_checks_pass": _fairness_run_passes(record), "rows": content.get("rows"), "attributes": [a.get("attribute") for a in content.get("attributes", [])]}
+                if key == "monitoring":
+                    detail["drift_status"] = monitoring_drift_status(content.get("attributes") or [])
                 if detail["all_checks_pass"] is False:
                     reasons.append("Measured fairness checks fail on at least one attribute" if key == "fairness" else "Latest monitoring snapshot shows drift or disparity outside thresholds")
                     if evidence_id:

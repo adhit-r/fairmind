@@ -103,7 +103,7 @@ export const usePlatformUsers = (enabled: boolean) =>
   useGet<PlatformUser[]>(enabled ? '/api/v1/auth/users' : null, (r) => r.users ?? [], EMPTY_USERS)
 
 export const usePendingAccessRequests = (enabled: boolean) =>
-  useGet<{ id: string }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
+  useGet<{ id: string; join: boolean }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
 
 export const PAGE_SIZE = 25
 /** Audit log filters; the endpoint applies them to the whole log. `since` is an ISO time. */

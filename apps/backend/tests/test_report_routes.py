@@ -45,11 +45,36 @@ def _exec(statement: str, **params) -> None:
 def test_readiness_mapping_matches_the_frameworks_page():
     # apps/frontend/src/app/(dashboard)/frameworks/parts.tsx READINESS_OF
     assert READINESS_OF == {
-        "proven": "met", "attested": "met", "excluded": "met",
+        "proven": "met", "attested": "met", "excluded": "excluded",
         "partial": "progress", "estimated": "progress", "planned": "progress", "atorg": "progress",
         "fails": "attention", "stale": "attention", "open": "notstarted", "none": "notstarted",
     }
     assert readiness("anything else") == "notstarted"
+
+
+def test_recent_pack_count_uses_the_frozen_evidence_in_each_manifest_shape():
+    from src.application.services.report_model_service import _pack_evidence_count
+
+    assert _pack_evidence_count(json.dumps({"systems": [{"evidence": [1, 2]}, {"evidence": [3]}]})) == 3
+    assert _pack_evidence_count({"approvedReport": {"data": {"evidence": [1]}}, "systems": []}) == 1
+    assert _pack_evidence_count({"evidence": [1, 2]}) == 2
+    assert _pack_evidence_count({}) == 0
+
+
+def test_inapplicable_requirements_are_neither_accomplishments_nor_open_work():
+    from types import SimpleNamespace
+
+    from src.application.services.report_model_service import readiness_section
+
+    estate = SimpleNamespace(in_scope=[{}], clauses=lambda _: [
+        {"cell": state} for state in ("excluded", "proven", "attested", "open", "stale")
+    ])
+    counts = readiness_section(estate)
+    assert counts["total"] == 4 and counts["met"] == 2 and counts["pct"] == 50
+    assert (counts["proven"], counts["attested"], counts["excluded"]) == (1, 1, 1)
+    estate.clauses = lambda _: [{"cell": "excluded"}]
+    counts = readiness_section(estate)
+    assert counts["total"] == counts["met"] == counts["pct"] == 0
 
 
 def test_executive_overview_counts_every_inheriting_system_against_the_plan_framework():
@@ -116,6 +141,7 @@ def test_tasks_risks_and_decisions_come_from_the_record():
     assert len(risk["risks"]) == 3
     assert sorted((h["chance"], h["impact"], h["count"]) for h in risk["heat"]) == [(3, 2, 1), (4, 3, 1)]  # closed risks leave the heat map
     assert risk["acceptanceWaiting"][0]["owner"] == "R. Iyer"
+    assert risk["acceptanceWaiting"][0]["systemId"] == loan
 
 
 def test_sealing_needs_mutation_rights_and_the_hash_covers_model_and_summary():
