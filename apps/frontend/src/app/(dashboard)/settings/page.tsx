@@ -821,14 +821,24 @@ function CiGate() {
           system: \${{ vars.FAIRMIND_SYSTEM_ID }}
           api-url: \${{ vars.FAIRMIND_API_URL }}
           api-key: \${{ secrets.FAIRMIND_API_KEY }}
-          # Pass on a conditional go, or fail until a person approves:
+          # For fresh fairness evidence, supply your CSV and column names
+          # predictions: artifacts/predictions.csv
+          # outcome: repaid
+          # prediction: approved
+          # attributes: gender,region
+          # Pass on a conditional go
           # allow-conditional: "true"
+          # Require a recorded approval
           # require-approval: "true"`
   return (
     <VStack gap={3}>
       <Heading level={3}>Gate releases in CI</Heading>
       <Text color="secondary">
-        Add this step to a GitHub workflow and the job fails unless the system&apos;s release gate says go. Set the repository variables and secret below.
+        Set the repository variables and secret below. This GitHub Action is read-only by default. It checks the current gate once and passes only on a go verdict, even if approval is pending.
+        Set <code>require-approval: &quot;true&quot;</code> to fail the job until a person approves the release. An approved conditional go then passes too.
+      </Text>
+      <Text color="secondary">
+        For fresh fairness evidence, set <code>predictions</code> and the column names below. The Action uploads the CSV, runs the test and fails if the gate does not use that result.
       </Text>
       {systems.length > 0 && (
         <Selector label="System" value={chosen} onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.name }))} />
