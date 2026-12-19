@@ -6,8 +6,7 @@ import os
 import logging
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.schema import AddConstraint
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from contextlib import contextmanager
 
 from config.migration_integrity import bind_postgresql_engine_search_path

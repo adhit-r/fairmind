@@ -261,6 +261,8 @@ class User(Base):
         primaryjoin="User.id == OrganizationMember.user_id",
         secondaryjoin="Organization.id == OrganizationMember.org_id",
         back_populates="users",
+        # Only OrganizationMember writes org_members, including role and inviter.
+        viewonly=True,
     )
 
 
@@ -379,6 +381,7 @@ class Organization(Base):
         primaryjoin="Organization.id == OrganizationMember.org_id",
         secondaryjoin="User.id == OrganizationMember.user_id",
         back_populates="organizations",
+        viewonly=True,
     )
 
 
