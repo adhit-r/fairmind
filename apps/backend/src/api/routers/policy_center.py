@@ -6,11 +6,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.routes import llm
 from api.routes.governance_assurance import _require_mutation, organization_membership
 from database.connection import get_db
+from database.governance_models import GovernanceAISystem
 from src.application.services.governance_assurance_service import (
     GovernanceAssuranceService,
     OrgMembership,
@@ -178,9 +180,12 @@ def policy_gate(
 @router.get("/gate/{system_id}/latest")
 def latest_policy_gate(
     system_id: str, membership: OrgMembership = Depends(organization_membership), db: Session = Depends(get_db)
-) -> dict:
-    """The latest stored evaluation for a system; reading it records nothing."""
-    return _found(PolicyService(db).latest_gate(membership.org_id, system_id), "System")
+) -> dict | None:
+    """Return the latest stored evaluation, or null if this system has no history."""
+    # A saved evaluation can outlive the system or its membership in this organization.
+    system = GovernanceAISystem.__table__.c
+    _found(db.scalar(select(system.id).where(system.org_id == membership.org_id, system.id == system_id)), "System")
+    return PolicyService(db).latest_gate(membership.org_id, system_id)
 
 
 @router.get("/{policy_id}")
