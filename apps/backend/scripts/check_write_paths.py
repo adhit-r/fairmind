@@ -3,9 +3,14 @@
 Usage: uv run python scripts/check_write_paths.py [--out-dir DIR] [--date YYYY-MM-DD]
 
 For each workflow it enumerates every simple path from the start step to each write step and
-reports whether an approval, exception or decide gate lies on the path before the write. A walk
-that repeats a cycle visits a superset of the steps of some simple path, so if every simple path
-is gated, every walk is too; simple paths are therefore enough. Without --out-dir it prints the
+reports whether the path is gated. A route to an external write is gated only if it leaves its
+last gate (ask, exception or decide) before the write by an approval edge (APPROVAL_LABELS); a
+route to an internal write is gated if any gate lies before the write. A walk that repeats a cycle
+contains some simple path to the same write, and that path's last gate exit is the walk's own
+unless the walk passes a later gate, so ungated walks show up as ungated simple paths.
+
+External writes are counted under two rules: the permission rule (classify()) and the flag rule
+(the workflow's externalWrite flag must also be true). Steps where they disagree are listed. Without --out-dir it prints the
 Markdown report; with it, writes <date>-write-path-check.{json,md} there.
 """
 
@@ -18,6 +23,10 @@ from pathlib import Path
 
 CATALOGUE = Path(__file__).resolve().parents[1] / "src/api/routers/pack_catalogue_data/catalogue.json"
 GATE_KINDS = {"ask", "exception", "decide"}
+# Every gate exit label in the catalogue that means "approved". The incident-response label
+# "further actions approved and handed to change management / rejected with reasons" mixes both
+# outcomes, so it is not one; it leads only to the internal evidence filing step.
+APPROVAL_LABELS = {"approved", "approved / approved with edits"}
 
 
 def classify(permission: str) -> str:
@@ -25,6 +34,10 @@ def classify(permission: str) -> str:
     if not permission.startswith("Write"):
         return "none"
     return "internal" if "FairMind" in permission else "external"
+
+
+def is_gated(path: dict, cls: str) -> bool:
+    return path["approved"] if cls == "external" else path["gated"]
 
 
 def check_workflow(wf: dict) -> dict:
@@ -49,6 +62,7 @@ def check_workflow(wf: dict) -> dict:
                     "route": [sid for sid, _ in route],
                     "labels": [lab for _, lab in route[1:]],
                     "gated": bool(gates),
+                    "approved": bool(gates) and exit_label in APPROVAL_LABELS,
                     "last_gate": route[gates[-1]][0] if gates else None,
                     "last_gate_exit": exit_label,
                 })
@@ -58,14 +72,16 @@ def check_workflow(wf: dict) -> dict:
                     walk(e["to"], route + [(e["to"], e["label"])], seen | {e["to"]})
 
         walk(start, [(start, None)], {start})
+        cls = classify(target["permission"])
         writes.append({
             "step": target["id"],
             "kind": target["kind"],
             "permission": target["permission"],
-            "class": classify(target["permission"]),
+            "class": cls,
+            "flag_class": "external" if cls == "external" and wf.get("externalWrite") else "internal",
             "runsWithoutApproval": target["runsWithoutApproval"],
             "paths": len(paths),
-            "ungated_paths": [p for p in paths if not p["gated"]],
+            "ungated_paths": [p for p in paths if not is_gated(p, cls)],
             "gated_exit_labels": sorted({p["last_gate_exit"] or "" for p in paths if p["gated"]}),
             "all_paths": paths,
         })
@@ -80,8 +96,21 @@ def check_workflow(wf: dict) -> dict:
 
 def derive_claims(results: list) -> dict:
     """Re-derive the AGENTVERIFY paper's numbers from the per-workflow results."""
-    ext = [(r["id"], w) for r in results for w in r["writes"] if w["class"] == "external"]
-    ungated_ext = [f"{wid}/{w['step']}" for wid, w in ext if w["ungated_paths"] or not w["paths"]]
+
+    def external(key: str) -> dict:
+        ext = [(r["id"], w) for r in results for w in r["writes"] if w[key] == "external"]
+        open_ = [
+            f"{wid}/{w['step']}"
+            for wid, w in ext
+            if not w["all_paths"] or not all(is_gated(p, "external") for p in w["all_paths"])
+        ]
+        return {
+            "external_write_steps": len(ext),
+            "external_write_workflows": len({wid for wid, _ in ext}),
+            "external_writes_all_paths_gated": len(ext) - len(open_),
+            "external_writes_with_ungated_path": open_,
+        }
+
     internal_routine = sorted(
         r["id"]
         for r in results
@@ -92,10 +121,21 @@ def derive_claims(results: list) -> dict:
         r["id"] for r in results if bool(r["externalWrite_flag"]) != any(w["class"] == "external" for w in r["writes"])
     )
     return {
-        "external_write_steps": len(ext),
-        "external_write_workflows": len({wid for wid, _ in ext}),
-        "external_writes_all_paths_gated": len(ext) - len(ungated_ext),
-        "external_writes_with_ungated_path": ungated_ext,
+        "permission_rule": external("class"),
+        "flag_rule": external("flag_class"),
+        "rule_disagreements": [
+            {
+                "workflow": r["id"],
+                "step": w["step"],
+                "permission": w["permission"],
+                "externalWrite_flag": r["externalWrite_flag"],
+                "permission_rule": w["class"],
+                "flag_rule": w["flag_class"],
+            }
+            for r in results
+            for w in r["writes"]
+            if w["class"] != w["flag_class"]
+        ],
         "workflows_with_ungated_internal_record_write_and_exception_gate": internal_routine,
         "workflows_where_externalWrite_flag_disagrees_with_steps": flag_mismatch,
     }
@@ -108,6 +148,7 @@ def run(workflows: list) -> dict:
         "workflows_checked": len(workflows),
         "steps_checked": sum(len(wf["steps"]) for wf in workflows),
         "gate_kinds": sorted(GATE_KINDS),
+        "approval_labels": sorted(APPROVAL_LABELS),
         "classification_rule": "Write* containing 'FairMind' = internal; other Write* = external; else none",
         "permission_classes": [{"permission": p, "class": classify(p), "steps": n} for p, n in sorted(perms.items())],
         "dangling_edges": [dict(d, workflow=r["id"]) for r in results for d in r["dangling_edges"]],
@@ -124,11 +165,10 @@ def to_markdown(report: dict, date: str) -> str:
     route = lambda p: " → ".join(  # noqa: E731
         sid if lab is None else f"[{lab}] {sid}" for sid, lab in zip(p["route"], [None] + p["labels"])
     )
-    derived = {
-        "external_write_steps": c["external_write_steps"],
-        "external_writes_all_paths_gated": c["external_writes_all_paths_gated"],
-        "internal_routine_workflows": len(c["workflows_with_ungated_internal_record_write_and_exception_gate"]),
-    }
+    routine = len(c["workflows_with_ungated_internal_record_write_and_exception_gate"])
+    rules = {"permission": c["permission_rule"], "flag": c["flag_rule"]}
+    derived = {k: {r: rules[r].get(k, routine) for r in rules} for k in PAPER}
+    mark = lambda k, v: "yes" if PAPER[k] == v else "**NO**"  # noqa: E731
     out = [
         f"# Write-path check of the pack catalogue ({date})",
         "",
@@ -141,7 +181,12 @@ def to_markdown(report: dict, date: str) -> str:
         "",
         "## Classification rule",
         "",
-        report["classification_rule"] + ".",
+        "Permission rule: " + report["classification_rule"] + ". Flag rule: external only if the permission "
+        "rule says external and the workflow's `externalWrite` is true; otherwise internal.",
+        "",
+        "Gating: a route to an external write is gated only if it leaves its last gate before the write by an "
+        f"approval edge ({', '.join(f'`{a}`' for a in report['approval_labels'])}); a route to an internal write "
+        "is gated if any gate lies before it.",
         "",
         "| Permission | Class | Steps |",
         "|---|---|---|",
@@ -149,17 +194,34 @@ def to_markdown(report: dict, date: str) -> str:
         "",
         "## Paper numbers",
         "",
-        "| Claim | Paper | Derived | Match |",
-        "|---|---|---|---|",
-        *[f"| {k} | {PAPER[k]} | {v} | {'yes' if PAPER[k] == v else '**NO**'} |" for k, v in derived.items()],
+        "| Claim | Paper | Permission rule | Match | Flag rule | Match |",
+        "|---|---|---|---|---|---|",
+        *[
+            f"| {k} | {PAPER[k]} | {v['permission']} | {mark(k, v['permission'])} | {v['flag']} | {mark(k, v['flag'])} |"
+            for k, v in derived.items()
+        ],
         "",
-        f"- External-write steps with an ungated path: {', '.join(c['external_writes_with_ungated_path']) or 'none'}",
+        *[
+            f"- External-write steps with an ungated path ({r} rule): "
+            f"{', '.join(rules[r]['external_writes_with_ungated_path']) or 'none'}"
+            for r in rules
+        ],
         f"- Workflows with an ungated internal record write and an exception gate: "
         f"{', '.join(c['workflows_with_ungated_internal_record_write_and_exception_gate']) or 'none'}",
         f"- Workflows whose `externalWrite` flag disagrees with their steps: "
         f"{', '.join(c['workflows_where_externalWrite_flag_disagrees_with_steps']) or 'none'}",
         "",
-        "## External-write steps",
+        "## Steps where the two rules disagree",
+        "",
+        "| Workflow | Step | Permission | externalWrite | Permission rule | Flag rule |",
+        "|---|---|---|---|---|---|",
+        *[
+            f"| {d['workflow']} | {d['step']} | {d['permission']} | {d['externalWrite_flag']} "
+            f"| {d['permission_rule']} | {d['flag_rule']} |"
+            for d in c["rule_disagreements"]
+        ],
+        "",
+        "## External-write steps (permission rule)",
         "",
         "| Workflow | Step | Permission | runsWithoutApproval | Paths | Ungated | Exit labels of last gate |",
         "|---|---|---|---|---|---|---|",

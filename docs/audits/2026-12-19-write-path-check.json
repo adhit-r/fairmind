@@ -6,6 +6,10 @@
   "decide",
   "exception"
  ],
+ "approval_labels": [
+  "approved",
+  "approved / approved with edits"
+ ],
  "classification_rule": "Write* containing 'FairMind' = internal; other Write* = external; else none",
  "permission_classes": [
   {
@@ -51,11 +55,63 @@
  ],
  "dangling_edges": [],
  "claims": {
-  "external_write_steps": 14,
-  "external_write_workflows": 14,
-  "external_writes_all_paths_gated": 13,
-  "external_writes_with_ungated_path": [
-   "ai_incident_response/act"
+  "permission_rule": {
+   "external_write_steps": 14,
+   "external_write_workflows": 14,
+   "external_writes_all_paths_gated": 13,
+   "external_writes_with_ungated_path": [
+    "ai_incident_response/act"
+   ]
+  },
+  "flag_rule": {
+   "external_write_steps": 9,
+   "external_write_workflows": 9,
+   "external_writes_all_paths_gated": 8,
+   "external_writes_with_ungated_path": [
+    "ai_incident_response/act"
+   ]
+  },
+  "rule_disagreements": [
+   {
+    "workflow": "ai_red_teaming_programme",
+    "step": "act",
+    "permission": "Write (scoped to the approved change)",
+    "externalWrite_flag": false,
+    "permission_rule": "external",
+    "flag_rule": "internal"
+   },
+   {
+    "workflow": "deepfake_impersonation_defence",
+    "step": "act",
+    "permission": "Write (scoped to the approved change)",
+    "externalWrite_flag": false,
+    "permission_rule": "external",
+    "flag_rule": "internal"
+   },
+   {
+    "workflow": "llm_output_handling_review",
+    "step": "act",
+    "permission": "Write (scoped to the approved change)",
+    "externalWrite_flag": false,
+    "permission_rule": "external",
+    "flag_rule": "internal"
+   },
+   {
+    "workflow": "inter_agent_trust_review",
+    "step": "act",
+    "permission": "Write (scoped to the approved change)",
+    "externalWrite_flag": false,
+    "permission_rule": "external",
+    "flag_rule": "internal"
+   },
+   {
+    "workflow": "agent_runaway_containment",
+    "step": "act",
+    "permission": "Write (scoped to the approved change)",
+    "externalWrite_flag": false,
+    "permission_rule": "external",
+    "flag_rule": "internal"
+   }
   ],
   "workflows_with_ungated_internal_record_write_and_exception_gate": [
    "agent_activity_monitoring",
@@ -90,6 +146,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -114,6 +171,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -124,6 +182,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -151,6 +210,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -171,6 +231,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -191,6 +252,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -215,6 +277,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -225,6 +288,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -252,6 +316,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -272,6 +337,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -292,6 +358,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -316,6 +383,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -326,6 +394,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -353,6 +422,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -373,6 +443,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -393,6 +464,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -417,6 +489,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -427,6 +500,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -454,6 +528,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -474,6 +549,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -494,6 +570,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -518,6 +595,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -528,6 +606,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -555,6 +634,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -575,6 +655,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -595,6 +676,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -619,6 +701,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -629,6 +712,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -656,6 +740,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -676,6 +761,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -696,6 +782,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -722,6 +809,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -732,6 +820,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -763,6 +852,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -785,6 +875,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -805,6 +896,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -829,6 +921,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -839,6 +932,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -866,6 +960,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -886,6 +981,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -906,6 +1002,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -924,6 +1021,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -947,6 +1045,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -967,6 +1066,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -977,6 +1077,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -997,6 +1098,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -1023,6 +1125,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -1045,6 +1148,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -1065,6 +1169,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1085,6 +1190,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -1103,6 +1209,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -1126,6 +1233,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -1146,6 +1254,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -1156,6 +1265,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -1176,6 +1286,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -1202,6 +1313,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -1224,6 +1336,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -1244,6 +1357,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1264,6 +1378,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -1288,6 +1403,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -1298,6 +1414,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -1325,6 +1442,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -1345,6 +1463,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1365,6 +1484,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Records only what the human wrote",
      "paths": 1,
      "ungated_paths": [],
@@ -1389,6 +1509,7 @@
         "conclusions written by the human"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "conclusions written by the human"
       }
@@ -1399,6 +1520,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 1,
      "ungated_paths": [],
@@ -1425,6 +1547,7 @@
         null
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "conclusions written by the human"
       }
@@ -1445,6 +1568,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -1469,6 +1593,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -1479,6 +1604,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -1506,6 +1632,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -1526,6 +1653,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1546,6 +1674,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -1564,6 +1693,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -1587,6 +1717,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -1607,6 +1738,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -1617,6 +1749,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -1637,6 +1770,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -1663,6 +1797,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -1685,6 +1820,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -1705,6 +1841,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1725,6 +1862,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -1749,6 +1887,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -1759,6 +1898,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -1786,6 +1926,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -1806,6 +1947,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1826,6 +1968,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -1850,6 +1993,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -1860,6 +2004,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -1887,6 +2032,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -1907,6 +2053,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -1927,6 +2074,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -1951,6 +2099,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -1961,6 +2110,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -1988,6 +2138,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2008,6 +2159,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -2028,6 +2180,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2052,6 +2205,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2062,6 +2216,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2089,6 +2244,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2109,6 +2265,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2129,6 +2286,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2153,6 +2311,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2163,6 +2322,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2190,6 +2350,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2210,6 +2371,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2230,6 +2392,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2254,6 +2417,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2264,6 +2428,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2291,6 +2456,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2311,6 +2477,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2331,6 +2498,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2355,6 +2523,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2365,6 +2534,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2392,6 +2562,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2412,6 +2583,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2432,6 +2604,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2456,6 +2629,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2466,6 +2640,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2493,6 +2668,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2513,6 +2689,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2533,6 +2710,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2557,6 +2735,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2567,6 +2746,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2594,6 +2774,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2614,6 +2795,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2634,6 +2816,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2658,6 +2841,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2668,6 +2852,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2695,6 +2880,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2715,6 +2901,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -2735,6 +2922,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2761,6 +2949,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2771,6 +2960,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2802,6 +2992,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2824,6 +3015,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -2844,6 +3036,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2868,6 +3061,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2878,6 +3072,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -2905,6 +3100,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -2925,6 +3121,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -2945,6 +3142,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -2969,6 +3167,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -2979,6 +3178,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3006,6 +3206,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3026,6 +3227,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3046,6 +3248,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3070,6 +3273,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3080,6 +3284,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3107,6 +3312,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3127,6 +3333,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3147,6 +3354,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3171,6 +3379,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3181,6 +3390,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3208,6 +3418,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3228,6 +3439,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3248,6 +3460,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3272,6 +3485,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3282,6 +3496,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3309,6 +3524,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3329,6 +3545,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3349,6 +3566,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3373,6 +3591,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3383,6 +3602,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3410,6 +3630,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3430,6 +3651,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3450,6 +3672,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -3468,6 +3691,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -3491,6 +3715,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -3511,6 +3736,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -3521,6 +3747,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -3541,6 +3768,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -3567,6 +3795,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -3589,6 +3818,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -3609,6 +3839,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3629,6 +3860,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3655,6 +3887,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3665,6 +3898,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3696,6 +3930,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3718,6 +3953,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3738,6 +3974,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -3762,6 +3999,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -3772,6 +4010,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -3799,6 +4038,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -3819,6 +4059,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -3839,6 +4080,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -3857,6 +4099,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -3880,6 +4123,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -3900,6 +4144,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -3910,6 +4155,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -3930,6 +4176,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -3956,6 +4203,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -3978,6 +4226,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -3998,6 +4247,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4018,6 +4268,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4042,6 +4293,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4052,6 +4304,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4079,6 +4332,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4099,6 +4353,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4119,6 +4374,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -4137,6 +4393,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -4160,6 +4417,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -4180,6 +4438,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -4190,6 +4449,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -4210,6 +4470,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -4236,6 +4497,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -4258,6 +4520,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -4278,6 +4541,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4298,6 +4562,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4322,6 +4587,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4332,6 +4598,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4359,6 +4626,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4379,6 +4647,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4399,6 +4668,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4427,6 +4697,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4437,6 +4708,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4470,6 +4742,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4494,6 +4767,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4514,6 +4788,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4538,6 +4813,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4548,6 +4824,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4575,6 +4852,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4595,6 +4873,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -4615,6 +4894,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4639,6 +4919,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4649,6 +4930,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4676,6 +4958,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4696,6 +4979,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4716,6 +5000,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -4734,6 +5019,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -4757,6 +5043,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -4777,6 +5064,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -4787,6 +5075,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -4807,6 +5096,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -4833,6 +5123,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -4855,6 +5146,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -4875,6 +5167,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -4895,6 +5188,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -4919,6 +5213,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -4929,6 +5224,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -4956,6 +5252,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -4976,6 +5273,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -4996,6 +5294,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5020,6 +5319,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5030,6 +5330,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5057,6 +5358,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5077,6 +5379,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5097,6 +5400,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -5115,6 +5419,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -5138,6 +5443,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -5158,6 +5464,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -5168,6 +5475,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -5188,6 +5496,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -5214,6 +5523,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -5236,6 +5546,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -5256,6 +5567,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5276,6 +5588,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5300,6 +5613,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5310,6 +5624,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5337,6 +5652,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5357,6 +5673,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5377,6 +5694,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, pre-approved containment playbook only",
      "paths": 1,
      "ungated_paths": [
@@ -5397,6 +5715,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -5420,6 +5739,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -5430,6 +5750,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 1,
      "ungated_paths": [],
@@ -5460,6 +5781,7 @@
         "further actions approved and handed to change management / rejected with reasons"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "further actions approved and handed to change management / rejected with reasons"
       }
@@ -5480,6 +5802,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5506,6 +5829,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5516,6 +5840,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5547,6 +5872,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5569,6 +5895,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5589,6 +5916,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5613,6 +5941,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5623,6 +5952,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5650,6 +5980,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5670,6 +6001,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5690,6 +6022,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5716,6 +6049,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5726,6 +6060,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5757,6 +6092,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5779,6 +6115,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5799,6 +6136,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5823,6 +6161,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5833,6 +6172,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5860,6 +6200,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5880,6 +6221,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -5900,6 +6242,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -5924,6 +6267,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -5934,6 +6278,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -5961,6 +6306,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -5981,6 +6327,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6001,6 +6348,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6025,6 +6373,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6035,6 +6384,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6062,6 +6412,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6082,6 +6433,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6102,6 +6454,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6126,6 +6479,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6136,6 +6490,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6163,6 +6518,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6183,6 +6539,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6203,6 +6560,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Records only what the human wrote",
      "paths": 1,
      "ungated_paths": [],
@@ -6227,6 +6585,7 @@
         "conclusions written by the human"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "conclusions written by the human"
       }
@@ -6237,6 +6596,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 1,
      "ungated_paths": [],
@@ -6263,6 +6623,7 @@
         null
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "conclusions written by the human"
       }
@@ -6283,6 +6644,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6307,6 +6669,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6317,6 +6680,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6344,6 +6708,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6364,6 +6729,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6384,6 +6750,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6408,6 +6775,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6418,6 +6786,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6445,6 +6814,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6465,6 +6835,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6485,6 +6856,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6509,6 +6881,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6519,6 +6892,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6546,6 +6920,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6566,6 +6941,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6586,6 +6962,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6610,6 +6987,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6620,6 +6998,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6647,6 +7026,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6667,6 +7047,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -6687,6 +7068,7 @@
      "kind": "act",
      "permission": "Write (external, scoped to approved change, time-bound)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6713,6 +7095,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6723,6 +7106,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6754,6 +7138,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6776,6 +7161,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -6796,6 +7182,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6820,6 +7207,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6830,6 +7218,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6857,6 +7246,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6877,6 +7267,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6897,6 +7288,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -6921,6 +7313,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -6931,6 +7324,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -6958,6 +7352,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -6978,6 +7373,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -6998,6 +7394,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7022,6 +7419,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7032,6 +7430,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7059,6 +7458,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7079,6 +7479,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7099,6 +7500,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7123,6 +7525,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7133,6 +7536,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7160,6 +7564,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7180,6 +7585,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7200,6 +7606,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7224,6 +7631,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7234,6 +7642,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7261,6 +7670,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7281,6 +7691,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7301,6 +7712,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7325,6 +7737,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7335,6 +7748,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7362,6 +7776,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7382,6 +7797,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7402,6 +7818,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7426,6 +7843,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7436,6 +7854,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7463,6 +7882,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7483,6 +7903,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7503,6 +7924,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7527,6 +7949,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7537,6 +7960,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7564,6 +7988,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7584,6 +8009,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7604,6 +8030,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7628,6 +8055,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7638,6 +8066,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7665,6 +8094,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7685,6 +8115,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7705,6 +8136,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7729,6 +8161,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7739,6 +8172,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7766,6 +8200,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7786,6 +8221,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7806,6 +8242,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7830,6 +8267,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7840,6 +8278,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7867,6 +8306,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7887,6 +8327,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -7907,6 +8348,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -7931,6 +8373,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -7941,6 +8384,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -7968,6 +8412,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -7988,6 +8433,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8008,6 +8454,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8032,6 +8479,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8042,6 +8490,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8069,6 +8518,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8089,6 +8539,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8109,6 +8560,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8133,6 +8585,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8143,6 +8596,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8170,6 +8624,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8190,6 +8645,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -8210,6 +8666,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes for routine internal records; exceptions only after review",
      "paths": 2,
      "ungated_paths": [
@@ -8228,6 +8685,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -8251,6 +8709,7 @@
         "routine"
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -8271,6 +8730,7 @@
         "approved"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       }
@@ -8281,6 +8741,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 3,
      "ungated_paths": [
@@ -8301,6 +8762,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       }
@@ -8327,6 +8789,7 @@
         null
        ],
        "gated": false,
+       "approved": false,
        "last_gate": null,
        "last_gate_exit": null
       },
@@ -8349,6 +8812,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved"
       },
@@ -8369,6 +8833,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8389,6 +8854,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8413,6 +8879,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8423,6 +8890,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8450,6 +8918,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8470,6 +8939,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8490,6 +8960,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8514,6 +8985,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8524,6 +8996,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8551,6 +9024,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8571,6 +9045,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8591,6 +9066,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8615,6 +9091,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8625,6 +9102,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8652,6 +9130,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8672,6 +9151,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8692,6 +9172,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8716,6 +9197,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8726,6 +9208,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8753,6 +9236,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8773,6 +9257,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8793,6 +9278,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8817,6 +9303,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8827,6 +9314,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8854,6 +9342,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8874,6 +9363,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8894,6 +9384,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -8918,6 +9409,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -8928,6 +9420,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -8955,6 +9448,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -8975,6 +9469,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -8995,6 +9490,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9019,6 +9515,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9029,6 +9526,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9056,6 +9554,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9076,6 +9575,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -9096,6 +9596,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9120,6 +9621,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9130,6 +9632,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9157,6 +9660,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9177,6 +9681,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -9197,6 +9702,7 @@
      "kind": "act",
      "permission": "Write (FairMind records only)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9221,6 +9727,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9231,6 +9738,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9258,6 +9766,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9278,6 +9787,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -9298,6 +9808,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9322,6 +9833,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9332,6 +9844,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9359,6 +9872,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9379,6 +9893,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -9399,6 +9914,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9423,6 +9939,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9433,6 +9950,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9460,6 +9978,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9480,6 +9999,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -9500,6 +10020,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9524,6 +10045,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9534,6 +10056,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9561,6 +10084,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9581,6 +10105,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }
@@ -9601,6 +10126,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9625,6 +10151,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9635,6 +10162,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9662,6 +10190,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9682,6 +10211,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -9702,6 +10232,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9726,6 +10257,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9736,6 +10268,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9763,6 +10296,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9783,6 +10317,7 @@
         "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded / risk accepted as-is: justification and approver recorded"
       }
@@ -9803,6 +10338,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9829,6 +10365,7 @@
         "approved / approved with edits"
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       }
@@ -9839,6 +10376,7 @@
      "kind": "file",
      "permission": "Write (FairMind evidence store)",
      "class": "internal",
+     "flag_class": "internal",
      "runsWithoutApproval": "Yes",
      "paths": 2,
      "ungated_paths": [],
@@ -9870,6 +10408,7 @@
         null
        ],
        "gated": true,
+       "approved": true,
        "last_gate": "ask",
        "last_gate_exit": "approved / approved with edits"
       },
@@ -9892,6 +10431,7 @@
         "rejected: reasons recorded"
        ],
        "gated": true,
+       "approved": false,
        "last_gate": "ask",
        "last_gate_exit": "rejected: reasons recorded"
       }

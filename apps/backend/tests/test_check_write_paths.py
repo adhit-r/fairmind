@@ -59,6 +59,38 @@ def test_cycle_terminates_and_stays_gated():
     assert w["paths"] == 1 and not w["ungated_paths"]
 
 
+def test_rejected_exit_to_write_is_ungated():
+    wf = {"id": "w", "steps": [
+        step("t", "trigger", [("ask", None)]),
+        step("ask", "ask", [("act", "approved"), ("cleanup", "rejected: reasons recorded")]),
+        step("cleanup", "act", [], EXT),
+        step("act", "act", [], EXT),
+    ]}
+    r = cwp.check_workflow(wf)
+    by_step = {w["step"]: w for w in r["writes"]}
+    assert not by_step["act"]["ungated_paths"]
+    (p,) = by_step["cleanup"]["ungated_paths"]
+    assert p["gated"] and not p["approved"] and p["last_gate_exit"] == "rejected: reasons recorded"
+    assert cwp.derive_claims([r])["permission_rule"]["external_writes_with_ungated_path"] == ["w/cleanup"]
+
+
+def test_permission_and_flag_rules_disagree():
+    steps = [
+        step("t", "trigger", [("ask", None)]),
+        step("ask", "ask", [("act", "approved")]),
+        step("act", "act", [], "Write (scoped to the approved change)"),
+    ]
+    flagged = cwp.check_workflow({"id": "a", "externalWrite": True, "steps": steps})
+    unflagged = cwp.check_workflow({"id": "b", "externalWrite": False, "steps": steps})
+    c = cwp.derive_claims([flagged, unflagged])
+    assert c["permission_rule"]["external_write_steps"] == 2
+    assert c["flag_rule"]["external_write_steps"] == 1
+    assert c["rule_disagreements"] == [{
+        "workflow": "b", "step": "act", "permission": "Write (scoped to the approved change)",
+        "externalWrite_flag": False, "permission_rule": "external", "flag_rule": "internal",
+    }]
+
+
 def test_write_before_gate_is_ungated():
     wf = {"id": "w", "steps": [
         step("t", "trigger", [("act", None)]),
@@ -76,7 +108,7 @@ def test_dangling_edge_flagged_and_unreachable_write_has_no_paths():
     r = cwp.check_workflow(wf)
     assert r["dangling_edges"] == [{"from": "t", "to": "gone", "label": None}]
     assert r["writes"][0]["paths"] == 0
-    assert cwp.derive_claims([r])["external_writes_with_ungated_path"] == ["w/act"]
+    assert cwp.derive_claims([r])["permission_rule"]["external_writes_with_ungated_path"] == ["w/act"]
 
 
 def test_catalogue():
@@ -84,7 +116,14 @@ def test_catalogue():
     c = report["claims"]
     assert report["workflows_checked"] == 90 and report["steps_checked"] == 820
     assert report["dangling_edges"] == []
-    assert c["external_write_steps"] == 14
-    assert c["external_writes_all_paths_gated"] == 13
-    assert c["external_writes_with_ungated_path"] == ["ai_incident_response/act"]
+    perm, flag = c["permission_rule"], c["flag_rule"]
+    assert (perm["external_write_steps"], perm["external_writes_all_paths_gated"]) == (14, 13)
+    assert (flag["external_write_steps"], flag["external_writes_all_paths_gated"]) == (9, 8)
+    assert perm["external_writes_with_ungated_path"] == flag["external_writes_with_ungated_path"] == [
+        "ai_incident_response/act"
+    ]
+    assert sorted(d["workflow"] for d in c["rule_disagreements"]) == [
+        "agent_runaway_containment", "ai_red_teaming_programme", "deepfake_impersonation_defence",
+        "inter_agent_trust_review", "llm_output_handling_review",
+    ]
     assert len(c["workflows_with_ungated_internal_record_write_and_exception_gate"]) == 9
