@@ -93,3 +93,16 @@ def test_refuses_non_tar_and_oversize_input(monkeypatch):
     with pytest.raises(runner.Refused) as caught:
         runner.evaluate(tar(*ok()))
     assert caught.value.code == "input_too_large"
+
+
+def test_refuses_sparse_members_before_expanding_them():
+    import tracemalloc
+
+    from tests.test_sandbox_hostile_inputs import sparse_bomb
+
+    tracemalloc.start()
+    with pytest.raises(runner.Refused) as caught:
+        runner.evaluate(sparse_bomb())  # 10 KiB that reads as 8 x 64 MiB
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert caught.value.code == "input_invalid" and peak < 4 * 1024 * 1024

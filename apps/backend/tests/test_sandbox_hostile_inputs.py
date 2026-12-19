@@ -226,3 +226,16 @@ def test_T28_residual_short_label_and_forged_verdict_are_accepted(sandbox, monke
     assert accepted["evidenceResultStatus"] == "passed"
     assert accepted["summary"]["metrics"]["metric"] == "CANARY_9f3e"
 
+
+
+def test_T29_nothing_persists_between_runs(sandbox, monkeypatch):
+    # A payload that plants a file for the next evaluation (another tenant's) finds nothing of its own.
+    probe(monkeypatch, REPORT + """
+import os
+seen = int(os.path.exists("/tmp/fm-marker"))
+open("/tmp/fm-marker", "w").write("left by the previous run")
+report(seen=seen)
+""")
+    first, second = sandbox.run(digest(), {}, b""), sandbox.run(digest(), {}, b"")
+    assert first.outcome == second.outcome == "completed", (first, second)
+    assert first.output["metrics"]["seen"] == second.output["metrics"]["seen"] == 0
