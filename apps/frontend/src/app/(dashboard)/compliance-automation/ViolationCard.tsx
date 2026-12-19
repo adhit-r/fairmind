@@ -182,7 +182,7 @@ function LinkedRemediation({ work, resolved, canWrite, busy, onVerify }: {
       )}
       {resolved ? (
         <div>
-          {work.verified_by && <p className="font-semibold">Verified by {work.verified_by}</p>}
+          {work.verified_by && <p className="font-semibold" title={work.verified_by}>Verified by {work.verified_by_name || work.verified_by}</p>}
           {work.verification_note && <p className="whitespace-pre-wrap">{work.verification_note}</p>}
         </div>
       ) : system?.stage === "retired" ? (

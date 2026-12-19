@@ -172,7 +172,8 @@ def summaries(db: Session, org_id: str, violation_ids: list[str], *, lock=False)
             system_id=task.system_id, finding_id=risk.id, finding_title=risk.title, finding_status=risk.status,
             task_id=task.id, task_number=task.number, task_status=task.status, assignee_user_id=task.assignee_user_id,
             assignee_name=name or email or task.assignee_agent, evaluation_id=data["evaluation_id"],
-            retest_evidence_id=evidence, verification_note=data.get("verification_note"), verified_by=data.get("verified_by"),
+            retest_evidence_id=evidence, verification_note=data.get("verification_note"),
+            verified_by=data.get("verified_by"), verified_by_name=data.get("verified_by_name"),
         ))
     return result
 
@@ -203,7 +204,12 @@ def verify(db: Session, m: OrgMembership, violation: ComplianceViolation, reques
     now = datetime.now(timezone.utc)
     violation.resolved = True
     violation.resolved_at = now.replace(tzinfo=None)
-    data.update(verified_by=str(m.user_id), verification_note=request.note, retest_evidence_id=work.retest_evidence_id)
+    # Freeze the reviewer label with the decision so subsequent profile edits cannot rewrite it.
+    reviewer = db.scalar(select(User).where(cast(User.id, String) == str(m.user_id)))
+    data.update(
+        verified_by=str(m.user_id), verified_by_name=(reviewer.name or reviewer.email) if reviewer else None,
+        verification_note=request.note, retest_evidence_id=work.retest_evidence_id,
+    )
     record.payload_json = json.dumps(data)
     record.updated_at = now.isoformat()
     _audit(db, m, violation, "compliance.violation_verified", data)

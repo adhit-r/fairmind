@@ -138,9 +138,9 @@ test('manual remediation clears a previous system’s finding and requires a com
   await expect(verify).toBeDisabled()
   const note = 'Reviewed evidence record EV-42 in the sign-off log.'
   await field.fill('  ' + note + '  ')
-  state.next = { ...state.violation, status: 'resolved', resolved: true, remediation: { ...ready, verification_note: note, verified_by: 'user-1' } }
+  state.next = { ...state.violation, status: 'resolved', resolved: true, remediation: { ...ready, verification_note: note, verified_by: 'user-1', verified_by_name: 'Riya Bose' } }
   await verify.click()
-  await expect(page.getByText(/Verified by user-1/)).toBeVisible()
+  await expect(page.getByText('Verified by Riya Bose')).toBeVisible()
   expect(state.writes[1]).toEqual(['verify', { task_id: 'task-a', note }])
   await page.reload()
   await expect(page.getByText(note)).toBeVisible()

@@ -405,10 +405,10 @@ function FindingsView() {
               <Heading level={3}>What was found</Heading>
               <p className="fm-fnd-prose">{open.description || 'No description recorded.'}</p>
             </VStack>
-            <VStack gap={2}>
+            {open.mitigation && <VStack gap={2}>
               <Heading level={3}>Suggested fix</Heading>
-              <p className="fm-fnd-prose">{open.mitigation || 'No mitigation recorded.'}</p>
-            </VStack>
+              <p className="fm-fnd-prose">{open.mitigation}</p>
+            </VStack>}
             {systems.some((system) => system.id === open.systemId && system.stage !== 'retired') &&
               <Treatment key={open.id + open.status} risk={open} treat={treatRisk} settle={settleAcceptance} />}
             <Tasks key={open.id} risk={open} />

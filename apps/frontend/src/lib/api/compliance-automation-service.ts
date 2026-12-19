@@ -50,6 +50,7 @@ export interface ViolationRemediation {
     retest_evidence_id: string | null
     verification_note: string | null
     verified_by: string | null
+    verified_by_name?: string | null
 }
 
 export interface ComplianceViolation {

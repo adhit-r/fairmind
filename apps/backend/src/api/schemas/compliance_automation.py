@@ -168,6 +168,7 @@ class ViolationRemediation(BaseModel):
     retest_evidence_id: str | None
     verification_note: str | None
     verified_by: str | None
+    verified_by_name: str | None = None
 
 
 class ViolationResponse(BaseModel):

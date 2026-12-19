@@ -67,6 +67,7 @@ def test_remediation_assignee_can_complete_work_but_only_editor_can_verify(case)
     assert result["remediation"]["verification_note"] == NOTE and result["remediation"]["verified_by"]
     assert owner.post(PATH + "/verify", json=verify).status_code == 409
     assert owner.post(PATH + "/remediation", json=body).status_code == 409
+    assert result["remediation"]["verified_by_name"].endswith("@packs.test")
     assert viewer.get(PATH).json() == result
     updated = viewer.get(path, params={"system_id": body["system_id"]}).json()["risks"][0]["violationTasks"][0]
     assert updated["resolved"] and updated["taskStatus"] == "done"

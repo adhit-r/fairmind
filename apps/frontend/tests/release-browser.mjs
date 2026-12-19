@@ -178,7 +178,7 @@ try {
   await owner.getByLabel('Verification note', { exact: true }).fill(note)
   const verified = await submit('Verify and resolve', 'POST', violation + '/verify')
   assert.equal(verified.status, 'resolved')
-  await owner.getByText(/Verified by/).waitFor()
+  await owner.getByText('Verified by ' + process.env.CHECK_EMAIL, { exact: true }).waitFor()
   await owner.getByText(note, { exact: true }).waitFor()
   const saved = await get(violation)
   assert.equal(saved.resolved, true)
