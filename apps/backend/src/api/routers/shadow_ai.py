@@ -297,7 +297,10 @@ def _finding(key: str, kind: str, title: str, severity: str, confidence: str, su
     return {"key": key, "type": kind, "title": title, "severity": severity, "confidence": confidence, "subject": subject, "evidence": evidence, "verdict": verdict, **extra}
 
 
-def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[str, Any]], now: datetime, fleet: Optional[Fleet] = None) -> List[Dict[str, Any]]:
+def detect(
+    assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[str, Any]], now: datetime,
+    fleet: Optional[Fleet] = None, observations: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
     """Every current finding. Pure: the inputs are what the sources stored and the organisation's stance."""
     out: List[Dict[str, Any]] = []
     fleet = fleet or Fleet([])
@@ -313,10 +316,15 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
 
     work = {(svc, people.resolve(who) or who) for svc, by_who in fleet.accounts.items() for who, a in by_who.items() if a["class"] == "work"}
 
-    def candidate(svc: str, who: str, email: Optional[str], conf: str, evidence: List[Dict[str, str]]) -> None:
+    def candidate(svc: str, who: str, email: Optional[str], conf: str, signal: str, evidence: List[Dict[str, str]]) -> None:
         if conf != "confirmed" and (svc, email or who.lower()) in work:
             return  # the laptop shows this app signed in with a company account
         c = cands.setdefault((svc, email or who.lower()), {"who": who, "email": email, "conf": conf, "evidence": []})
+        # Only observations that contributed evidence can advance the finding.
+        # For instance, an app launch without a seat comparison says nothing about the account.
+        key = f"personal:{svc}:{(email or who).lower()}"
+        seen = (observations or {}).get(f"{signal}:{key}", "")
+        c["lastSeen"] = max(c.get("lastSeen", ""), seen)
         if _RANK[conf] > _RANK[c["conf"]]:
             c["conf"] = conf
         titles = {e["title"] for e in c["evidence"]}
@@ -340,7 +348,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
             if email in sso or who.lower() in sso or (email and fleet.compared(s.key) and fleet.holds(s.key, email)):
                 continue
             candidate(
-                s.key, who, email, "possible" if capped else "likely",
+                s.key, who, email, "possible" if capped else "likely", "proxy",
                 [traffic(a, s, who, n), {"source": "okta", "title": "Okta", "detail": f"No sign-in to the company {s.label} app for this person in 30 days. Company accounts sign in through Okta."}],
             )
 
@@ -357,15 +365,15 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
             for who, n in sorted((a["metadata"].get("requests_by_user") or {}).items()):
                 email = None if _IP.match(who.strip()) else people.resolve(who)
                 if email and not fleet.holds(svc, email):
-                    candidate(svc, who, email, "confirmed", [traffic(a, s, who, n), no_seat])
+                    candidate(svc, who, email, "confirmed", "proxy", [traffic(a, s, who, n), no_seat])
         for who, t in sorted(fleet.traffic.get(svc, {}).items()):
             email = people.resolve(who)
             if email and not fleet.holds(svc, email):
-                candidate(svc, who, email, "likely" if _network_only(t) else "confirmed", [_laptop_traffic(s, t), no_seat])
+                candidate(svc, who, email, "likely" if _network_only(t) else "confirmed", "traffic", [_laptop_traffic(s, t), no_seat])
         for who, by_svc in fleet.installs.items():
             email = people.resolve(who)
             if svc in by_svc and email and not fleet.holds(svc, email):
-                candidate(svc, who, email, "likely", [{"source": "devices", "title": "Laptops", "detail": _laptops_detail(by_svc[svc], svc)}, no_seat])
+                candidate(svc, who, email, "likely", "apps", [{"source": "devices", "title": "Laptops", "detail": _laptops_detail(by_svc[svc], svc)}, no_seat])
 
     # Signed in with an account outside the company's domains or workspace, as the laptop script, the agent or the
     # browser extension reports.
@@ -375,12 +383,15 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
             continue
         for who, a in sorted(by_who.items()):
             if a["class"] == "personal":
-                candidate(svc, who, people.resolve(who), "confirmed", [{"source": "devices", "title": "Signed in", "detail": _signed_in_detail(s, a)}])
+                candidate(svc, who, people.resolve(who), "confirmed", "accounts", [{"source": "devices", "title": "Signed in", "detail": _signed_in_detail(s, a)}])
 
     for (svc, _), c in sorted(cands.items()):
         s = _BY_KEY[svc]
         if c["conf"] == "confirmed":
-            verdict = f"A personal account: {s.label} is in use by someone with no company seat. Work sent there is outside your agreement with {s.vendor}."
+            if any(e["source"] == "seats" for e in c["evidence"]):
+                verdict = f"A personal account: {s.label} is in use by someone with no company seat. Work sent there is outside your agreement with {s.vendor}."
+            else:
+                verdict = f"{s.label} is signed in with a personal account or a workspace outside your organisation."
             confirm = None
         else:
             verdict = f"Likely a personal account: {s.label} is in use, but not through your company account. Work sent there is outside your agreement with {s.vendor}."
@@ -394,7 +405,7 @@ def detect(assets: List[Dict[str, Any]], people: People, stance: Dict[str, Dict[
         out.append(
             _finding(
                 f"personal:{svc}:{(email or c['who']).lower()}", "personal_account", f"Personal {s.label} account", "high", c["conf"], c["who"], c["evidence"], verdict,
-                confirm=confirm, service=svc, person=email, team=people.team(email),
+                confirm=confirm, service=svc, person=email, team=people.team(email), lastSeen=c["lastSeen"],
             )
         )
 
@@ -787,10 +798,10 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
         if at:
             seen[key] = max(seen.get(key, ""), at)
 
-    def use(service, who, at):
+    def use(service, who, at, signal=None):
         note(f"not_allowed:{service}", at)
-        if who:
-            note(f"personal:{service}:{(people.resolve(who) or who).lower()}", at)
+        if who and signal:
+            note(f"{signal}:personal:{service}:{(people.resolve(who) or who).lower()}", at)
 
     for a in assets:
         at = a["updatedAt"]
@@ -810,7 +821,7 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
             if source == "proxy_logs":
                 note(f"bypass:{service.key}", at)
                 for who in a["metadata"].get("requests_by_user") or {}:
-                    use(service.key, who, at)
+                    use(service.key, who, at, "proxy")
 
     for _, raw, at in reports:
         data = json.loads(raw or "{}")
@@ -821,14 +832,18 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
             when = device.get("observedAt") or at
             for field in ("apps", "accounts"):
                 for app in device.get(field) or []:
-                    use(app["service"], device.get("user"), app.get("observedAt") or when)
+                    signal = field if field == "apps" or app.get("class") == "personal" else None
+                    use(app["service"], device.get("user"), app.get("observedAt") or when, signal)
             for server in device.get("mcp") or []:
                 note("mcp_laptop:" + _norm(server["name"]), server.get("observedAt") or when)
             for app in device.get("unknown") or []:
                 note("app:" + _app_name(app["name"]), when)
         for field in ("browser_visits", "browser_accounts", "traffic"):
             for item in data.get(field) or []:
-                use(item["service"], item.get("user") if field != "browser_visits" else None, item.get("observedAt") or at)
+                signal = "traffic" if field == "traffic" else None
+                if field == "browser_accounts" and item.get("class") == "personal":
+                    signal = "accounts"
+                use(item["service"], item.get("user"), item.get("observedAt") or at, signal)
         for app in data.get("unknown_services") or []:
             note("app:" + _app_name(app["name"]), at)
         for host in data.get("unknown_hosts") or []:
@@ -853,11 +868,12 @@ def _current(db: Session, org: str) -> Dict[str, Any]:
     connections = db.execute(text("SELECT id, kind, last_synced_at FROM governance_integrations WHERE org_id = :org"), {"org": org}).fetchall()
     synced = {k: at for k, _, at in connections if at}
     observed = {kind for _, kind, at in connections if at} | {a["source"] for a in assets} | {src for src, _ in facts}
-    findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet)
+    observations = _observations(assets, reports, people, synced)
+    findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet, observations)
     return {
         "assets": assets, "people": people, "fleet": fleet, "stance": stance, "findings": findings, "facts": facts,
         "kinds": {kind for _, kind, _ in connections}, "observedKinds": observed,
-        "observations": _observations(assets, reports, people, synced),
+        "observations": observations,
     }
 
 
@@ -874,7 +890,7 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
     }
     for f in cur["findings"]:
         key = f["key"]
-        seen = cur["observations"].get(key, "")
+        seen = f.get("lastSeen", cur["observations"].get(key, ""))
         st = states.get(key)
         if st:
             if seen and seen != st["lastSeen"]:

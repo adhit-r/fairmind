@@ -73,6 +73,7 @@ def test_account_observation_only_advances_with_a_new_snapshot(env, monkeypatch)
     def dates():
         [finding] = client.get("/api/v1/shadow-ai").json()["findings"]
         assert finding["key"] == "personal:cursor:reviewer"
+        assert "no company seat" not in finding["verdict"]
         return finding["firstSeen"], finding["lastSeen"]
 
     assert client.post(f"{OSQUERY}/log", json=snapshot).json() == {"node_invalid": False}
@@ -84,10 +85,19 @@ def test_account_observation_only_advances_with_a_new_snapshot(env, monkeypatch)
     assert client.post(f"{OSQUERY}/log", json=status).json() == {"node_invalid": False}
     assert dates() == (first, first)
 
+    # A later launch confirms use of Cursor, not the account signed in to it.
+    now += timedelta(minutes=5)
+    launch = {
+        "name": "fm_ai_started", "action": "added", "decorations": {"console_user": "reviewer"},
+        "columns": {"path": "/Applications/Cursor.app/Contents/MacOS/Cursor", "username": "reviewer"},
+    }
+    assert client.post(f"{OSQUERY}/log", json={"node_key": key, "data": [launch]}).json() == {"node_invalid": False}
+    assert dates() == (first, first)
+
     now += timedelta(minutes=5)
     assert client.post(f"{OSQUERY}/log", json=snapshot).json() == {"node_invalid": False}
     assert dates() == (first, now.isoformat())
-    assert len(client.get(AGENT).json()["events"]) == 1
+    assert sorted(e["kind"] for e in client.get(AGENT).json()["events"]) == ["account", "app_started"]
 
 
 def test_notifier_ack_preserves_the_first_delivery_time(env):
