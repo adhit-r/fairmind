@@ -1,0 +1,90 @@
+"""Tests for scripts/check_write_paths.py: the catalogue result and hand-made graphs."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import check_write_paths as cwp  # noqa: E402
+
+
+def step(sid, kind, nxt=(), permission="None"):
+    return {
+        "id": sid,
+        "kind": kind,
+        "permission": permission,
+        "runsWithoutApproval": "Yes",
+        "next": [{"to": t, "label": lab} for t, lab in nxt],
+    }
+
+
+EXT = "Write (external, scoped to approved change, time-bound)"
+
+
+def only_write(wf):
+    (w,) = [w for w in cwp.check_workflow(wf)["writes"] if w["class"] == "external"]
+    return w
+
+
+def test_classify():
+    assert cwp.classify(EXT) == "external"
+    assert cwp.classify("Write (scoped to the approved change)") == "external"
+    assert cwp.classify("Write (FairMind records only)") == "internal"
+    assert cwp.classify("Read (scoped, short-lived)") == "none"
+
+
+def test_gated_branch_and_ungated_bypass():
+    wf = {"id": "w", "steps": [
+        step("t", "trigger", [("s", None)]),
+        step("s", "suggest", [("ask", "needs review"), ("act", "fast path")]),
+        step("ask", "ask", [("act", "approved"), ("f", "rejected")]),
+        step("act", "act", [("f", None)], EXT),
+        step("f", "file"),
+    ]}
+    w = only_write(wf)
+    assert w["paths"] == 2
+    assert [p["route"] for p in w["ungated_paths"]] == [["t", "s", "act"]]
+    assert w["gated_exit_labels"] == ["approved"]
+
+
+def test_cycle_terminates_and_stays_gated():
+    wf = {"id": "w", "steps": [
+        step("t", "trigger", [("ask", None)]),
+        step("ask", "ask", [("act", "approved"), ("revise", "changes"), ("esc", "sla")]),
+        step("revise", "suggest", [("ask", None)]),
+        step("esc", "escalate", [("ask", None)]),
+        step("act", "act", [("ask", "loop back")], EXT),
+    ]}
+    w = only_write(wf)
+    assert w["paths"] == 1 and not w["ungated_paths"]
+
+
+def test_write_before_gate_is_ungated():
+    wf = {"id": "w", "steps": [
+        step("t", "trigger", [("act", None)]),
+        step("act", "act", [("ask", None)], EXT),
+        step("ask", "ask", [("t", "again")]),
+    ]}
+    assert len(only_write(wf)["ungated_paths"]) == 1
+
+
+def test_dangling_edge_flagged_and_unreachable_write_has_no_paths():
+    wf = {"id": "w", "steps": [
+        step("t", "trigger", [("gone", None)]),
+        step("act", "act", [], EXT),
+    ]}
+    r = cwp.check_workflow(wf)
+    assert r["dangling_edges"] == [{"from": "t", "to": "gone", "label": None}]
+    assert r["writes"][0]["paths"] == 0
+    assert cwp.derive_claims([r])["external_writes_with_ungated_path"] == ["w/act"]
+
+
+def test_catalogue():
+    report = cwp.run(json.loads(cwp.CATALOGUE.read_text())["workflows"])
+    c = report["claims"]
+    assert report["workflows_checked"] == 90 and report["steps_checked"] == 820
+    assert report["dangling_edges"] == []
+    assert c["external_write_steps"] == 14
+    assert c["external_writes_all_paths_gated"] == 13
+    assert c["external_writes_with_ungated_path"] == ["ai_incident_response/act"]
+    assert len(c["workflows_with_ungated_internal_record_write_and_exception_gate"]) == 9
