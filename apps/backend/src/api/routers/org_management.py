@@ -1541,8 +1541,8 @@ class AuditReportResponse(BaseModel):
 @router.get("/{org_id}/compliance/audit-report", response_model=Optional[dict])
 async def get_audit_report(
     org_id: str,
-    start_date: str = Query(..., description="Start date (YYYY-MM-DD)"),
-    end_date: str = Query(..., description="End date (YYYY-MM-DD)"),
+    start_date: str = Query(..., description="First day to include (YYYY-MM-DD)"),
+    end_date: str = Query(..., description="Last day to include (YYYY-MM-DD)"),
     format: str = Query("json", description="Report format (json|csv|pdf)"),
     request: Request = None,
     current_user: TokenData = Depends(get_current_active_user),
@@ -1560,20 +1560,28 @@ async def get_audit_report(
 
             # Parse dates
             try:
-                start = datetime.strptime(start_date, "%Y-%m-%d")
-                end = datetime.strptime(end_date, "%Y-%m-%d")
+                start = datetime.strptime(start_date, "%Y-%m-%d").date()
+                end = datetime.strptime(end_date, "%Y-%m-%d").date()
             except ValueError:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Invalid date format. Use YYYY-MM-DD"
                 )
 
-            # Fetch audit logs for the period
+            if start > end:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Start date must be on or before end date",
+                )
+
+            # Use the next midnight as an exclusive bound, including fractional seconds on the last day.
             logs = await db.fetch_all(
                 """
                 SELECT id, user_id, action, resource_type, resource_id, changes, status, error_message, created_at, ip_address
                 FROM org_audit_logs
-                WHERE org_id = :org_id AND created_at BETWEEN :start AND :end
+                WHERE org_id = :org_id
+                  AND created_at >= CAST(:start AS DATE)
+                  AND created_at < CAST(:end AS DATE) + 1
                 ORDER BY created_at DESC
                 """,
                 {
