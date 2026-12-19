@@ -93,7 +93,7 @@ export default function WorkflowPage() {
     ['Gate', w.gate],
     ['Gate conditions', w.gateConditions],
     ['Separation of duties', w.separationOfDuties],
-    ['External write', w.externalWrite],
+    ['External write', w.externalWrite ? 'Yes' : null],
     ['Triggers', w.triggers.length ? w.triggers.join('; ') : null],
   ] as Array<[string, ReactNode]>).filter(([, v]) => v)
   const byFramework = [...new Set(w.mappings.map((m) => m.framework))].map((f) => ({ framework: f, rows: w.mappings.filter((m) => m.framework === f) }))

@@ -118,12 +118,10 @@ def test_catalogue():
     assert report["dangling_edges"] == []
     perm, flag = c["permission_rule"], c["flag_rule"]
     assert (perm["external_write_steps"], perm["external_writes_all_paths_gated"]) == (14, 13)
-    assert (flag["external_write_steps"], flag["external_writes_all_paths_gated"]) == (9, 8)
+    assert (flag["external_write_steps"], flag["external_writes_all_paths_gated"]) == (14, 13)
     assert perm["external_writes_with_ungated_path"] == flag["external_writes_with_ungated_path"] == [
         "ai_incident_response/act"
     ]
-    assert sorted(d["workflow"] for d in c["rule_disagreements"]) == [
-        "agent_runaway_containment", "ai_red_teaming_programme", "deepfake_impersonation_defence",
-        "inter_agent_trust_review", "llm_output_handling_review",
-    ]
+    assert c["rule_disagreements"] == []
+    assert c["workflows_where_externalWrite_flag_disagrees_with_steps"] == []
     assert len(c["workflows_with_ungated_internal_record_write_and_exception_gate"]) == 9

@@ -27,24 +27,20 @@ Gating: a route to an external write is gated only if it leaves its last gate be
 
 | Claim | Paper | Permission rule | Match | Flag rule | Match |
 |---|---|---|---|---|---|
-| external_write_steps | 14 | 14 | yes | 9 | **NO** |
-| external_writes_all_paths_gated | 13 | 13 | yes | 8 | **NO** |
+| external_write_steps | 14 | 14 | yes | 14 | yes |
+| external_writes_all_paths_gated | 13 | 13 | yes | 13 | yes |
 | internal_routine_workflows | 9 | 9 | yes | 9 | yes |
 
 - External-write steps with an ungated path (permission rule): ai_incident_response/act
 - External-write steps with an ungated path (flag rule): ai_incident_response/act
 - Workflows with an ungated internal record write and an exception gate: agent_activity_monitoring, ai_cost_consumption_governance, ai_environmental_evidence, ai_system_intake, concern_reporting, documented_info_control, drift_performance_monitoring, processing_locations_residency, technical_documentation
-- Workflows whose `externalWrite` flag disagrees with their steps: agent_runaway_containment, ai_red_teaming_programme, deepfake_impersonation_defence, inter_agent_trust_review, llm_output_handling_review
+- Workflows whose `externalWrite` flag disagrees with their steps: none
 
 ## Steps where the two rules disagree
 
 | Workflow | Step | Permission | externalWrite | Permission rule | Flag rule |
 |---|---|---|---|---|---|
-| ai_red_teaming_programme | act | Write (scoped to the approved change) | False | external | internal |
-| deepfake_impersonation_defence | act | Write (scoped to the approved change) | False | external | internal |
-| llm_output_handling_review | act | Write (scoped to the approved change) | False | external | internal |
-| inter_agent_trust_review | act | Write (scoped to the approved change) | False | external | internal |
-| agent_runaway_containment | act | Write (scoped to the approved change) | False | external | internal |
+| none | | | | | |
 
 ## External-write steps (permission rule)
 

@@ -258,7 +258,7 @@ export interface Workflow {
   gateConditions: string | null
   approver: string | null
   separationOfDuties: string | null
-  externalWrite: string | null
+  externalWrite: boolean
   triggers: string[]
   mappings: Mapping[]
   evaluations: EvaluationRef[]

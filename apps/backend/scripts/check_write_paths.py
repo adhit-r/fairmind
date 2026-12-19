@@ -215,11 +215,12 @@ def to_markdown(report: dict, date: str) -> str:
         "",
         "| Workflow | Step | Permission | externalWrite | Permission rule | Flag rule |",
         "|---|---|---|---|---|---|",
-        *[
+        *([
             f"| {d['workflow']} | {d['step']} | {d['permission']} | {d['externalWrite_flag']} "
             f"| {d['permission_rule']} | {d['flag_rule']} |"
             for d in c["rule_disagreements"]
-        ],
+        ]
+        or ["| none | | | | | |"]),
         "",
         "## External-write steps (permission rule)",
         "",

@@ -64,55 +64,14 @@
    ]
   },
   "flag_rule": {
-   "external_write_steps": 9,
-   "external_write_workflows": 9,
-   "external_writes_all_paths_gated": 8,
+   "external_write_steps": 14,
+   "external_write_workflows": 14,
+   "external_writes_all_paths_gated": 13,
    "external_writes_with_ungated_path": [
     "ai_incident_response/act"
    ]
   },
-  "rule_disagreements": [
-   {
-    "workflow": "ai_red_teaming_programme",
-    "step": "act",
-    "permission": "Write (scoped to the approved change)",
-    "externalWrite_flag": false,
-    "permission_rule": "external",
-    "flag_rule": "internal"
-   },
-   {
-    "workflow": "deepfake_impersonation_defence",
-    "step": "act",
-    "permission": "Write (scoped to the approved change)",
-    "externalWrite_flag": false,
-    "permission_rule": "external",
-    "flag_rule": "internal"
-   },
-   {
-    "workflow": "llm_output_handling_review",
-    "step": "act",
-    "permission": "Write (scoped to the approved change)",
-    "externalWrite_flag": false,
-    "permission_rule": "external",
-    "flag_rule": "internal"
-   },
-   {
-    "workflow": "inter_agent_trust_review",
-    "step": "act",
-    "permission": "Write (scoped to the approved change)",
-    "externalWrite_flag": false,
-    "permission_rule": "external",
-    "flag_rule": "internal"
-   },
-   {
-    "workflow": "agent_runaway_containment",
-    "step": "act",
-    "permission": "Write (scoped to the approved change)",
-    "externalWrite_flag": false,
-    "permission_rule": "external",
-    "flag_rule": "internal"
-   }
-  ],
+  "rule_disagreements": [],
   "workflows_with_ungated_internal_record_write_and_exception_gate": [
    "agent_activity_monitoring",
    "ai_cost_consumption_governance",
@@ -124,13 +83,7 @@
    "processing_locations_residency",
    "technical_documentation"
   ],
-  "workflows_where_externalWrite_flag_disagrees_with_steps": [
-   "agent_runaway_containment",
-   "ai_red_teaming_programme",
-   "deepfake_impersonation_defence",
-   "inter_agent_trust_review",
-   "llm_output_handling_review"
-  ]
+  "workflows_where_externalWrite_flag_disagrees_with_steps": []
  },
  "workflows": [
   {
@@ -9797,7 +9750,7 @@
   },
   {
    "id": "ai_red_teaming_programme",
-   "externalWrite_flag": false,
+   "externalWrite_flag": true,
    "gate_kinds": [
     "ask"
    ],
@@ -9808,7 +9761,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
-     "flag_class": "internal",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -9903,7 +9856,7 @@
   },
   {
    "id": "deepfake_impersonation_defence",
-   "externalWrite_flag": false,
+   "externalWrite_flag": true,
    "gate_kinds": [
     "ask"
    ],
@@ -9914,7 +9867,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
-     "flag_class": "internal",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -10009,7 +9962,7 @@
   },
   {
    "id": "llm_output_handling_review",
-   "externalWrite_flag": false,
+   "externalWrite_flag": true,
    "gate_kinds": [
     "ask"
    ],
@@ -10020,7 +9973,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
-     "flag_class": "internal",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -10115,7 +10068,7 @@
   },
   {
    "id": "inter_agent_trust_review",
-   "externalWrite_flag": false,
+   "externalWrite_flag": true,
    "gate_kinds": [
     "ask"
    ],
@@ -10126,7 +10079,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
-     "flag_class": "internal",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
@@ -10221,7 +10174,7 @@
   },
   {
    "id": "agent_runaway_containment",
-   "externalWrite_flag": false,
+   "externalWrite_flag": true,
    "gate_kinds": [
     "ask"
    ],
@@ -10232,7 +10185,7 @@
      "kind": "act",
      "permission": "Write (scoped to the approved change)",
      "class": "external",
-     "flag_class": "internal",
+     "flag_class": "external",
      "runsWithoutApproval": "Yes, after approval",
      "paths": 1,
      "ungated_paths": [],
