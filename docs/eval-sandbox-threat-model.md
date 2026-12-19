@@ -146,7 +146,7 @@ host ceilings: 256 MiB memory, 32 processes, 60 s wall clock, 1 CPU, 16 MiB tmpf
 exercised in CI; the runbook ("What CI proves and what it does not") runs `test_sandbox_docker.py`
 on the rootless host, and the same command runs this file there.
 
-Results from [run 50468260409](https://github.com/adhit-r/fairmind/actions/runs/50468260409/job/155723199069), commit `18f5ae2a`, runner image ubuntu24/20261129.29: 29 passed, 0 failed, 0 skipped (28 s). The tests behind the G1-G3 rows that predate this page (`test_sandbox_docker.py`) passed in the same job.
+Results from [run 50474670168](https://github.com/adhit-r/fairmind/actions/runs/50474670168/job/155743278881), commit `60458f9e`, after the host verdict and numeric-metric checks: 31 passed, 0 failed, 0 skipped (29 s). T1-T25 and T29 first passed in [run 50468260409](https://github.com/adhit-r/fairmind/actions/runs/50468260409/job/155723199069) (commit `18f5ae2a`, runner image ubuntu24/20261129.29), and passed again here. The tests behind the G1-G3 rows that predate this page (`test_sandbox_docker.py`) passed in the same job.
 
 | Test | Goal | Adversary | Input | Expected | Observed | Result |
 |---|---|---|---|---|---|---|
@@ -175,12 +175,12 @@ Results from [run 50468260409](https://github.com/adhit-r/fairmind/actions/runs/
 | T23 | G1 | A2 | 22 syscalls: `ptrace`, `process_vm_readv/writev`, `memfd_create`, `execveat`, `name_to_handle_at`, `open_by_handle_at`, `splice`, `tee`, `vmsplice`, `unshare(CLONE_NEWUSER)`, `setns`, `mount`, `pivot_root`, `keyctl`, `add_key`, `bpf`, `userfaultfd`, `io_uring_setup`, `perf_event_open`, `init_module`, `kexec_load` | completed, every call `EPERM` | completed, every call `EPERM` | pass |
 | T24 | G3 | A2 | Fork bomb (every process forks forever), 16 processes, 5 s | `timeout`, no container left | `timeout`, no container left | pass |
 | T25 | G2 | A1 | Labels and column names carrying a canary; then a missing canary column | completed, no canary in the line; then `input_invalid` | completed, no canary in the line; then `input_invalid` | pass |
-| T26 | G2 | A2 | Metric named after a label | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
-| T27 | G4 | A2 | Result claims another engine | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
-| T28 | G4 | A2 | `passed` with 900 of 1,000 rows wrong against a baseline of 0.6 | completed; supervisor rejects `worker_output_invalid` | RUN3 | RES3 |
+| T26 | G2 | A2 | Metric named after a label | completed; supervisor rejects `worker_output_invalid` | completed; supervisor rejects `worker_output_invalid` | pass |
+| T27 | G4 | A2 | Result claims another engine | completed; supervisor rejects `worker_output_invalid` | completed; supervisor rejects `worker_output_invalid` | pass |
+| T28 | G4 | A2 | `passed` with 900 of 1,000 rows wrong against a baseline of 0.6 | completed; supervisor rejects `worker_output_invalid` | completed; supervisor rejects `worker_output_invalid` | pass |
 | T29 | G5 | A2 | Run 1 plants `/tmp/fm-marker`; run 2 looks for it | completed, marker absent in both | completed, marker absent in both | pass |
-| T30 | G2 | A2 | A 64-character label as the value of `accuracy` | `output_invalid` | RUN3 | RES3 |
-| T31 | G4 | A2 | `passed` with consistent invented metrics (1,000 rows, no errors) | completed; supervisor accepts (residual R1) | RUN3 | RES3 |
+| T30 | G2 | A2 | A 64-character label as the value of `accuracy` | `output_invalid` | `output_invalid` | pass |
+| T31 | G4 | A2 | `passed` with consistent invented metrics (1,000 rows, no errors) | completed; supervisor accepts (residual R1) | completed; supervisor accepts (residual R1) | pass |
 
 To run them:
 
