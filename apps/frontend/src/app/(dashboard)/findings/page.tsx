@@ -209,6 +209,7 @@ function Treatment({ risk, treat, settle }: {
   const [problem, setProblem] = useState('')
   const [saving, setSaving] = useState(false)
   const pending = risk.metadata?.pendingAcceptance
+  const proposalId = pending?.proposalId || pending?.proposedAt
   const canWrite = selectedOrg && (['owner', 'admin', 'editor'].includes(selectedOrg.role) || selectedOrg.permissions?.includes('model:write'))
   if (!risk.systemId || !isOpenRisk(risk) || !canWrite) return null
 
@@ -234,10 +235,12 @@ function Treatment({ risk, treat, settle }: {
           <Text>Proposed by {pending.proposedBy}{pending.owner && ` · Owner ${pending.owner}`}</Text>
           <p className="fm-fnd-prose">{pending.rationale}</p>
         </>}
-        {pending?.proposedById && user?.id && pending.proposedById !== user.id
-          ? <Button label="Approve acceptance" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'approve'))} />
-          : <Text color="secondary">A different reviewer must approve this request. The finding stays open until then.</Text>}
-        <Button label="Withdraw request" variant="secondary" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'withdraw'))} />
+        {proposalId ? <>
+          {pending?.proposedById && user?.id && pending.proposedById !== user.id
+            ? <Button label="Approve acceptance" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'approve', proposalId))} />
+            : <Text color="secondary">A different reviewer must approve this request. The finding stays open until then.</Text>}
+          <Button label="Withdraw request" variant="secondary" isDisabled={saving} onClick={() => void record(() => settle(risk.id, 'withdraw', proposalId))} />
+        </> : <Text>Proposal details are unavailable. Reload the finding before deciding.</Text>}
       </> : mode ? <>
         <Text color="secondary">{mode === 'accepted'
           ? 'Explain the remaining risk. Another reviewer must approve acceptance.'

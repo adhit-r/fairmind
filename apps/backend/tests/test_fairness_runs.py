@@ -451,6 +451,14 @@ def test_decision_seals_the_evidence_and_verification_catches_edits():
     client = TestClient(app, client=(f"seal-{uuid.uuid4().hex[:8]}", 50000), headers=auth_headers())
     ws = client.post("/api/v1/ai-governance/workspaces", json={"name": "Seal ws", "owner": "owner"}).json()
     sid = client.post("/api/v1/ai-governance/systems", json={"workspace_id": ws["id"], "name": "Sealed", "owner": "owner", "risk_tier": "low", "lifecycle_stage": "govern"}).json()["id"]
+    from database.connection import db_manager
+
+    def set_version(version):
+        with db_manager.SessionLocal() as session:
+            session.execute(sql("UPDATE governance_ai_systems SET version = :v WHERE id = :id"), {"v": version, "id": sid})
+            session.commit()
+
+    set_version("v1")
     first = client.post(f"/api/v1/ai-governance/systems/{sid}/attestations", json={"check": "data_governance", "statement": "Training data comes from the 2024 lending book under the DPDP notice."})
     assert first.status_code == 200, first.text
     assert client.get(f"/api/v1/ai-governance/systems/{sid}/seals").json() == []
@@ -463,13 +471,17 @@ def test_decision_seals_the_evidence_and_verification_catches_edits():
     assert seal["evidenceCount"] == 1 and seal["verification"] == {"status": "intact", "changed": [], "missing": [], "addedSince": 0}
     assert seal["gate"]["verdict"] and len(seal["chainHead"]) == 64
 
+    assert seal["gate"]["systemVersion"] == "v1"
+    assert seal["evidenceIds"] == [first.json()["evidenceId"]]
+    set_version("v2")
     # Evidence added after the decision is counted, not treated as tampering.
     client.post(f"/api/v1/ai-governance/systems/{sid}/attestations", json={"check": "human_oversight", "statement": "A credit officer reviews every declined application."})
     listed = client.get(f"/api/v1/ai-governance/systems/{sid}/seals").json()
     assert listed[0]["id"] == seal["id"] and listed[0]["verification"] == {"status": "intact", "changed": [], "missing": [], "addedSince": 1}
 
+    assert listed[0]["gate"]["systemVersion"] == "v1" and listed[0]["evidenceIds"] == seal["evidenceIds"]
+
     # Editing a sealed record breaks the seal and names the record.
-    from database.connection import db_manager
     with db_manager.SessionLocal() as session:
         session.execute(sql("UPDATE governance_evidence SET content_json = :c WHERE id = :id"), {"c": '{"statement": "edited later"}', "id": first.json()["evidenceId"]})
         session.commit()

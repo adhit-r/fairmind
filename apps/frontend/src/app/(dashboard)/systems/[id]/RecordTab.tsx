@@ -57,6 +57,8 @@ export function RecordTab({ seals, approval }: { seals: DecisionSeal[]; approval
                       <div className="break-all">
                         <p>Request {s.requestId || 'unavailable'}{s.decisionId && ` · Decision ${s.decisionId}`}</p>
                         {s.gate?.verdict && <p>Gate at decision · {word(s.gate.verdict)}</p>}
+                        <p>System version · {s.gate?.systemVersion || 'Not recorded'}</p>
+                        {!!s.evidenceIds?.length && <p>Sealed evidence · {s.evidenceIds.join(', ')}</p>}
                         <code>{s.chainHead}</code>
                         {v.changed.length > 0 && <p>Changed records · {v.changed.join(', ')}</p>}
                         {v.missing.length > 0 && <p>Missing records · {v.missing.join(', ')}</p>}

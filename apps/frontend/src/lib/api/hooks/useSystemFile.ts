@@ -362,7 +362,8 @@ export interface DecisionSeal {
   decision: 'approved' | 'rejected'
   chainHead: string
   evidenceCount: number
-  gate: { verdict?: string; confidence?: number }
+  evidenceIds?: string[]
+  gate: { verdict?: string; confidence?: number; systemVersion?: string | null }
   sealedBy: string | null
   createdAt: string
   verification: { status: 'intact' | 'broken'; changed: string[]; missing: string[]; addedSince: number }
@@ -375,6 +376,8 @@ export interface ClauseMapFramework {
   clauses: Array<{
     key: string
     control: string
+    /** Active control assessments for this clause in the confirmed system scope. */
+    assessmentIds?: string[]
     title: string
     group: string | null
     /** proven only through a check that satisfies the clause; partial when the proof comes through a weaker link. */
@@ -391,6 +394,7 @@ export interface ClauseMapFramework {
 
 export interface ClauseMap {
   systemId?: string
+  gateChecks?: string[]
   verdict: string | null
   confidence: number | null
   frameworks: ClauseMapFramework[]

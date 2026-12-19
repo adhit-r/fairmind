@@ -175,7 +175,7 @@ test('a reviewer can propose acceptance, withdraw, and record mitigation in the 
     const url = new URL(req.url())
     if (url.pathname.endsWith('/dashboard/risk')) {
       const metadata = status === 'acceptance_pending' ? { pendingAcceptance: {
-        rationale: 'Owner reviewed impact', proposedById: 'user-1', proposedBy: 'reviewer@grid.test', owner: 'Claims',
+        proposalId: 'proposal-a', rationale: 'Owner reviewed impact', proposedById: 'user-1', proposedBy: 'reviewer@grid.test', owner: 'Claims',
       } } : {}
       return route.fulfill({ json: { risks: [{ ...finding('finding-a', 'sys-a', metadata), status }] } })
     }
@@ -186,6 +186,7 @@ test('a reviewer can propose acceptance, withdraw, and record mitigation in the 
       actions.push(body.status)
       status = body.status === 'accepted' ? 'acceptance_pending' : 'mitigated'
     } else {
+      expect(req.postDataJSON()).toEqual({ proposalId: 'proposal-a' })
       actions.push(url.pathname.split('/').pop()!)
       status = 'open'
     }
@@ -213,12 +214,13 @@ test('a second reviewer can approve a pending request while a viewer can only re
   }))
   await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => route.fulfill({
     json: { risks: [{ ...finding('finding-a', 'sys-a', approved ? {} : {
-      pendingAcceptance: { proposedById: 'user-2', proposedBy: 'Sam', rationale: 'Approved by the service owner' },
+      pendingAcceptance: { proposedAt: date, proposedById: 'user-2', proposedBy: 'Sam', rationale: 'Approved by the service owner' },
     }), status: approved ? 'accepted' : 'acceptance_pending' }] },
   }))
   await page.route('**/api/v1/ai-governance/risks/finding-a/acceptance/approve?**', route => {
     expect(route.request().method()).toBe('POST')
     expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
+    expect(route.request().postDataJSON()).toEqual({ proposalId: date })
     approved = true
     return route.fulfill({ json: { status: 'accepted' } })
   })

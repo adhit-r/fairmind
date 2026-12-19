@@ -206,7 +206,7 @@ test.describe('System page tabs', () => {
 
   test('the record distinguishes later additions from changes to sealed evidence', async ({ page }) => {
     await page.route('**/api/v1/ai-governance/systems/sys-a/seals**', route => json(route, [
-      { ...seal, decisionId: 'decision-1', verification: { ...seal.verification, addedSince: 2 } },
+      { ...seal, decisionId: 'decision-1', gate: { systemVersion: 'v1' }, evidenceIds: ['ev-1', 'ev-2', 'ev-3'], verification: { ...seal.verification, addedSince: 2 } },
       { ...seal, id: 'broken', verification: { status: 'broken', addedSince: 1, changed: ['ev-changed'], missing: ['ev-removed'] } },
     ]))
     await page.goto('/systems/sys-a?tab=record')
@@ -215,9 +215,12 @@ test.describe('System page tabs', () => {
     await expect(intact).toContainText('3 sealed · 2 added later')
     await intact.getByText('Decision identifiers and evidence hash').click()
     await expect(intact.getByText('Request req-1 · Decision decision-1')).toBeVisible()
+    await expect(intact.getByText('System version · v1')).toBeVisible()
+    await expect(intact.getByText('Sealed evidence · ev-1, ev-2, ev-3')).toBeVisible()
     const broken = records.getByRole('listitem').filter({ hasText: 'Broken' })
     await expect(broken).toContainText('3 sealed · 1 added later · 1 changed, 1 missing')
     await broken.getByText('Decision identifiers and evidence hash').click()
+    await expect(broken.getByText('System version · Not recorded')).toBeVisible()
     await expect(broken.getByText('Changed records · ev-changed')).toBeVisible()
     await expect(broken.getByText('Missing records · ev-removed')).toBeVisible()
   })

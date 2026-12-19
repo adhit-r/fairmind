@@ -202,9 +202,11 @@ def test_accepting_a_failed_runs_finding_takes_two_people_and_is_kept_as_a_recor
     assert (proposed.json()["status"], proposed.json()["owner"]) == ("acceptance_pending", "risk-lead")
     assert [r.status for r in _findings(tmp_database, system)] == ["acceptance_pending"] and _acceptance_records(tmp_database, system) == []
     assert client.patch(url, json={"status": "accepted", "rationale": "again"}).status_code == 409
-    assert client.post(f"{url}/acceptance/approve").status_code == 403  # the proposer cannot approve their own
+    reviewed = {"proposalId": proposed.json()["proposalId"]}
+    assert client.post(f"{url}/acceptance/approve", json=reviewed).status_code == 403  # the proposer cannot approve their own
 
-    approved = approver.post(f"{url}/acceptance/approve")
+    assert approver.post(f"{url}/acceptance/approve").status_code == 409
+    approved = approver.post(f"{url}/acceptance/approve", json=reviewed)
     assert approved.status_code == 200, approved.text
     assert approved.json()["residualSeverity"] == "high" and approved.json()["proposedBy"] != approved.json()["approvedBy"]
     assert client.patch(url, json={"status": "mitigated", "rationale": "again"}).status_code == 409
@@ -227,11 +229,35 @@ def test_either_person_withdraws_a_pending_acceptance_and_the_finding_opens_agai
     url = f"/api/v1/ai-governance/risks/{risk_id}"
     assert client.post(f"{url}/acceptance/withdraw").status_code == 409  # nothing pending
     for withdrawer in (client, other):
-        assert client.patch(url, json={"status": "accepted", "rationale": "Within range"}).status_code == 200
-        withdrawn = withdrawer.post(f"{url}/acceptance/withdraw")
+        proposal = client.patch(url, json={"status": "accepted", "rationale": "Within range"}).json()
+        withdrawn = withdrawer.post(f"{url}/acceptance/withdraw", json={"proposalId": proposal["proposalId"]})
         assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "open"
     assert [r.status for r in _findings(tmp_database, system)] == ["open"] and _acceptance_records(tmp_database, system) == []
     assert other.post(f"{url}/acceptance/approve").status_code == 409
+
+
+def test_replacing_a_risk_proposal_invalidates_the_first_review(tmp_database):
+    from sqlalchemy import text
+
+    org_id, author = _org(tmp_database)
+    reviewer = _client(tmp_database, org_id)
+    system = _system(tmp_database, org_id)
+    assert _run(author, system, 1.0).json()["status"] == "failed"
+    with tmp_database.connect() as conn:
+        risk_id = conn.execute(text("SELECT id FROM governance_risks WHERE system_id = :id"), {"id": system}).scalar_one()
+    url = f"/api/v1/ai-governance/risks/{risk_id}"
+    first = author.patch(url, json={"status": "accepted", "rationale": "Old"}).json()
+    old = {"proposalId": first["proposalId"]}
+    assert author.post(f"{url}/acceptance/withdraw", json=old).status_code == 200
+    second = author.patch(url, json={"status": "accepted", "rationale": "Replacement"}).json()
+    for action in ("approve", "withdraw"):
+        assert reviewer.post(f"{url}/acceptance/{action}", json=old).status_code == 409
+    assert reviewer.patch(url, json={"status": "mitigated", "rationale": "Reviewed before replacement"}).status_code == 409
+    assert _acceptance_records(tmp_database, system) == []
+    response = reviewer.post(f"{url}/acceptance/approve", json={"proposalId": second["proposalId"]})
+    assert response.status_code == 200
+    [record] = _acceptance_records(tmp_database, system)
+    assert record["proposalId"] == second["proposalId"] and record["rationale"] == "Replacement"
 
 
 def test_mitigating_or_resolving_a_pending_acceptance_drops_it(tmp_database):
@@ -244,18 +270,19 @@ def test_mitigating_or_resolving_a_pending_acceptance_drops_it(tmp_database):
         assert _run(client, system, 1.0).json()["status"] == "failed"
         with tmp_database.connect() as conn:
             risk_id = conn.execute(text("SELECT id FROM governance_risks WHERE system_id = :id AND status = 'open'"), {"id": system}).scalar()
-        assert client.patch(f"/api/v1/ai-governance/risks/{risk_id}", json={"status": "accepted", "rationale": "Within range"}).status_code == 200
-        return risk_id
+        proposed = client.patch(f"/api/v1/ai-governance/risks/{risk_id}", json={"status": "accepted", "rationale": "Within range"})
+        assert proposed.status_code == 200
+        return risk_id, proposed.json()["proposalId"]
 
     def state(risk_id):
         with tmp_database.connect() as conn:
             status, metadata = conn.execute(text("SELECT status, metadata_json FROM governance_risks WHERE id = :id"), {"id": risk_id}).one()
         return status, "pendingAcceptance" in json.loads(metadata)
 
-    mitigated = pending_risk()
-    assert client.patch(f"/api/v1/ai-governance/risks/{mitigated}", json={"status": "mitigated", "rationale": "Retrained"}).status_code == 200
+    mitigated, proposal_id = pending_risk()
+    assert client.patch(f"/api/v1/ai-governance/risks/{mitigated}", json={"status": "mitigated", "rationale": "Retrained", "proposalId": proposal_id}).status_code == 200
     assert state(mitigated) == ("mitigated", False)
-    resolved = pending_risk()
+    resolved, _ = pending_risk()
     assert _run(client, system, 0.0).json()["status"] == "passed"
     assert state(resolved) == ("resolved", False)
 
@@ -272,7 +299,7 @@ def test_approving_an_acceptance_a_passing_run_resolved_meanwhile_is_refused(tmp
     with tmp_database.connect() as conn:
         risk_id = conn.execute(text("SELECT id FROM governance_risks WHERE system_id = :id"), {"id": system}).scalar()
     url = f"/api/v1/ai-governance/risks/{risk_id}"
-    assert client.patch(url, json={"status": "accepted", "rationale": "Within range"}).status_code == 200
+    proposal = client.patch(url, json={"status": "accepted", "rationale": "Within range"}).json()
     check_access = ai_governance._require_system_access
 
     def passed_meanwhile(*args, **kwargs):  # between the approval's read of the pending risk and its update
@@ -282,7 +309,7 @@ def test_approving_an_acceptance_a_passing_run_resolved_meanwhile_is_refused(tmp
         return membership
 
     monkeypatch.setattr(ai_governance, "_require_system_access", passed_meanwhile)
-    assert approver.post(f"{url}/acceptance/approve").status_code == 409
+    assert approver.post(f"{url}/acceptance/approve", json={"proposalId": proposal["proposalId"]}).status_code == 409
     assert [r.status for r in _findings(tmp_database, system)] == ["resolved"] and _acceptance_records(tmp_database, system) == []
 
 
@@ -409,6 +436,38 @@ def test_a_catalogue_run_supports_a_control_only_while_its_evaluation_still_pass
     assert missing() == 0  # passing again restores the accepted mapping
 
 
+def test_evidence_navigation_resolves_the_measured_check_and_current_control_assignment(tmp_database, monkeypatch):
+    from sqlalchemy import text
+    from config.settings import settings
+
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    gov, _, _, _ = _assigned_control(tmp_database, client, org_id, system)
+    [assignment] = client.get(f"{gov}/systems/{system}/framework-assignments").json()
+    [control] = client.get(f"{gov}/framework-assignments/{assignment['id']}/controls").json()
+    base = "/api/v1/ai-governance"
+    run = _run(client, system, 1.0).json()
+    item_path = f"{base}/evidence-item/{run['id']}"
+    assert client.get(item_path).json()["gateCheck"] == "data_governance"
+    monkeypatch.setattr(settings, "untrusted_external_evidence_linking_enabled", True)
+    response = client.post(item_path + "/links", json={"entity_type": "control", "entity_id": control["id"]})
+    assert response.status_code == 200, response.text
+    record = next(r for r in client.get(f"{base}/evidence-v2/{system}").json() if r["id"] == run["id"])
+    assert record["gateCheck"] == "data_governance" and record["linkedEntities"][0]["entityId"] == control["id"]
+
+    path = f"{base}/systems/{system}/clause-map"
+    unconfirmed = client.get(path).json()
+    assert not any("assessmentIds" in c for f in unconfirmed["frameworks"] for c in f["clauses"])
+    with tmp_database.begin() as conn:
+        conn.execute(text("UPDATE governance_ai_systems SET metadata_json = :metadata WHERE id = :system"), {
+            "system": system, "metadata": json.dumps({"applicability": {"frameworks": [{"key": "ISO42001"}]}}),
+        })
+    scoped = client.get(path).json()
+    assert record["gateCheck"] in scoped["gateChecks"]
+    assert [c["key"] for f in scoped["frameworks"] for c in f["clauses"]
+            if control["id"] in c.get("assessmentIds", [])] == ["ISO42001|A.6.2.4"]
+
+
 def test_an_accepted_mapping_and_an_excluded_control_reach_the_clause_map_and_the_soa(tmp_database):
     import csv
 
@@ -477,7 +536,7 @@ def test_only_the_newest_assigned_version_and_active_controls_speak_for_a_clause
 
 
 def test_an_acknowledged_published_policy_attests_the_policy_clauses_of_its_own_organisation_only(tmp_database):
-    from database.governance_models import OrgPolicy, OrgPolicyAcknowledgement
+    from database.governance_models import OrgPolicy, OrgPolicyAcknowledgement, OrgPolicyVersion
 
     org_id, client = _org(tmp_database)
     foreign_org, _ = _org(tmp_database)
@@ -491,6 +550,10 @@ def test_an_acknowledged_published_policy_attests_the_policy_clauses_of_its_own_
         policy = str(uuid.uuid4())
         with tmp_database.begin() as conn:
             conn.execute(OrgPolicy.__table__.insert().values(id=policy, org_id=str(org), name="AI use policy", status=status, published_version=1, created_by="u"))
+            conn.execute(OrgPolicyVersion.__table__.insert().values(
+                org_id=str(org), policy_id=policy, version=1, name="Published title",
+                published_by="u", published_at="2026-10-30T00:00:00+00:00",
+            ))
             conn.execute(OrgPolicyAcknowledgement.__table__.insert().values(id=str(uuid.uuid4()), org_id=str(org), policy_id=policy, version=1, user_id="u", acknowledged_at="2026-11-01T00:00:00+00:00"))
 
     acknowledged(foreign_org)

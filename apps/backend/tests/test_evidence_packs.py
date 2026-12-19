@@ -4,6 +4,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text as sql
 
@@ -158,7 +159,7 @@ def test_pack_carries_the_statement_of_applicability_risks_remediation_links_pol
     # Acceptance takes two people: one proposes, a different one approves
     proposed = client.patch(f"{GOV}/risks/{risk_id}", json={"status": "accepted", "rationale": "Filter retrain is scheduled", "owner": "risk-lead"})
     assert proposed.status_code == 200, proposed.text
-    treated = approver.post(f"{GOV}/risks/{risk_id}/acceptance/approve")
+    treated = approver.post(f"{GOV}/risks/{risk_id}/acceptance/approve", json={"proposalId": proposed.json()["proposalId"]})
     assert treated.status_code == 200, treated.text
 
     detail = client.get(f"{GOV}/packs/{_pack(client, sid)['id']}").json()
@@ -240,6 +241,45 @@ def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_
     assert not verify_manifest(manifest, body["manifestHash"])["intact"]
 
 
+def test_release_gate_and_pack_acknowledgements_use_the_same_published_policy_title():
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-revision", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        pid = service.create(org, "author", {
+            "name": "Published release policy",
+            "rules": [{"id": "risk-owner", "title": "Risk lead required", "enforcement": "block",
+                       "check": {"fact": "system.owner", "op": "eq", "value": "risk-lead"}}],
+        })["id"]
+        _publish_policy(service, org, pid)
+        service.acknowledge(org, pid, "reader")
+        service.transition(org, pid, "author", "revise")
+        service.update(org, pid, "author", {"name": "Unpublished revision", "rules": []})
+
+    gate = client.get(f"{GOV}/systems/{sid}/gate").json()
+    [blocking] = gate["policy"]["blocking"]
+    assert (blocking["policyName"], blocking["policyVersion"]) == ("Published release policy", 1)
+    download = f"{GOV}/packs/{_pack(client, sid)['id']}/download"
+    manifest = client.get(download).json()["manifest"]
+    [system] = manifest["systems"]
+    acknowledgement = "Published release policy: acknowledged by 1"
+    reason = "Policy rule 'Risk lead required' (Published release policy) fails"
+    assert reason in system["gate"]["reasons"]
+    assert any(
+        check["label"] == acknowledgement
+        for framework in system["clauseMap"]["frameworks"]
+        for clause in framework["clauses"] if clause["key"] == "ISO42001|5.2"
+        for check in clause["checks"]
+    )
+    assert "Unpublished revision" not in json.dumps(manifest)
+    csv_body = client.get(download, params={"format": "csv"}).content.decode("utf-8-sig")
+    assert reason in csv_body and acknowledgement in csv_body
+    assert "Unpublished revision" not in csv_body
+
+
 def test_policy_revisions_use_published_history_and_leave_existing_packs_frozen():
     from database.governance_models import GovernancePolicy
     from src.application.services.policy_service import PolicyService
@@ -284,7 +324,8 @@ def test_policy_revisions_use_published_history_and_leave_existing_packs_frozen(
         assert get_policy(first) == original
 
 
-def test_pack_refuses_an_inconsistent_published_policy_instead_of_omitting_it():
+@pytest.mark.parametrize("missing_version", [1, 2])
+def test_pack_refuses_an_inconsistent_published_policy_instead_of_omitting_it(missing_version):
     from src.application.services.policy_service import PolicyService
 
     org = str(uuid.uuid4())
@@ -294,7 +335,13 @@ def test_pack_refuses_an_inconsistent_published_policy_instead_of_omitting_it():
         service = PolicyService(session)
         pid = service.create(org, "author", {"name": "Published", "body": "Release rules."})["id"]
         _publish_policy(service, org, pid)
-        session.execute(sql("UPDATE org_policies SET published_version = 2 WHERE id = :id"), {"id": pid})
+        service.acknowledge(org, pid, "reader")
+        service.transition(org, pid, "author", "revise")
+        _publish_policy(service, org, pid)
+        session.execute(
+            sql("DELETE FROM org_policy_versions WHERE policy_id = :id AND version = :version"),
+            {"id": pid, "version": missing_version},
+        )
         session.commit()
     res = client.post(f"{GOV}/packs", json={"title": "Inspection", "frameworks": ["ISO42001"], "system_ids": [sid]})
     assert res.status_code == 409, res.text

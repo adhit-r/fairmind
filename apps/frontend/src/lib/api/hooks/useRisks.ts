@@ -37,6 +37,7 @@ export interface Risk {
 
 /** An acceptance one person proposed, waiting for a different person to approve it (status "acceptance_pending"). */
 export interface PendingAcceptance {
+  proposalId?: string
   rationale: string
   owner: string | null
   proposedBy: string
@@ -125,10 +126,13 @@ export function useRisks(systemId?: string) {
   }
 
   // A different person approves a pending acceptance, or either person withdraws it.
-  const settleAcceptance = async (riskId: string, action: 'approve' | 'withdraw') => {
+  const settleAcceptance = async (riskId: string, action: 'approve' | 'withdraw', proposalId: string) => {
     if (!selectedOrg) throw new Error('Select an organisation first.')
-    const response: ApiResponse<unknown> = await apiClient.post(withOrg(API_ENDPOINTS.aiGovernance.riskAcceptance(riskId, action), selectedOrg.id))
-    if (!response.success) throw new Error(response.error || 'Could not record the decision')
+    const response: ApiResponse<unknown> = await apiClient.post(withOrg(API_ENDPOINTS.aiGovernance.riskAcceptance(riskId, action), selectedOrg.id), { proposalId })
+    if (!response.success) {
+      if (response.apiError?.status === 409) reload()
+      throw new Error(response.error || 'Could not record the decision')
+    }
     reload()
   }
 
