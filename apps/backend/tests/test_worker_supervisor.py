@@ -22,7 +22,8 @@ from src.infrastructure.sandbox.launcher import SandboxRefused, SandboxResult, S
 from src.infrastructure.worker import supervisor as supervisor_module
 from src.infrastructure.worker.api_client import Claim, LeaseStop, WorkerApiClient, WorkerRetry
 from src.infrastructure.worker.signer import KmsEd25519Signer, SignerUnavailable, public_jwk
-from src.infrastructure.worker.supervisor import RunnerAdapter, SignerIdentity, Supervisor
+from src.application.evaluation_worker_adapters import ADAPTERS
+from src.infrastructure.worker.supervisor import SignerIdentity, Supervisor
 
 INPUT = b"y_true,y_pred\n1,1\n0,1\n"
 DIGEST = "sha256:" + "a" * 64
@@ -127,6 +128,7 @@ def _binding(monkeypatch):
 
 
 def _supervisor(api, launcher=None, signer=None, **kwargs) -> Supervisor:
+    kwargs.setdefault("adapters", ADAPTERS)
     return Supervisor(api, launcher or FakeLauncher(), signer or LocalSigner(), IDENTITY,
                       heartbeat_seconds=3600, retry_seconds=0, **kwargs)
 
@@ -268,7 +270,7 @@ def test_a_signer_failure_is_a_dependency_failure():
 
 def test_a_lost_lease_abandons_the_attempt():
     api = FakeApi(_claim(), heartbeat_stop=409)
-    sup = Supervisor(api, FakeLauncher(), LocalSigner(), IDENTITY, heartbeat_seconds=0.01, retry_seconds=0)
+    sup = Supervisor(api, FakeLauncher(), LocalSigner(), IDENTITY, adapters=ADAPTERS, heartbeat_seconds=0.01, retry_seconds=0)
 
     class SlowLauncher(FakeLauncher):
         def run(self, digest, budgets, payload):
@@ -330,7 +332,7 @@ def test_a_heartbeat_refused_by_the_edge_is_not_a_lost_lease():
             return super().run(digest, budgets, payload)
 
     api = FakeApi(_claim(), heartbeat_stop=403)
-    sup = Supervisor(api, SlowLauncher(), LocalSigner(), IDENTITY, heartbeat_seconds=0.01, retry_seconds=0)
+    sup = Supervisor(api, SlowLauncher(), LocalSigner(), IDENTITY, adapters=ADAPTERS, heartbeat_seconds=0.01, retry_seconds=0)
     # The thread keeps beating; the final heartbeat before signing is refused too, so the attempt
     # fails with a code rather than being dropped.
     assert sup.run_once() == "worker_dependency_unavailable"

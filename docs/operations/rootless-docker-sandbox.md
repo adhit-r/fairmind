@@ -193,7 +193,7 @@ get.docker.com (which includes `docker-ce-rootless-extras`).
     signs an Evidence Passport with an AWS KMS Ed25519 key before completing the attempt. A timeout,
     OOM, crash, invalid runner output, refused budget or unreachable dependency becomes one of the
     queue's fixed failure codes instead. Only suites whose adapter it knows run
-    (`ADAPTERS` in `src/infrastructure/worker/supervisor.py`; today `ev-tst-01` 1.0.0 for EV-TST-01).
+    (`ADAPTERS` in `src/application/evaluation_worker_adapters.py`; today `ev-tst-01` 1.0.0 for EV-TST-01).
 
     a. Signing key: in KMS create an asymmetric key, usage `SIGN_VERIFY`, key spec
        `ECC_NIST_EDWARDS25519`. Give a dedicated IAM user only `kms:Sign` and `kms:GetPublicKey` on

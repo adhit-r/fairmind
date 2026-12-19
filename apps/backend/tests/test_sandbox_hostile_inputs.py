@@ -22,7 +22,8 @@ import zipfile
 import pytest
 
 from src.infrastructure.sandbox.launcher import SandboxLauncher
-from src.infrastructure.worker.supervisor import ADAPTERS, OUTPUT_INVALID, AttemptFailed, Supervisor
+from src.application.evaluation_worker_adapters import ADAPTERS
+from src.infrastructure.worker.supervisor import OUTPUT_INVALID, AttemptFailed, Supervisor
 
 from .test_sandbox_docker import IMAGE, REPORT, config, digest, orphans, probe, sandbox  # noqa: F401  fixtures
 

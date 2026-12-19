@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
+from src.application.ports.evaluation_worker import RunnerAdapter
 from src.application.ports.evaluation_worker_queue import HEARTBEAT_INTERVAL_SECONDS
-from src.application.services.eval_engines.model import accuracy_verdict
 from src.domain.assurance.evaluation_v2 import canonical_json
 from src.domain.assurance.evidence_passport_v2 import (
     evidence_passport_v2_content_hash,
@@ -58,34 +58,6 @@ _RESULT_STATUS = {"passed": "passed", "failed": "failed", "insufficient": "insuf
 
 # The server caps a Passport's life at the trust policy's maximum evidence age and the key's end.
 PASSPORT_LIFETIME = timedelta(days=30)
-
-
-@dataclass(frozen=True)
-class RunnerAdapter:
-    """How one suite adapter (name, version) drives an apps/eval-runner engine."""
-
-    name: str
-    version: str
-    result_contract: str
-    engine: str
-    slots: Mapping[str, str]  # envelope input role -> runner input slot
-    metrics: frozenset[str]  # the only metric names that may reach a signed Passport
-    # (metrics, suite configuration) -> (status, why): the engine's own verdict, run again on the host so the
-    # container cannot choose its status; raises ValueError when the metrics are out of range or inconsistent.
-    verdict: Callable[[dict[str, Any], dict[str, Any]], tuple[str, str]]
-
-
-ADAPTERS: Mapping[tuple[str, str], RunnerAdapter] = {
-    (adapter.name, adapter.version): adapter
-    for adapter in (
-        RunnerAdapter(
-            "ev-tst-01", "1.0.0", "1.0.0", "EV-TST-01", {"predictions": "predictions"},
-            frozenset({"rows", "errors", "value", "accuracy", "macroF1", "mae", "rmse", "r2",
-                       "baseline", "lastRelease", "dropVsLastRelease"}),  # apps/eval-runner METRICS
-            accuracy_verdict,
-        ),
-    )
-}
 
 
 @dataclass(frozen=True)
@@ -165,7 +137,7 @@ class Supervisor:
         signer: Any,
         identity: SignerIdentity,
         *,
-        adapters: Mapping[tuple[str, str], RunnerAdapter] = ADAPTERS,
+        adapters: Mapping[tuple[str, str], RunnerAdapter],  # src.application.evaluation_worker_adapters.ADAPTERS
         heartbeat_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
         retry_seconds: float = 2.0,
         retries: int = 5,

@@ -24,7 +24,9 @@ from src.infrastructure.sandbox.launcher import SandboxConfig, SandboxLauncher, 
 from src.infrastructure.security import Ed25519EvidenceVerifier
 from src.infrastructure.worker import supervisor as supervisor_module
 from src.infrastructure.worker.api_client import WorkerApiClient
-from src.infrastructure.worker.supervisor import RunnerAdapter, SignerIdentity, Supervisor
+from src.application.evaluation_worker_adapters import ADAPTERS as WORKER_ADAPTERS
+from src.application.ports.evaluation_worker import RunnerAdapter
+from src.infrastructure.worker.supervisor import SignerIdentity, Supervisor
 from tests.test_evaluation_worker_api import (
     INPUT_BYTES,
     INPUT_DIGEST,
@@ -128,8 +130,8 @@ def test_supervisor_completes_one_suite_and_fails_the_next(runner_suites, worker
 IT_IMAGE = os.environ.get("FAIRMIND_SANDBOX_IT_IMAGE", "")
 # The fixture's adapter tuple, with the production EV-TST-01 metric allowlist the real runner meets.
 IT_ADAPTERS = {key: RunnerAdapter(*key, "1.0.0", "EV-TST-01", {"scenario_set": "predictions"},
-                                  supervisor_module.ADAPTERS[("ev-tst-01", "1.0.0")].metrics,
-                                  supervisor_module.ADAPTERS[("ev-tst-01", "1.0.0")].verdict)
+                                  WORKER_ADAPTERS[("ev-tst-01", "1.0.0")].metrics,
+                                  WORKER_ADAPTERS[("ev-tst-01", "1.0.0")].verdict)
                for key in ADAPTERS}
 
 
