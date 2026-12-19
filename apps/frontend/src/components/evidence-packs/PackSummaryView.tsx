@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react'
 import '@/app/(dashboard)/reports/system/system-assurance.css'
 import { ReportReview } from '@/app/(dashboard)/reports/system/ReportReview'
-import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry } from '@/lib/api/hooks/useEvidencePacks'
+import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry, PackViolationRemediation } from '@/lib/api/hooks/useEvidencePacks'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 
@@ -87,6 +87,10 @@ function DataTable<T>({ rows, rowKey, columns }: { rows: T[]; rowKey: (row: T) =
 
 const RECORD_NAME = 'text-[var(--fm-ink)]'
 
+function LinkedRecordId({ label, id }: { label: string; id: string }) {
+  return <div className="mt-1 text-xs text-[var(--fm-ink2)] [overflow-wrap:anywhere]">{label} <code>{id}</code></div>
+}
+
 function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: PackSystemEntry[] }) {
   const workflows = org.workflows ?? []
   const policies = org.policies ?? []
@@ -150,12 +154,59 @@ function OrganisationCard({ org, systems }: { org: PackOrganisation; systems: Pa
   )
 }
 
+function ViolationTask({ task }: { task: PackViolationRemediation }) {
+  const label = `Plan task #${task.task_number}`
+  const status = (value: string) => value.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+  return (
+    <article aria-label={label} className="min-w-0 border-b border-[var(--fm-line)] py-4 text-sm [overflow-wrap:anywhere] last:border-0">
+      <h3 className="font-semibold text-[var(--fm-ink)]">{label} · {task.title}</h3>
+      <p className="mt-1 text-[var(--fm-ink2)]">
+        {task.owner ? `Owner · ${task.owner}` : 'No owner recorded'} · {status(task.priority)} priority{task.due_date && ` · Due ${task.due_date}`}
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div className="grid content-start gap-2">
+          <Stat label="Task status">{status(task.status)}</Stat>
+          <Stat label="Task ID">{task.task_id}</Stat>
+        </div>
+        <div className="grid content-start gap-2">
+          <Stat label="Violation status">{status(task.violation_status)}</Stat>
+          <Stat label="Violation ID">{task.violation_id}</Stat>
+        </div>
+        <div className="grid content-start gap-2">
+          <Stat label="Finding status">{status(task.finding_status)}</Stat>
+          <Stat label="Finding ID">{task.finding_id}</Stat>
+        </div>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {task.evaluation_id ? <Stat label="Evaluation ID">{task.evaluation_id}</Stat> : <Stat label="Review method">Manual review</Stat>}
+        {task.retest_evidence_id
+          ? <Stat label="Retest evidence ID">{task.retest_evidence_id}</Stat>
+          : task.evaluation_id && <Stat label="Retest evidence">No retest verified yet</Stat>}
+        {task.verified_by && <Stat label="Reviewer ID">{task.verified_by}</Stat>}
+        {task.verified_at && (
+          <Stat label="Verified at">
+            <time dateTime={task.verified_at}>
+              {new Date(task.verified_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })} UTC
+            </time>
+          </Stat>
+        )}
+      </div>
+      {task.verification_note && <div className="mt-3"><Stat label="Verification note"><p className="whitespace-pre-wrap">{task.verification_note}</p></Stat></div>}
+      {task.violation_status === 'in_remediation' && <p className="mt-3 text-[var(--fm-ink2)]">Verification pending</p>}
+    </article>
+  )
+}
+
 function SystemCard({ entry }: { entry: PackSystemEntry }) {
   const seal = sealStatus(entry)
   const verdict = entry.gate.verdict
   const soa = entry.controlApplicability ?? []
   const risks = entry.risks ?? []
   const remediation = entry.remediation ?? []
+  const tasks = remediation.filter((t) => t.source !== 'compliance_violation')
+  const violations = remediation.filter((t) => t.source === 'compliance_violation')
+  const findingIds = new Set(violations.map((task) => task.finding_id))
+  const retestIds = new Set(violations.map((task) => task.retest_evidence_id).filter(Boolean))
   const links = entry.controlLinks ?? []
   return (
     <Card className="p-5">
@@ -250,7 +301,10 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
               {entry.evidence.map((e) => (
                 <tr key={e.id} className="border-t border-[var(--fm-line)]">
                   <td className={`${TD} whitespace-nowrap text-[var(--fm-ink2)]`}>{e.type.replace(/_/g, ' ')}</td>
-                  <td className={`${TD} text-[var(--fm-ink)]`}>{e.title || <span className="font-mono text-xs text-[var(--fm-ink3)]">{e.hash.slice(0, 16)}</span>}</td>
+                  <td className={`${TD} text-[var(--fm-ink)]`}>
+                    {e.title || <span className="font-mono text-xs text-[var(--fm-ink3)]">{e.hash.slice(0, 16)}</span>}
+                    {retestIds.has(e.id) && <LinkedRecordId label="Retest evidence ID" id={e.id} />}
+                  </td>
                   <td className={`${TD} text-[var(--fm-ink2)]`}>{resultOf(e)}</td>
                   <td className="whitespace-nowrap py-2 align-top text-[var(--fm-ink2)]">{formatDate(e.createdAt)}</td>
                 </tr>
@@ -307,7 +361,10 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
       {risks.length > 0 && (
         <Section title={`Risk register: ${risks.length}`}>
           <DataTable rows={risks} rowKey={(r) => r.id} columns={[
-            ['Risk', (r) => <span className={RECORD_NAME}>{r.title}</span>],
+            ['Risk', (r) => <>
+              <span className={RECORD_NAME}>{r.title}</span>
+              {findingIds.has(r.id) && <LinkedRecordId label="Finding ID" id={r.id} />}
+            </>],
             ['Severity', (r) => `${r.severity}, ${r.likelihood}`],
             ['Status', (r) => r.status],
             ['Treatment', (r) => <span className="whitespace-pre-line">{r.decision ? treatment(r.decision) : r.mitigation}</span>],
@@ -317,13 +374,14 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
       )}
       {remediation.length > 0 && (
         <Section title={`Remediation: ${remediation.length}`}>
-          <DataTable rows={remediation} rowKey={(t) => t.id} columns={[
+          {violations.map((task) => <ViolationTask key={task.task_id} task={task} />)}
+          {tasks.length > 0 && <DataTable rows={tasks} rowKey={(t) => t.id} columns={[
             ['Task', (t) => <span className={RECORD_NAME}>{t.title}</span>],
             ['Owner', (t) => t.owner || ''],
             ['Priority', (t) => t.priority],
             ['Status', (t) => t.status],
             ['Due', (t) => <span className="whitespace-nowrap">{formatDate(t.due_date)}</span>],
-          ]} />
+          ]} />}
         </Section>
       )}
       {links.length > 0 && (
