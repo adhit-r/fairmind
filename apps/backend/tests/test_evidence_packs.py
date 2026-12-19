@@ -184,6 +184,17 @@ def _publish_policy(service, org_id, policy_id):
     return service.transition(org_id, policy_id, "publisher", "publish")
 
 
+RELEASE_POLICY = {
+    "name": "AI release policy",
+    "summary": "Every release requires an owner and approval.",
+    "rules": [
+        {"id": "owner", "title": "Named owner", "check": {"fact": "system.owner", "op": "exists"}},
+        {"id": "approval", "title": "Approved", "enforcement": "block",
+         "check": {"fact": "approval.status", "op": "eq", "value": "approved"}},
+    ],
+}
+
+
 def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_results():
     import csv
     import io
@@ -196,23 +207,14 @@ def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_
     _system_with_attestation(client)  # The same policy applies, but this system is outside the pack.
     with db_manager.SessionLocal() as session:
         service = PolicyService(session)
-        fields = {
-            "name": "AI release policy",
-            "summary": "Every release requires an owner and approval.",
-            "rules": [
-                {"id": "owner", "title": "Named owner", "check": {"fact": "system.owner", "op": "exists"}},
-                {"id": "approval", "title": "Approved", "enforcement": "block",
-                 "check": {"fact": "approval.status", "op": "eq", "value": "approved"}},
-            ],
-        }
-        pid = service.create(org, "author", fields)["id"]
+        pid = service.create(org, "author", RELEASE_POLICY)["id"]
         published = _publish_policy(service, org, pid)
         service.acknowledge(org, pid, "private-reader")
         run = service.enforce(org, policy_id=pid, system_id=sid)
         assert run["passed"] == run["failed"] == 1
         service.create(org, "author", {"name": "Never published"})
         other = str(uuid.uuid4())
-        other_id = service.create(other, "author", fields)["id"]
+        other_id = service.create(other, "author", RELEASE_POLICY)["id"]
         _publish_policy(service, other, other_id)
 
     pack = _pack(client, sid)
@@ -222,7 +224,7 @@ def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_
     assert verify_manifest(manifest, body["manifestHash"])["intact"]
     [policy] = manifest["organisation"]["policies"]
     assert policy["id"] == pid and policy["source"] == "policy_centre"
-    assert policy["name"] == fields["name"] and policy["version"] == 1
+    assert policy["name"] == RELEASE_POLICY["name"] and policy["version"] == 1
     assert policy["approver"] == "reviewer" and policy["approved_at"] == published["approvedAt"]
     assert policy["acknowledged_count"] == 1 and "private-reader" not in json.dumps(policy)
     [version] = policy["versions"]
@@ -239,6 +241,57 @@ def test_pack_exports_the_published_policy_and_only_the_selected_systems_latest_
     assert json.loads(row["versions"]) == [version] and json.loads(row["rule_results"]) == results
     results[0]["outcome"] = "pass"
     assert not verify_manifest(manifest, body["manifestHash"])["intact"]
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", {"rule_id": "unknown"}, {"enforcement": "warn"}, {"severity": "low"}])
+def test_pack_refuses_inconsistent_latest_rule_results(change):
+    from database.governance_models import OrgPolicyEvaluation
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-results", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        pid = service.create(org, "author", RELEASE_POLICY)["id"]
+        _publish_policy(service, org, pid)  # The complete first run must not fill gaps in the next one.
+        run = service.enforce(org, policy_id=pid, system_id=sid)
+        results = OrgPolicyEvaluation.__table__
+        approval = results.select().where(results.c.run_id == run["runId"], results.c.rule_id == "approval")
+        row = session.execute(approval).mappings().one()
+        assert row["outcome"] == "fail"
+        if change == "duplicate":
+            session.execute(results.insert(), {**row, "id": str(uuid.uuid4())})
+        else:
+            mutation = results.delete() if change == "missing" else results.update().values(**change)
+            session.execute(mutation.where(results.c.id == row["id"]))
+        session.commit()
+
+    res = client.post(f"{GOV}/packs", json={"title": "Inspection", "frameworks": ["ISO42001"], "system_ids": [sid]})
+    assert res.status_code == 409, res.text
+    assert client.get(f"{GOV}/packs").json() == []
+
+
+def test_pack_keeps_an_unevaluated_system_distinct_from_an_incomplete_run():
+    from src.application.services.policy_service import PolicyService
+
+    org = str(uuid.uuid4())
+    client = _client("policy-unevaluated", auth_headers(org_id=org))
+    sid = _system_with_attestation(client)
+    with db_manager.SessionLocal() as session:
+        service = PolicyService(session)
+        pid = service.create(org, "author", RELEASE_POLICY)["id"]
+        _publish_policy(service, org, pid)
+        session.execute(sql("DELETE FROM org_policy_evaluations WHERE policy_id = :pid AND rule_id = 'approval'"), {"pid": pid})
+        session.commit()
+
+    # The new system has no recorded run. The incomplete one belongs to a different system.
+    new_sid = _system_with_attestation(client)
+    pack = _pack(client, new_sid)
+    [policy] = client.get(f"{GOV}/packs/{pack['id']}").json()["manifest"]["organisation"]["policies"]
+    assert policy["id"] == pid and policy["rule_results"] == []
+    res = client.post(f"{GOV}/packs", json={"title": "Inspection", "frameworks": ["ISO42001"], "system_ids": [new_sid, sid]})
+    assert res.status_code == 409, res.text
 
 
 def test_release_gate_and_pack_acknowledgements_use_the_same_published_policy_title():

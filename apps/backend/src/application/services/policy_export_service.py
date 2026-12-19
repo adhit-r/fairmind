@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 from sqlalchemy import text
@@ -50,6 +52,7 @@ _RESULTS = text("""
 def published_policies(db: Session, org_id: str, system_ids: list[str]) -> list[dict[str, Any]]:
     """Export published versions (including retired history) and scoped rule outcomes without re-running enforcement."""
     policies: dict[str, dict[str, Any]] = {}
+    expected_rules: dict[str, Counter[tuple[str, str, str]]] = {}
     snapshots = []
     rows = db.execute(_PUBLICATIONS, {"org": org_id})
     for policy_id, publications in groupby(rows, key=lambda row: row.policy_id):
@@ -63,6 +66,7 @@ def published_policies(db: Session, org_id: str, system_ids: list[str]) -> list[
             raise PolicyExportError("Cannot export policies. A published version is missing or inconsistent.")
         snapshots.append(current.id)
         rules = json.loads(current.rules_json)
+        expected_rules[policy_id] = Counter((r["id"], r["severity"], r["enforcement"]) for r in rules)
         frameworks = sorted({ref.split(":", 1)[0] for rule in rules for ref in rule.get("controls", [])})
         policies[policy_id] = {
             "source": "policy_centre",
@@ -92,7 +96,15 @@ def published_policies(db: Session, org_id: str, system_ids: list[str]) -> list[
         }
     if snapshots and system_ids:
         params = {"org": org_id, "systems": system_ids, "snapshots": snapshots}
-        for row in db.execute(_RESULTS, params).mappings():
-            result = dict(row)
-            policies[result.pop("policy_id")]["rule_results"].append(result)
+        rows = db.execute(_RESULTS, params).mappings()
+        # A system may have no run yet. Each recorded run includes every
+        # published rule exactly once, even when its outcome is not_applicable.
+        for (policy_id, _), run in groupby(rows, key=itemgetter("policy_id", "system_id")):
+            results = [dict(row) for row in run]
+            actual = Counter((r["rule_id"], r["severity"], r["enforcement"]) for r in results)
+            if actual != expected_rules[policy_id]:
+                raise PolicyExportError("Cannot export policies. The latest enforcement run does not match its published rules.")
+            for result in results:
+                del result["policy_id"]
+            policies[policy_id]["rule_results"].extend(results)
     return list(policies.values())
