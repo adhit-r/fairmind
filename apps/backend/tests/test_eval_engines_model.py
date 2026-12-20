@@ -54,6 +54,16 @@ def test_task_accuracy_regression_lower_mae_is_better():
     assert _run("EV-TST-01", {"task": "regression", "baseline": 0.5}, predictions=d)["status"] == "failed"
 
 
+def test_task_accuracy_regression_against_a_perfect_last_release():
+    # No relative increase exists from an MAE of 0: the drop is null, and any MAE above 0 fails.
+    params = {"task": "regression", "baseline": 1.0, "last_release": 0}
+    worse = _run("EV-TST-01", params, predictions=b"y_true,y_pred\n" + b"1,1.5\n2,2\n" * 20)
+    assert worse["status"] == "failed" and worse["metrics"]["dropVsLastRelease"] is None
+    assert "MAE of 0 in the last release" in worse["summary"]
+    same = _run("EV-TST-01", params, predictions=b"y_true,y_pred\n" + b"1,1\n2,2\n" * 20)
+    assert same["status"] == "passed" and same["metrics"]["dropVsLastRelease"] is None
+
+
 def test_task_accuracy_without_a_baseline_is_insufficient_and_bad_task_is_rejected():
     d = _csv(_labelled(100, 0.9))
     out = _run("EV-TST-01", predictions=d)

@@ -143,11 +143,11 @@ try:
     s.connect(("1.1.1.1", 53)); s.send(b"x"); reached = 1
 except OSError:
     reached = 0
-report(interfaces=",".join(sorted(os.listdir("/sys/class/net"))), reached=reached)
+report(only_loopback=int(os.listdir("/sys/class/net") == ["lo"]), reached=reached)  # metrics are numbers only
 """)
     result = sandbox.run(digest(), {}, b"")
     assert result.outcome == "completed", result
-    assert result.output["metrics"] == {"interfaces": "lo", "reached": 0}
+    assert result.output["metrics"] == {"only_loopback": 1, "reached": 0}
 
 
 def test_runs_as_65532_with_no_capabilities(sandbox, monkeypatch):

@@ -25,10 +25,10 @@ MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024
 MAX_PARAM_TEXT = 256
 
-# The static engine map: engine id -> the metrics allowed out of the sandbox.
+# The static engine map: engine id -> the metrics allowed out of the sandbox. Numbers only: no text leaves.
 METRICS = {
     "EV-TST-01": frozenset(
-        {"rows", "metric", "value", "accuracy", "macroF1", "mae", "rmse", "r2", "baseline", "lastRelease", "dropVsLastRelease"}
+        {"rows", "errors", "value", "accuracy", "macroF1", "mae", "rmse", "r2", "baseline", "lastRelease", "dropVsLastRelease"}
     ),
 }
 
