@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
+from api.routes.discovery_sources import steps as read_steps
 from api.routes.discovery_sources.catalog import SERVICES, Service, _app_name
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
@@ -565,7 +566,9 @@ def detect(
 def _seen_detail(a: Dict[str, Any]) -> str:
     m = a["metadata"]
     if a["source"] == "proxy_logs":
-        return f"{m.get('requests', 0)} requests" + (f" by {m.get('distinct_users')} people" if m.get("distinct_users") else "")
+        count, users = m.get("requests", 0), m.get("distinct_users")
+        requests = "1 request" if count == 1 else f"{count} requests"
+        return requests + (" by 1 person" if users == 1 else f" by {users} people" if users else "")
     if a["source"] == "okta":
         return f"{m.get('distinct_users_30_days', 0)} people signed in through Okta in 30 days"
     if a["source"] in NETWORK_ONLY:
@@ -790,12 +793,19 @@ def _stance(db: Session, org: str) -> Dict[str, Dict[str, Any]]:
     }
 
 
-def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Dict[str, str]:
+def _observations(assets, reports, people: People) -> Tuple[Dict[str, str], Dict[str, str]]:
     """Index only sightings of the subject itself. Reading the queue or syncing another tool is not a sighting."""
     seen: Dict[str, str] = {}
 
+    latest: Dict[str, str] = {}
+
+    def observe(iid, at):
+        if at:
+            latest[iid] = max(latest.get(iid, ""), at)
+
     def note(key, at):
         if at:
+            observe(source_id, at)
             seen[key] = max(seen.get(key, ""), at)
 
     def use(service, who, at, signal=None):
@@ -804,10 +814,9 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
             note(f"{signal}:personal:{service}:{(people.resolve(who) or who).lower()}", at)
 
     for a in assets:
-        at = a["updatedAt"]
-        # Promotion and dismissal also touch updated_at. Only trust updates from a sync.
-        if a["status"] != "new" and at > (synced.get(a["integrationId"]) or ""):
-            at = a["discoveredAt"]
+        source_id = a["integrationId"]
+        at = a["observedAt"]
+        observe(source_id, at)  # A registry entry may never generate a finding of its own.
         source = a["source"]
         if source in ("litellm", "openai"):
             note(f"leaver:{a['id']}", at)
@@ -823,8 +832,10 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
                 for who in a["metadata"].get("requests_by_user") or {}:
                     use(service.key, who, at, "proxy")
 
-    for _, raw, at in reports:
+    for _, raw, at, source_id in reports:
         data = json.loads(raw or "{}")
+        if data.get("people") or data.get("devices"):
+            observe(source_id, at)  # No read_at on a heartbeat or a push report.
         for svc, seats in (data.get("seats") or {}).items():
             for who in seats:
                 note(f"leaver_seat:{svc}:{who}", at)
@@ -848,32 +859,172 @@ def _observations(assets, reports, people: People, synced: Dict[str, str]) -> Di
             note("app:" + _app_name(app["name"]), at)
         for host in data.get("unknown_hosts") or []:
             note("host:" + host["host"], at)
-    return seen
+    return seen, latest
 
 
 def _current(db: Session, org: str) -> Dict[str, Any]:
-    assets = [hub._asset_out(r) for r in db.execute(text(f"SELECT {hub._ASSET_COLS} FROM governance_discovered_assets WHERE org_id = :org"), {"org": org}).fetchall()]
+    assets = []
+    for row in db.execute(text(f"SELECT {hub._ASSET_COLS}, observed_at FROM governance_discovered_assets WHERE org_id = :org"), {"org": org}):
+        asset = hub._asset_out(row)
+        # Legacy rows can predate the dedicated observation column.
+        asset["observedAt"] = row.observed_at or (asset["updatedAt"] if asset["status"] == "new" else asset["discoveredAt"])
+        assets.append(asset)
     from api.routes.agent import agent_as_facts
     from api.routes.browser_reports import reports_as_facts as browser_facts
-    from api.routes.laptop_reports import reports_as_facts
+    from api.routes.laptop_reports import ReportTimes, reports_as_facts
 
-    reports = list(db.execute(text("SELECT source, facts_json, read_at FROM governance_source_facts WHERE org_id = :org"), {"org": org}).fetchall())
-    reports += [(src, raw, None) for src, raw in reports_as_facts(db, org) + agent_as_facts(db, org) + browser_facts(db, org)]
+    # People and Fleet merge by identity. Let the newest read win when two
+    # connections disagree, independent of insertion order.
+    reports = list(db.execute(
+        text("SELECT source, facts_json, read_at, integration_id FROM governance_source_facts "
+             "WHERE org_id = :org ORDER BY read_at, integration_id"), {"org": org}
+    ).fetchall())
+    # Push-based reports are consolidated by kind, independent of the connector's last pull.
+    laptop_times: Dict[str, ReportTimes] = {}
+    browser_times: Dict[str, ReportTimes] = {}
+    agent_times: Dict[str, ReportTimes] = {}
+    pushed = reports_as_facts(db, org, times=laptop_times) + agent_as_facts(db, org, times=agent_times) + browser_facts(db, org, times=browser_times)
+    reports += [(src, raw, None, src) for src, raw in pushed]
     _, matches = org_catalogue(db, org)
     if matches:
-        reports = [(src, apply_org_matches(raw, matches), at) for src, raw, at in reports]
-    facts = [(src, raw) for src, raw, _ in reports]
+        reports = [(src, apply_org_matches(raw, matches), at, iid) for src, raw, at, iid in reports]
+    facts = [(src, raw) for src, raw, _, _ in reports]
     people, fleet = People(facts), Fleet(facts)
     stance = _stance(db, org)
-    connections = db.execute(text("SELECT id, kind, last_synced_at FROM governance_integrations WHERE org_id = :org"), {"org": org}).fetchall()
-    synced = {k: at for k, _, at in connections if at}
-    observed = {kind for _, kind, at in connections if at} | {a["source"] for a in assets} | {src for src, _ in facts}
-    observations = _observations(assets, reports, people, synced)
+    connections = db.execute(
+        text("""
+            SELECT i.id, i.kind, i.name, i.last_synced_at, i.config_json, i.last_sync_summary,
+                (SELECT r.steps_json FROM governance_integration_runs r
+                 WHERE r.org_id = i.org_id AND r.integration_id = i.id AND r.status = 'ok'
+                   AND r.finished_at = i.last_synced_at LIMIT 1) AS last_steps
+            FROM governance_integrations i WHERE i.org_id = :org ORDER BY i.name, i.id
+        """), {"org": org}
+    ).fetchall()
+    observed = {r.kind for r in connections if r.last_synced_at} | {a["source"] for a in assets} | {src for src, _ in facts}
+    observations, latest = _observations(assets, reports, people)
+    # Discovery retains items after they leave the registry. Use each registry's
+    # last successful snapshot for approvals, keeping prior observations for history.
+    registry_syncs = {r.id: r.last_synced_at for r in connections if r.kind == "mcp_registry" and r.last_synced_at}
+    if registry_syncs:
+        assets = [a for a in assets if a["source"] != "mcp_registry" or a["integrationId"] not in registry_syncs
+                  or a["observedAt"] == registry_syncs[a["integrationId"]]]
     findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet, observations)
     return {
         "assets": assets, "people": people, "fleet": fleet, "stance": stance, "findings": findings, "facts": facts,
-        "kinds": {kind for _, kind, _ in connections}, "observedKinds": observed,
-        "observations": observations,
+        "connections": connections, "observedKinds": observed, "reports": reports,
+        "laptopTimes": laptop_times, "browserTimes": browser_times, "agentTimes": agent_times,
+        "observations": observations, "latest": latest,
+    }
+
+
+# Discovery allows the scheduler 15 minutes after a run is due (healthOf in discovery.ts).
+_SYNC_GRACE = timedelta(minutes=15)
+
+
+def _source_health(row, config, observed, now):
+    last = _when(row.last_synced_at)
+    summary = hub._load_json_value(row.last_sync_summary, {}) or {}
+    due = _when(hub._next_sync(config, last.isoformat())) if last else None
+    if "error" in summary:
+        status = "failed"
+    elif not last:
+        status = "unknown" if row.last_synced_at or observed else "never"
+    elif not due:
+        status = "snapshot"
+    else:
+        status = "stale" if now > due + _SYNC_GRACE else "current"
+    return {
+        "id": row.id, "name": row.name, "kind": row.kind, "status": status,
+        "lastSyncedAt": last.isoformat() if last else None,
+        "lastAttemptAt": summary.get("at") or row.last_synced_at,
+        "lastObservedAt": observed, "nextSyncAt": due.isoformat() if due else None,
+        "directoryFailed": bool(summary.get("directoryFailed")),
+    }
+
+
+def _report_health(kind, name, received, observed, now, days):
+    # An agent heartbeat, browser visit or script upload is not a scheduled scan.
+    contact = _when(received)
+    if not contact:
+        status = "unknown" if received or observed else "never"
+    else:
+        status = "stale" if now > contact + timedelta(days=days) else "report"
+    return {
+        "id": kind, "kind": kind, "name": name, "status": status,
+        "lastContactAt": received, "lastObservedAt": observed,
+        "lastSyncedAt": None, "lastAttemptAt": None, "nextSyncAt": None,
+    }
+
+
+def _inputs(kinds, people, fleet):
+    return {
+        "observedKinds": sorted(kinds),
+        "proxyLogs": "proxy_logs" in kinds, "okta": "okta" in kinds, "entra": "entra" in kinds,
+        "gateway": "litellm" in kinds, "mcpRegistry": "mcp_registry" in kinds,
+        "people": len(people.by_email), "seatLists": sorted(k for k in fleet.seats if fleet.compared(k)),
+        "laptopScript": "laptop_script" in kinds, "laptops": len(fleet.laptops), "browsers": fleet.browsers,
+    }
+
+
+def _coverage(db, org, cur, now):
+    """Keep all evidence for review. Count only in-schedule inputs as continuous coverage."""
+    from api.routes import agent, browser_reports, laptop_reports
+
+    sources = []
+    active = set()
+    current_facts = []
+    by_id = {iid: (raw, read_at) for _, raw, read_at, iid in cur["reports"]}
+    latest = cur["latest"]
+    input_steps = {"entra": "apps", "okta": "sso", "github": "mcp"}
+    registry_reads = {(a["integrationId"], a["observedAt"]) for a in cur["assets"] if a["source"] == "mcp_registry"}
+    kinds = {r.kind for r in cur["connections"]}
+    for row in cur["connections"]:
+        config = hub._load_json_value(row.config_json, {}) or {}
+        if row.kind == laptop_reports.KIND:
+            laptop = cur["laptopTimes"].get(row.id, laptop_reports.ReportTimes())
+            sources.append(_report_health(row.kind, row.name, laptop.contact or row.last_synced_at, laptop.observed, now, 30))
+            browser = cur["browserTimes"].get(row.id, laptop_reports.ReportTimes())
+            if config.get("browser_token_hash") or browser.contact:
+                sources.append(_report_health(browser_reports.KIND, "Browser extension", browser.contact, browser.observed, now, 30))
+        elif row.kind == agent.KIND:
+            times = cur["agentTimes"].get(row.id, laptop_reports.ReportTimes())
+            observed = agent.last_observation(db, org, row.id, times)
+            sources.append(_report_health(row.kind, row.name, times.contact, observed, now, agent.QUIET_DAYS))
+        else:
+            source = _source_health(row, config, latest.get(row.id), now)
+            sources.append(source)
+            if source["status"] != "current":
+                continue
+            step = input_steps.get(row.kind)
+            # Enabling a step after a sync cannot retroactively run it.
+            skipped = {s["key"] for s in hub._load_json_value(row.last_steps, []) if s.get("off")}
+            if step and read_steps.disabled(config, step):
+                source["disabledStep"] = step
+            elif step in skipped:
+                source["pendingStep"] = step
+            elif row.kind != "mcp_registry" or (row.id, row.last_synced_at) in registry_reads:
+                # The MCP detector compares against a populated registry.
+                active.add(row.kind)
+
+            # A directory read can fail independently of app discovery. A healthy
+            # sibling of the same kind must not make these cached facts current.
+            if row.id in by_id and "people" not in skipped and not read_steps.disabled(config, "people"):
+                raw, read_at = by_id[row.id]
+                source["lastFactsAt"] = read_at
+                at = _when(read_at)
+                if not source["directoryFailed"] and at and now <= at + timedelta(minutes=hub._schedule(config)) + _SYNC_GRACE:
+                    current_facts.append((row.kind, raw))
+                else:
+                    source["factsStale"] = True
+    people, fleet = cur["people"], cur["fleet"]
+    if len(current_facts) != len(cur["facts"]):
+        people, fleet = People(current_facts), Fleet(current_facts)
+    return {
+        **_inputs(cur["observedKinds"], cur["people"], cur["fleet"]),
+        "sourceKinds": sorted(kinds), "sources": sources, "current": _inputs(active, people, fleet),
+        "approvedTools": sum(1 for s in cur["stance"].values() if s["status"] in ("approved", "limited")),
+        "ssoTools": sum(1 for s in cur["stance"].values() if s["sso_required"]),
+        "blockedTools": sum(1 for s in cur["stance"].values() if s["status"] == "not_allowed"),
     }
 
 
@@ -881,11 +1032,13 @@ def _current(db: Session, org: str) -> Dict[str, Any]:
 def shadow_ai(http: Request, db: Session = Depends(get_db)):
     org = _caller_org(http)
     cur = _current(db, org)
+    coverage = _coverage(db, org, cur, datetime.now(timezone.utc))
     now = _now()
     states = {
-        r[0]: {"status": r[1], "reason": r[2], "firstSeen": r[3], "lastSeen": r[4], "nudgedAt": r[5]}
+        r[0]: {"status": r[1], "reason": r[2], "firstSeen": r[3], "lastSeen": r[4], "nudgedAt": r[5], "reviewedAt": r[6]}
         for r in db.execute(
-            text("SELECT finding_key, status, reason, first_seen, last_seen, nudged_at FROM governance_shadow_states WHERE org_id = :org"), {"org": org}
+            text("SELECT finding_key, status, reason, first_seen, last_seen, nudged_at, reviewed_at "
+                 "FROM governance_shadow_states WHERE org_id = :org"), {"org": org}
         ).fetchall()
     }
     for f in cur["findings"]:
@@ -910,13 +1063,12 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
                 ),
                 {"id": str(uuid.uuid4()), "org": org, "k": key, "seen": seen, "now": now},
             )
-            st = states[key] = {"status": "open", "reason": None, "firstSeen": seen, "lastSeen": seen, "nudgedAt": None}
+            st = states[key] = {"status": "open", "reason": None, "firstSeen": seen, "lastSeen": seen, "nudgedAt": None, "reviewedAt": None}
         f.update(st)
     db.commit()
     live = {f["key"] for f in cur["findings"]}
     resolved = [{"key": k, **v} for k, v in states.items() if k not in live and v["status"] == "open"]
     resolved.sort(key=lambda r: r["lastSeen"] or "", reverse=True)
-    k = cur["observedKinds"]
     unknown = unknown_with_states(db, org, cur)
     return {
         "unknownApps": sum(1 for u in unknown if u["status"] == "open"),
@@ -924,23 +1076,7 @@ def shadow_ai(http: Request, db: Session = Depends(get_db)):
         "resolved": resolved[:100],
         "stories": stories(cur["findings"]),
         "map": usage_map(cur["assets"], cur["people"], cur["stance"], cur["findings"], cur["fleet"]),
-        "coverage": {
-            "proxyLogs": "proxy_logs" in k,
-            "okta": "okta" in k,
-            "entra": "entra" in k,
-            "gateway": "litellm" in k,
-            "mcpRegistry": "mcp_registry" in k,
-            "people": len(cur["people"].by_email),
-            "approvedTools": sum(1 for s in cur["stance"].values() if s["status"] in ("approved", "limited")),
-            "ssoTools": sum(1 for s in cur["stance"].values() if s["sso_required"]),
-            "seatLists": sorted(k for k in cur["fleet"].seats if cur["fleet"].compared(k)),
-            "sourceKinds": sorted(cur["kinds"]),
-            "observedKinds": sorted(k),
-            "blockedTools": sum(1 for s in cur["stance"].values() if s["status"] == "not_allowed"),
-            "laptopScript": "laptop_script" in k,
-            "laptops": len(cur["fleet"].laptops),
-            "browsers": cur["fleet"].browsers,
-        },
+        "coverage": coverage,
     }
 
 
@@ -1045,6 +1181,8 @@ def _set_state(db: Session, org: str, key: str, who: Any, **cols: Any) -> None:
     if not cols or cols.keys() - {"status", "reason", "nudged_at"}:
         raise ValueError("Unsupported shadow finding fields")
     sets = ", ".join(f"{c} = :{c}" for c in cols)
+    if "status" in cols:
+        sets += ", reviewed_at = :now"
     params = {"org": org, "k": key, "by": getattr(who, "user_id", None), "now": _now(), **cols}
     res = db.execute(text(f"UPDATE governance_shadow_states SET {sets}, updated_by = :by, updated_at = :now WHERE org_id = :org AND finding_key = :k"), params)
     if not res.rowcount:

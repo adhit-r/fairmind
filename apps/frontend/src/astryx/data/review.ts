@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useOrg } from '@/context/OrgContext'
 import { apiClient, type ApiResponse } from '@/lib/api/api-client'
 import { useOrgResource, withOrg } from '@/lib/api/hooks/usePacks'
 import type { DiscoveredAsset, IntegrationKind } from '@/lib/api/hooks/useIntegrations'
@@ -171,6 +172,38 @@ export interface Finding {
   firstSeen: string
   lastSeen: string
   nudgedAt: string | null
+  reviewedAt?: string | null
+}
+
+export interface ShadowSource {
+  id: string
+  name: string
+  kind: string
+  status: 'current' | 'never' | 'stale' | 'failed' | 'snapshot' | 'report' | 'unknown'
+  lastSyncedAt: string | null
+  lastAttemptAt: string | null
+  lastObservedAt: string | null
+  nextSyncAt: string | null
+  lastContactAt?: string | null
+  lastFactsAt?: string | null
+  factsStale?: boolean
+  disabledStep?: 'apps' | 'sso' | 'mcp'
+  pendingStep?: 'apps' | 'sso' | 'mcp'
+  directoryFailed?: boolean
+}
+
+interface ShadowInputs {
+  proxyLogs: boolean
+  okta: boolean
+  entra: boolean
+  gateway: boolean
+  mcpRegistry: boolean
+  people: number
+  seatLists: string[]
+  laptops: number
+  observedKinds?: string[]
+  laptopScript?: boolean
+  browsers?: number
 }
 
 export type Stance = 'approved' | 'limited' | 'not_allowed' | 'not_reviewed'
@@ -185,7 +218,14 @@ export interface ShadowAI {
     teams: string[]
     cells: Record<string, Record<string, { company: number; personal: number; unapproved: number }>>
   }
-  coverage: { proxyLogs: boolean; okta: boolean; entra: boolean; gateway: boolean; mcpRegistry: boolean; people: number; approvedTools: number; ssoTools: number; seatLists: string[]; laptops: number; sourceKinds: string[]; observedKinds?: string[]; blockedTools?: number; laptopScript?: boolean; browsers?: number }
+  coverage: ShadowInputs & {
+    approvedTools: number
+    ssoTools: number
+    blockedTools?: number
+    sourceKinds: string[]
+    sources?: ShadowSource[]
+    current?: ShadowInputs
+  }
 }
 
 export interface ToolStance {
@@ -199,32 +239,68 @@ export interface ToolStance {
 
 const S = '/api/v1/shadow-ai'
 
+// Page actions and background refreshes update the same results as the navigation badge.
+export const ShadowContext = createContext<ReturnType<typeof useShadowResults> | null>(null)
+
 export function useShadowAI() {
-  const [data, setData] = useState<ShadowAI | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const results = useContext(ShadowContext)
+  if (!results) throw new Error('Shadow AI requires the results from the dashboard.')
+  return results
+}
+
+export function useShadowResults(onPage: boolean) {
+  const { selectedOrg, isLoading } = useOrg()
+  const orgId = selectedOrg?.id
+  // A navigation count can be hours old. Require a new read on entry, while
+  // keeping same-page results (and unsaved notes) mounted during polls.
+  const scope = useMemo(() => ({ orgId, onPage }), [orgId, onPage])
+  const active = useRef(scope)
+  const [state, setState] = useState<{ scope: typeof scope; data: ShadowAI | null; error: string | null } | null>(null)
+  const latest = useRef<Promise<ApiResponse<ShadowAI>> | null>(null)
   const refresh = useCallback(async () => {
+    if (!orgId || active.current !== scope) return
+    // A slow poll must not overwrite a later read after a review.
+    const request = apiClient.get<ShadowAI>(withOrg(S, orgId))
+    latest.current = request
+    let result: ApiResponse<ShadowAI>
     try {
-      setData(unwrap(await apiClient.get<ShadowAI>(S)))
-      setError(null)
+      result = await request
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load Shadow AI')
-    } finally {
-      setLoading(false)
+      result = { success: false, error: e instanceof Error ? e.message : undefined }
     }
-  }, [])
+    if (request !== latest.current) return
+    if (result.success && result.data) {
+      setState({ scope, data: result.data, error: null })
+    } else {
+      const lostAccess = [401, 403, 404].includes(result.apiError?.status ?? 0)
+      setState((previous) => ({
+        scope,
+        data: previous?.scope === scope && !lostAccess ? previous.data : null,
+        error: result.error || 'Could not load Shadow AI',
+      }))
+    }
+  }, [orgId, scope])
   useEffect(() => {
+    active.current = scope
     void refresh()
-  }, [refresh])
-  return { data, loading, error, refresh }
+    return () => { latest.current = null }
+  }, [refresh, scope])
+  if (!orgId) return { data: null, loading: isLoading, error: isLoading ? null : 'Choose an organisation to review Shadow AI.', refresh }
+  if (state?.scope !== scope) return { data: null, loading: true, error: null, refresh }
+  return { data: state.data, loading: false, error: state.error, refresh }
 }
 
-export async function listTools() {
-  return unwrap(await apiClient.get<ToolStance[]>(`${S}/tools`))
+function shadowPath(path: string, orgId: string | null) {
+  if (!orgId) throw new Error('Choose an organisation to review Shadow AI.')
+  return withOrg(`${S}/${path}`, orgId)
 }
 
-export async function setToolStance(key: string, body: { status: Exclude<Stance, 'not_reviewed'> | null; teams: string[]; sso_required: boolean; tenant_ids?: string[] }) {
-  return unwrap(await apiClient.put<{ key: string }>(`${S}/tools/${encodeURIComponent(key)}`, body))
+export async function listTools(orgId: string | null) {
+  return unwrap(await apiClient.get<ToolStance[]>(shadowPath('tools', orgId)))
+}
+
+export async function setToolStance(key: string, body: { status: Exclude<Stance, 'not_reviewed'> | null; teams: string[]; sso_required: boolean; tenant_ids?: string[] }, orgId: string | null) {
+  return unwrap(await apiClient.put<{ key: string }>(shadowPath(`tools/${encodeURIComponent(key)}`, orgId), body))
 }
 
 /** An app or host the sources saw that FairMind's catalogue does not know but that looks like AI. */
@@ -253,24 +329,24 @@ export type UnknownDecision =
   | { action: 'add'; label: string; vendor: string; category: string; stance?: { status: Exclude<Stance, 'not_reviewed'>; teams: string[]; sso_required: boolean } }
   | { action: 'not_ai' | 'reopen' }
 
-export async function listUnknownApps() {
-  return unwrap(await apiClient.get<{ open: UnknownApp[]; notAi: UnknownApp[]; categories: string[] }>(`${S}/unknown-apps`))
+export async function listUnknownApps(orgId: string | null) {
+  return unwrap(await apiClient.get<{ open: UnknownApp[]; notAi: UnknownApp[]; categories: string[] }>(shadowPath('unknown-apps', orgId)))
 }
 
-export async function decideUnknownApp(key: string, decision: UnknownDecision) {
-  return unwrap(await apiClient.post<{ key: string; status: string; toolKey: string | null }>(`${S}/unknown-apps/decide`, { key, ...decision }))
+export async function decideUnknownApp(key: string, decision: UnknownDecision, orgId: string | null) {
+  return unwrap(await apiClient.post<{ key: string; status: string; toolKey: string | null }>(shadowPath('unknown-apps/decide', orgId), { key, ...decision }))
 }
 
-export async function markExpected(key: string, reason: string) {
-  return unwrap(await apiClient.post<{ status: string }>(`${S}/findings/expected`, { key, reason }))
+export async function markExpected(key: string, reason: string, orgId: string | null) {
+  return unwrap(await apiClient.post<{ status: string }>(shadowPath('findings/expected', orgId), { key, reason }))
 }
 
-export async function reopenFinding(key: string) {
-  return unwrap(await apiClient.post<{ status: string }>(`${S}/findings/reopen`, { key }))
+export async function reopenFinding(key: string, orgId: string | null) {
+  return unwrap(await apiClient.post<{ status: string }>(shadowPath('findings/reopen', orgId), { key }))
 }
 
-export async function nudgePerson(key: string, message: string) {
-  return unwrap(await apiClient.post<{ sentTo: string }>(`${S}/findings/nudge`, { key, message }))
+export async function nudgePerson(key: string, message: string, orgId: string | null) {
+  return unwrap(await apiClient.post<{ sentTo: string }>(shadowPath('findings/nudge', orgId), { key, message }))
 }
 
 export interface EvidenceRow {
@@ -307,35 +383,21 @@ export interface LaptopSummary {
 
 /** Every AI tool for one person or one laptop, by kind of evidence. */
 export function useEvidence(person: string | null, laptop: string | null) {
-  const [data, setData] = useState<Evidence | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    if (!person && !laptop) return
-    let cancelled = false
-    const q = person ? `person=${encodeURIComponent(person)}` : `laptop=${encodeURIComponent(laptop ?? '')}`
-    apiClient
-      .get<Evidence>(`${S}/evidence?${q}`)
-      .then((res) => {
-        if (cancelled) return
-        setData(unwrap(res))
-        setError(null)
-      })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : 'Could not load the evidence'))
-    return () => {
-      cancelled = true
-    }
-  }, [person, laptop])
-  return { data, error }
+  const query = person ? `person=${encodeURIComponent(person)}` : laptop ? `laptop=${encodeURIComponent(laptop)}` : null
+  return useOrgResource<Evidence>(query ? `${S}/evidence?${query}` : null)
 }
 
 export function useLaptops(query: string) {
+  const { selectedOrg } = useOrg()
+  const orgId = selectedOrg?.id ?? null
   const [data, setData] = useState<{ total: number; laptops: LaptopSummary[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
+    if (!orgId) return
     let cancelled = false
     const t = setTimeout(() => {
       apiClient
-        .get<{ total: number; laptops: LaptopSummary[] }>(`${S}/laptops?q=${encodeURIComponent(query)}`)
+        .get<{ total: number; laptops: LaptopSummary[] }>(withOrg(`${S}/laptops?q=${encodeURIComponent(query)}`, orgId))
         .then((res) => {
           if (cancelled) return
           setData(unwrap(res))
@@ -347,7 +409,7 @@ export function useLaptops(query: string) {
       cancelled = true
       clearTimeout(t)
     }
-  }, [query])
+  }, [orgId, query])
   return { data, error }
 }
 
@@ -376,12 +438,12 @@ export interface Reading {
   evidence: { id: number; title: string; detail: string; source: string }[]
 }
 
-export async function getReading(key: string) {
-  return unwrap(await apiClient.get<{ reading: Reading | null; modelConnected: boolean }>(`${S}/reading?key=${encodeURIComponent(key)}`))
+export async function getReading(key: string, orgId: string | null) {
+  return unwrap(await apiClient.get<{ reading: Reading | null; modelConnected: boolean }>(shadowPath(`reading?key=${encodeURIComponent(key)}`, orgId)))
 }
 
-export async function writeReading(key: string) {
-  return unwrap(await apiClient.post<{ reading: Reading; modelConnected: boolean }>(`${S}/reading`, { key }))
+export async function writeReading(key: string, orgId: string | null) {
+  return unwrap(await apiClient.post<{ reading: Reading; modelConnected: boolean }>(shadowPath('reading', orgId), { key }))
 }
 
 export interface ScriptStatus {
@@ -392,20 +454,20 @@ export interface ScriptStatus {
   lastReportAt: string | null
 }
 
-export async function getScriptStatus() {
-  return unwrap(await apiClient.get<ScriptStatus>(`${S}/laptop-script`))
+export async function getScriptStatus(orgId: string | null) {
+  return unwrap(await apiClient.get<ScriptStatus>(shadowPath('laptop-script', orgId)))
 }
 
-export async function setScriptDomains(domains: string) {
-  return unwrap(await apiClient.put<ScriptStatus>(`${S}/laptop-script`, { domains }))
+export async function setScriptDomains(domains: string, orgId: string | null) {
+  return unwrap(await apiClient.put<ScriptStatus>(shadowPath('laptop-script', orgId), { domains }))
 }
 
-export async function newScriptToken() {
-  return unwrap(await apiClient.post<{ token: string }>(`${S}/laptop-script/token`, {}))
+export async function newScriptToken(orgId: string | null) {
+  return unwrap(await apiClient.post<{ token: string }>(shadowPath('laptop-script/token', orgId), {}))
 }
 
-export async function downloadScript(os: 'macos' | 'windows') {
-  return unwrap(await apiClient.get<{ filename: string; script: string }>(`${S}/laptop-script/download?os=${os}`))
+export async function downloadScript(os: 'macos' | 'windows', orgId: string | null) {
+  return unwrap(await apiClient.get<{ filename: string; script: string }>(shadowPath(`laptop-script/download?os=${os}`, orgId)))
 }
 
 export interface TenantRules {
@@ -413,8 +475,8 @@ export interface TenantRules {
   missing: { service: string; label: string; where: string }[]
 }
 
-export async function getTenantRules() {
-  return unwrap(await apiClient.get<TenantRules>(`${S}/tenant-rules`))
+export async function getTenantRules(orgId: string | null) {
+  return unwrap(await apiClient.get<TenantRules>(shadowPath('tenant-rules', orgId)))
 }
 
 export interface EdgeModel {
@@ -456,42 +518,42 @@ export interface AgentEvent {
   at: string
 }
 
-export async function setAgentRules(rules: Partial<Record<AgentRule, AgentAction>>) {
-  return unwrap(await apiClient.put<AgentStatus>(`${S}/agent/rules`, { rules }))
+export async function setAgentRules(rules: Partial<Record<AgentRule, AgentAction>>, orgId: string | null) {
+  return unwrap(await apiClient.put<AgentStatus>(shadowPath('agent/rules', orgId), { rules }))
 }
 
-export async function getAgent() {
-  return unwrap(await apiClient.get<AgentStatus>(`${S}/agent`))
+export async function getAgent(orgId: string | null) {
+  return unwrap(await apiClient.get<AgentStatus>(shadowPath('agent', orgId)))
 }
 
-export async function createAgent() {
-  return unwrap(await apiClient.put<AgentStatus>(`${S}/agent`, {}))
+export async function createAgent(orgId: string | null) {
+  return unwrap(await apiClient.put<AgentStatus>(shadowPath('agent', orgId), {}))
 }
 
-export async function newAgentSecret() {
-  return unwrap(await apiClient.post<{ secret: string }>(`${S}/agent/secret`, {}))
+export async function newAgentSecret(orgId: string | null) {
+  return unwrap(await apiClient.post<{ secret: string }>(shadowPath('agent/secret', orgId), {}))
 }
 
-export async function agentSettings(os: 'macos' | 'windows') {
-  return unwrap(await apiClient.get<{ filename: string; flags: string }>(`${S}/agent/settings?os=${os}`))
+export async function agentSettings(os: 'macos' | 'windows', orgId: string | null) {
+  return unwrap(await apiClient.get<{ filename: string; flags: string }>(shadowPath(`agent/settings?os=${os}`, orgId)))
 }
 
-export async function newNotifierSecret() {
-  return unwrap(await apiClient.post<{ secret: string; config: string }>(`${S}/agent/notifier-secret`, {}))
+export async function newNotifierSecret(orgId: string | null) {
+  return unwrap(await apiClient.post<{ secret: string; config: string }>(shadowPath('agent/notifier-secret', orgId), {}))
 }
 
 /** The browser extension: whether it can be set up, browsers reporting, and the banner on AI sites. */
 export type BrowserStatus = { ready: boolean; hasToken: boolean; banner: boolean; domains: string[]; browsers: number; lastReportAt: string | null }
 export type BrowserSettings = { token: string; policy: Record<string, unknown>; googleAdmin: Record<string, unknown> }
 
-export async function getBrowserStatus() {
-  return unwrap(await apiClient.get<BrowserStatus>(`${S}/browser-extension`))
+export async function getBrowserStatus(orgId: string | null) {
+  return unwrap(await apiClient.get<BrowserStatus>(shadowPath('browser-extension', orgId)))
 }
 
-export async function setBrowserBanner(banner: boolean) {
-  return unwrap(await apiClient.put<BrowserStatus>(`${S}/browser-extension`, { banner }))
+export async function setBrowserBanner(banner: boolean, orgId: string | null) {
+  return unwrap(await apiClient.put<BrowserStatus>(shadowPath('browser-extension', orgId), { banner }))
 }
 
-export async function newBrowserSettings() {
-  return unwrap(await apiClient.post<BrowserSettings>(`${S}/browser-extension/token`, {}))
+export async function newBrowserSettings(orgId: string | null) {
+  return unwrap(await apiClient.post<BrowserSettings>(shadowPath('browser-extension/token', orgId), {}))
 }

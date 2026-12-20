@@ -5,12 +5,22 @@ description: Review signs of AI use outside the tools and accounts your organisa
 
 <Access where="Inventory › Shadow AI" address="/shadow-ai" change="Members with permission to update the organisation" />
 
+## Check source freshness
+
+In **What it reads**, check the last successful sync and the last observation for each source. A successful sync can find nothing new. A failed sync keeps the date of the last success. Opening Shadow AI, dismissing a discovery, or reviewing a finding does not create a new observation. Dates are shown in UTC.
+
+- **Never scanned** means the source has no recorded read or report. Use **Manage sources** to run a sync or upload data.
+- **Stale** means a scheduled source is more than 15 minutes overdue. An older directory read can also be stale even if the app sync succeeded.
+- **Manual snapshot** and **Report only** contribute evidence when you upload logs or devices report in. Laptop and browser reports have a 30-day window. The agent is stale after 3 days without contact. A check-in alone says nothing about which apps ran.
+- Enabling a skipped step requires a successful sync before it counts. If a directory read fails, the app sync can still succeed. A previous directory stays available for review.
+- Only checks with current scheduled inputs count as running. Review the dates on any stored evidence. An empty queue with incomplete coverage cannot rule out activity.
+
 ## Review a finding
 
 1. Start with **What it reads**. Each check compares connected sources. A check that is off cannot tell you whether that activity occurred.
 2. Open **Approved tools** to see the organisation's decisions about tools and teams.
 3. In **Open**, inspect the sources behind a finding. Use **Laptops** and **Unknown apps** to investigate devices and software.
 4. If the activity is expected, enter **Why it is expected** and choose **Mark as expected**. The reason stays with the finding.
-5. To reconsider that decision, find the item in **Expected** and choose **Reopen**. **Resolved** shows findings whose underlying activity has cleared.
+5. To reconsider that decision, find the item in **Expected** and choose **Reopen**. The review date records the latest decision. Older decisions can have an unknown date. **No longer seen** shows findings that stopped appearing, which can also happen when evidence expires.
 
 <PageAnatomy route="shadow-ai" />
