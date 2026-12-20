@@ -6,7 +6,7 @@ and remediation planning APIs.
 """
 
 from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
-from src.application.services.compliance_schedule_service import schedule_filters
+from src.common.compliance_schedule import schedule_filters
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -20,7 +20,7 @@ class FrequencyEnum(str, Enum):
 
 
 class FrameworkEnum(str, Enum):
-    """Supported compliance frameworks"""
+    """Frameworks that can appear on current or historical records."""
     DPDP_ACT = "DPDP_ACT_2023"
     NITI_AAYOG = "NITI_AAYOG_PRINCIPLES"
     MEITY_GUIDELINES = "MEITY_GUIDELINES"
@@ -67,11 +67,11 @@ class ScheduleCreateRequest(BaseModel):
     class Config:
         schema_extra = {
             "example": {
-                "framework": "DPDP_ACT_2023",
+                "framework": "EU_AI_ACT",
                 "frequency": "weekly",
                 "recipients": ["compliance@example.com", "audit@example.com"],
                 "filters": {"bias_severity": "high"},
-                "description": "Weekly DPDP compliance report",
+                "description": "Weekly EU AI Act evidence review",
                 "is_active": True
             }
         }
@@ -114,11 +114,11 @@ class ScheduleResponse(BaseModel):
         schema_extra = {
             "example": {
                 "id": "schedule-123",
-                "framework": "DPDP_ACT_2023",
+                "framework": "EU_AI_ACT",
                 "frequency": "weekly",
                 "recipients": ["compliance@example.com"],
                 "filters": {"bias_severity": "high"},
-                "description": "Weekly DPDP compliance report",
+                "description": "Weekly EU AI Act evidence review",
                 "is_active": True,
                 "last_run": "2026-03-20T00:00:00",
                 "next_run": "2026-03-27T00:00:00",
@@ -131,6 +131,7 @@ class ScheduleResponse(BaseModel):
 class ScheduleListResponse(BaseModel):
     """Response model for list of schedules"""
     schedules: List[ScheduleResponse]
+    mapped_frameworks: List[FrameworkEnum] = Field(description="Frameworks with clause mappings available for new schedules")
     total: int
     offset: int
     limit: int
@@ -241,6 +242,8 @@ class ComplianceReportResponse(BaseModel):
     id: str
     framework: FrameworkEnum
     schedule_id: Optional[str]
+    system_id: Optional[str] = None
+    system_name: Optional[str] = None
     overall_score: float
     status: str
     report_type: str = "pdf"  # pdf, docx, html
@@ -254,10 +257,12 @@ class ComplianceReportResponse(BaseModel):
         schema_extra = {
             "example": {
                 "id": "report-abc",
-                "framework": "DPDP_ACT_2023",
+                "framework": "EU_AI_ACT",
                 "schedule_id": "schedule-123",
+                "system_id": "system-123",
+                "system_name": "Credit assessment",
                 "overall_score": 85.5,
-                "status": "compliant",
+                "status": "Partial evidence",
                 "report_type": "pdf",
                 "file_path": "/uploads/reports/dpdp_2026_03_20.pdf",
                 "file_size": 245632,

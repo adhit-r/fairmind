@@ -5,15 +5,18 @@ Endpoints for managing compliance schedules, violation tracking,
 remediation planning, and report management.
 """
 
+import hashlib
+import json
 import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func, or_
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from api.routes import violation_remediation as remediation
@@ -24,7 +27,7 @@ from config.auth import get_current_user
 from api.routes.org_scope import org_member, org_mutator
 from config.database import db_manager
 from src.application.services.governance_assurance_service import OrgMembership
-from src.application.services.compliance_schedule_service import next_occurrence
+from src.common.compliance_schedule import FRAMEWORK_KEYS, next_occurrence
 from src.application.services.api_boundary_dependencies import (
     AuditLog,
     ComplianceReport,
@@ -59,17 +62,63 @@ router = APIRouter(prefix="/compliance", tags=["compliance-automation"], depende
 # SCHEDULE MANAGEMENT ENDPOINTS
 # ============================================================================
 
+SCHEDULE_CREATE_NAMESPACE = "compliance.schedule.create"
+
+
+def _claim_schedule_creation(
+    session: Session, membership: OrgMembership, key: str, request: ScheduleCreateRequest, schedule_id: str,
+) -> ComplianceSchedule | None:
+    """Claim a single submission in the schedule transaction, or replay the committed row.
+
+    The unique service record serialises concurrent retries. Keep only a digest
+    of the original request so an edit or deletion cannot turn a retry into a
+    second schedule, and recipient addresses are not copied to another table.
+    """
+    identity = json.dumps([membership.org_id, membership.user_id, key])
+    record_key = hashlib.sha256(identity.encode()).hexdigest()
+    fields = request.model_dump(mode="json")
+    fields["filters"] = fields["filters"] or {}
+    fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    claimed = session.execute(
+        insert(ServiceRecord).values(
+            namespace=SCHEDULE_CREATE_NAMESPACE, record_key=record_key, scope=membership.org_id,
+            payload_json=json.dumps({"schedule_id": schedule_id, "fingerprint": fingerprint}),
+        ).on_conflict_do_nothing(index_elements=["namespace", "record_key"]).returning(ServiceRecord.id)
+    ).scalar_one_or_none()
+    if claimed is not None:
+        return None
+
+    record = session.query(ServiceRecord).filter_by(
+        namespace=SCHEDULE_CREATE_NAMESPACE, record_key=record_key, scope=membership.org_id,
+    ).one()
+    original = json.loads(record.payload_json)
+    if original["fingerprint"] != fingerprint:
+        raise HTTPException(status_code=409, detail="This Idempotency-Key was used for a different schedule request")
+    existing = session.query(ComplianceSchedule).filter_by(id=original["schedule_id"], org_id=membership.org_id).first()
+    if not existing:
+        raise HTTPException(status_code=409, detail="The original schedule has been deleted. Start a new schedule.")
+    return existing
+
+
 @router.post("/schedules", response_model=ScheduleResponse, status_code=status.HTTP_201_CREATED)
 def create_compliance_schedule(
     request: ScheduleCreateRequest,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key", pattern=r"^[!-~]{1,128}$"),
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ) -> ScheduleResponse:
     """Create an organisation-owned schedule, due at the next UTC calendar boundary."""
-    now = datetime.utcnow()
+    if request.framework.value not in FRAMEWORK_KEYS:
+        raise HTTPException(status_code=422, detail="No clause mapping is available. Select a mapped framework.")
+    schedule_id = str(uuid.uuid4())
     with db_manager.get_sync_session() as session:
+        if idempotency_key is not None:
+            previous = _claim_schedule_creation(session, m, idempotency_key, request, schedule_id)
+            if previous is not None:
+                return _schedule_response(previous)
+        now = datetime.utcnow()
         schedule = ComplianceSchedule(
-            id=str(uuid.uuid4()), org_id=m.org_id, framework=request.framework.value,
+            id=schedule_id, org_id=m.org_id, framework=request.framework.value,
             frequency=request.frequency.value, recipients=request.recipients,
             filters=request.filters or {}, description=request.description,
             is_active=request.is_active, created_at=now, updated_at=now,
@@ -113,9 +162,10 @@ def list_compliance_schedules(
             query = query.filter_by(framework=framework)
         if is_active is not None:
             query = query.filter_by(is_active=is_active)
-        rows = query.order_by(ComplianceSchedule.id).offset(offset).limit(limit).all()
+        rows = query.order_by(ComplianceSchedule.created_at.desc(), ComplianceSchedule.id).offset(offset).limit(limit).all()
         return ScheduleListResponse(
             schedules=[_schedule_response(row) for row in rows],
+            mapped_frameworks=list(FRAMEWORK_KEYS),
             total=query.count(), offset=offset, limit=limit,
         )
 
@@ -370,6 +420,8 @@ def get_compliance_reports(
                     id=row.id,
                     framework=row.framework,
                     schedule_id=row.schedule_id,
+                    system_id=row.system_id,
+                    system_name=row.system_name,
                     overall_score=row.overall_score,
                     status=row.status,
                     report_type=row.report_type,

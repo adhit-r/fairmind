@@ -370,6 +370,73 @@ try {
   await owner.getByRole('listitem').filter({ hasText: 'Drift check · Drift detected' }).waitFor()
   await owner.locator('a[href*="evidence=' + shifted.evidenceId + '"]').first().waitFor()
   console.log('Monitoring and technical report verified without a baseline, after replacement and at the five-point drift boundary')
+
+  // Use a fresh proxy window for the scheduler poll and the report downloads.
+  await sleep(proxyWindowMs)
+  step = 'create a compliance schedule and replay the same request'
+  const scope = '?org_id=' + fixture.orgId
+  const schedules = '/compliance/schedules'
+  const systems = await get('/ai-governance/systems' + scope)
+  assert.ok(systems.length > 0)
+  await owner.goto('/compliance-automation')
+  await button(owner, 'New Schedule').click()
+  const framework = owner.getByRole('combobox', { name: 'Framework' })
+  assert.equal(await framework.locator('option[value="GDPR"]').isDisabled(), true)
+  await framework.selectOption('ISO_IEC_42001')
+  const [creationRequest, schedule] = await Promise.all([
+    owner.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === api + schedules),
+    submit('Create schedule', 'POST', schedules),
+  ])
+  assert.deepEqual(schedule.recipients, [])
+  assert.equal(schedule.framework, 'ISO_IEC_42001')
+  const key = creationRequest.headers()['idempotency-key']
+  assert.ok(key)
+  const replay = await owner.request.post(api + schedules + scope, {
+    headers: { ...headers, 'Idempotency-Key': key }, data: creationRequest.postDataJSON(), failOnStatusCode: true,
+  })
+  assert.equal((await replay.json()).id, schedule.id)
+  const list = await get(schedules + scope + '&framework=' + schedule.framework)
+  assert.equal(list.total, 1)
+  assert.equal(list.schedules[0].id, schedule.id)
+
+  step = 'queue a compliance review and download its PDF'
+  await owner.getByRole('heading', { name: 'ISO/IEC 42001' }).waitFor()
+  const run = await submit('Run Now', 'POST', schedules + '/' + schedule.id + '/run')
+  assert.equal(run.schedule_id, schedule.id)
+  await button(owner, 'Reports').click()
+  await owner.getByRole('heading', { name: 'Generated Reports' }).waitFor()
+  const deadline = Date.now() + 120_000
+  let reports = []
+  while (Date.now() < deadline) {
+    const history = await get('/compliance/reports' + scope + '&framework=' + schedule.framework)
+    reports = history.reports.filter((r) => r.schedule_id === schedule.id)
+    if (reports.length) break
+    await sleep(5000)
+  }
+  assert.deepEqual(reports.map((r) => r.system_id).sort(), systems.map((s) => s.id).sort())
+  step = 'refresh report history and match each system to its PDF'
+  await button(owner, 'Refresh').click()
+  for (const system of systems) {
+    const report = reports.find((r) => r.system_id === system.id)
+    assert.equal(report.system_name, system.name)
+    const row = owner.getByRole('row').filter({ hasText: system.id })
+    await row.getByRole('rowheader').filter({ hasText: system.name }).waitFor()
+    await row.getByText('ISO/IEC 42001', { exact: true }).waitFor()
+  }
+  const selectedReport = reports.find((r) => r.system_id === fixture.systemId)
+  const download = owner.getByRole('row').filter({ hasText: fixture.systemId }).getByRole('button', { name: /Download/ })
+  const [pdf, response] = await Promise.all([
+    owner.waitForEvent('download'),
+    owner.waitForResponse((r) => new URL(r.url()).pathname === api + '/compliance/reports/' + selectedReport.id + '/download'),
+    download.click(),
+  ])
+  assert.equal(response.status(), 200)
+  assert.equal(new URL(response.url()).searchParams.get('org_id'), fixture.orgId)
+  assert.equal(pdf.suggestedFilename(), 'compliance-' + selectedReport.id + '.pdf')
+  const bytes = await readFile(await pdf.path())
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+  assert.ok(bytes.equals(await response.body()))
+  console.log('Compliance schedule replay, history refresh, system names and exact PDF download verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')

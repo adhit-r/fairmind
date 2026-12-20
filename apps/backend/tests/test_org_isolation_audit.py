@@ -1100,13 +1100,21 @@ async def test_scheduled_certificates_are_listed_by_org_framework_and_page(autom
     for schedule_id in schedules:
         await service.generate_automated_report(schedule_id)
 
+    # Later changes to the register cannot rewrite the identity on an issued PDF.
+    with db[1].begin() as session:
+        session.get(GovernanceAISystem, "system-a").name = "Renamed system"
+        session.delete(session.get(ComplianceSchedule, schedules[0]))
     page = automation.get(path, headers=A).json()
     assert page["total"] == 2
     newest, oldest = page["reports"]
+    assert [(r["system_id"], r["system_name"]) for r in page["reports"]] == [("system-a", "Credit assessment")] * 2
+    assert automation.get(path, headers=A, params={"report_id": oldest["id"]}).json()["reports"] == [oldest]
+    assert automation.get(path, headers=B, params={"report_id": oldest["id"]}).json()["reports"] == []
     assert [newest["schedule_id"], oldest["schedule_id"]] == [schedules[2], schedules[0]]
     assert newest["generated_at"] >= oldest["generated_at"]
     foreign = automation.get(path, headers=B).json()
     assert [r["schedule_id"] for r in foreign["reports"]] == [schedules[1]]
+    assert foreign["reports"][0]["system_id"] == "system-b"
     reports = [newest, oldest, *foreign["reports"]]
     assert len({r["file_path"] for r in reports}) == 3
     for report in reports:

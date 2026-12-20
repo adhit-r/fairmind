@@ -194,6 +194,9 @@ class ComplianceReport(Base):
     org_id = Column(String, nullable=False)
     framework = Column(String, nullable=False)
     schedule_id = Column(String, nullable=True)
+    # Keep the identity shown on the PDF even if the system is renamed or removed.
+    system_id = Column(String, nullable=True)
+    system_name = Column(String, nullable=True)
     overall_score = Column(Float, nullable=False)
     status = Column(String, nullable=False)
     report_type = Column(String, nullable=False)
