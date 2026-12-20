@@ -648,6 +648,8 @@ async function mockWorkbench(page: Page, options: MockOptions = {}) {
       || path === '/api/v1/ai-governance/dashboard/risk'
       || path.includes('/policies/gate/')
     ) return fulfillJson(route, { detail: 'Not found' }, 404)
+    // The framework index reads the plan after redirecting a legacy compliance bookmark.
+    if (path === '/api/v1/plan') return fulfillJson(route, { exists: false, discovery: { suggested: [] } })
     // The framework page reads the journey, the systems in scope and the scope list beside its assurance blocks.
     const journeyKey = path.match(/^\/api\/v1\/packs\/journeys\/([^/]+)$/)?.[1]
     if (journeyKey) {
@@ -1111,6 +1113,7 @@ test('uses the reports route as a read-only auditor lens and redirects legacy bo
   await expect(page).toHaveURL(/\/reports\/system\?view=assurance$/)
   await page.goto('/compliance/dashboard')
   await expect(page).toHaveURL(/\/frameworks$/)
+  await expect(page.getByRole('heading', { name: /All frameworks/ })).toBeVisible()
   await page.goto('/remediation-wizard')
   await expect(page).toHaveURL(/\/findings$/)
 })

@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from api.routes import evaluation_runs, llm
 from api.routes.agent_traces import TRACE_ENGINES, read_live_runs
-from api.routes.ai_governance import _authenticated_actor, _caller_org, _require_system_access
+from api.routes.ai_governance import _authenticated_actor, _caller_org, _lock_release_system, _require_system_access
 from api.routes.fairness_runs import (
     MAX_UPLOAD_BYTES,
     RUN_SOURCE,
@@ -69,6 +69,7 @@ CHECK_LABELS = {**{key: label for key, label, _ in GATE_CHECKS}, "behaviour": "B
 FAIRNESS_RERUN_HOURS = 24  # a scheduled run repeats a fairness re-run at most daily; "Run now" is not limited
 FETCH_TIMEOUT_S = 30
 AUTOPILOT_ACTOR = "autopilot"
+SYSTEM_UNAVAILABLE = "This AI system is retired or unavailable"
 
 
 class ModeBody(BaseModel):
@@ -162,6 +163,9 @@ async def _fetch(url: str) -> bytes:
 
 
 async def _source_bytes(db: Session, system_id: str, purpose: str) -> tuple:
+    # Agent tasks call the runners directly, without going through the gate or run_steps.
+    if not _active_system(db, system_id):
+        raise AutopilotError(SYSTEM_UNAVAILABLE)
     row = db.execute(
         text("SELECT id, kind, url, content, mapping_json, basis_evidence_id, created_by, created_at FROM system_data_sources WHERE system_id = :s AND purpose = :p"),
         {"s": system_id, "p": purpose},
@@ -178,6 +182,9 @@ async def _source_bytes(db: Session, system_id: str, purpose: str) -> tuple:
 
 
 def _insert(db: Session, org_id: str, system_id: str, *, evidence_type: str, title: str, source: str, content: Dict[str, Any], confidence: float, metadata: Dict[str, Any]) -> str:
+    # The source fetch released its transaction. Recheck and hold the row through the evidence write.
+    if not _active_system(db, system_id, for_write=True):
+        raise AutopilotError(SYSTEM_UNAVAILABLE)
     now = _now()
     evidence_id = str(uuid.uuid4())
     db.execute(
@@ -393,6 +400,12 @@ def _system(db: Session, system_id: str):
     return db.execute(text("SELECT id, org_id, name, risk_tier, owner FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
 
 
+def _active_system(db: Session, system_id: str, *, for_write: bool = False):
+    # Serialize writes with retirement without holding row locks across fetches or evaluation jobs.
+    sql = "SELECT id, org_id, risk_tier FROM governance_ai_systems WHERE id = :id AND lifecycle_stage IS DISTINCT FROM 'retired'"
+    return db.execute(text(sql + (" FOR SHARE" if for_write else "")), {"id": system_id}).fetchone()
+
+
 def _route(db: Session, system) -> Dict[str, Any]:
     """The gate and the route the autopilot follows: to go when reachable, else to the next verdict."""
     gate = _gate_payload(db, system.id, system.risk_tier)
@@ -421,6 +434,8 @@ def _steps(db: Session, system, route: Dict[str, Any], sources: Dict[str, Any]) 
     A system with a saved connection (a chat model) gets a behaviour test for each open or stale check one speaks to: the
     route's catalogue-evaluation step becomes the tests the agent can run (the first keeps the route's price), and checks
     off the route get them as upkeep. A route step with no such test stays a person's, run from the evaluations page."""
+    if route["gate"]["retired"]:
+        return []  # Retirement stops upkeep as well as the route to release.
     steps = list((route["option"] or {}).get("steps") or [])
     if sources["monitoring"] and not any(s["action"] == "monitoring_snapshot" for s in steps) and _monitoring_due(db, system.id):
         steps.append({"check": "monitoring", "action": "monitoring_snapshot", "evidenceClass": "measured", "counts": None, "gain": 0,
@@ -473,7 +488,8 @@ def _recent(db: Session, system_id: str, action: str, hours: float) -> bool:
 
 async def run_steps(db: Session, system_id: str, actor: str, only: Optional[str] = None, scheduled: bool = False) -> List[Dict[str, Any]]:
     """Run the route's steps the agent can do (those with a data source); returns what happened to each."""
-    system = _system(db, system_id)
+    # A system selected by the sweep or queued in a request may have retired before the lock was taken.
+    system = _active_system(db, system_id)
     if not system:
         return []
     route = _route(db, system)
@@ -504,6 +520,8 @@ async def run_steps(db: Session, system_id: str, actor: str, only: Optional[str]
             status = "done"
         except AutopilotError as e:
             db.rollback()
+            if not _active_system(db, system_id, for_write=True):
+                return done
             evidence_id, detail, status = None, str(e), "failed"
         _event(db, system.org_id, system_id, check, action, status, detail, actor, evidence_id)
         db.commit()  # the next step's fetch rolls back any open transaction
@@ -545,13 +563,17 @@ def _system_lock(bind, system_id: str):
         conn.close()
 
 
-def _not_running(db: Session, system_id: str) -> None:
-    """409 while a run holds the system's lock. The try-lock runs on the request's own connection and the rollback
-    releases it at once; the background run takes its own."""
+def require_autopilot_idle(db: Session, system_id: str) -> None:
+    """Exclude runs until this transaction ends, or return 409 if a run already holds the system's lock."""
     free = bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": _lock_key(system_id)}).scalar())
-    db.rollback()
     if not free:
         raise HTTPException(status_code=409, detail=RUN_IN_PROGRESS)
+
+
+def _not_running(db: Session, system_id: str) -> None:
+    """Release the request's lock immediately. The background run takes its own."""
+    require_autopilot_idle(db, system_id)
+    db.rollback()
 
 
 async def _run_later(bind, system_id: str, actor: str, only: Optional[str] = None, scheduled: bool = False) -> None:
@@ -563,7 +585,7 @@ async def _run_later(bind, system_id: str, actor: str, only: Optional[str] = Non
             if not scheduled:  # a run someone asked for shows in the trace that it did not happen
                 db = Session(bind=bind)
                 try:
-                    system = _system(db, system_id)
+                    system = _active_system(db, system_id, for_write=True)
                     if system:
                         _event(db, system.org_id, system_id, "autopilot", only or "run", "skipped", RUN_IN_PROGRESS, actor)
                         db.commit()
@@ -580,7 +602,7 @@ async def _run_later(bind, system_id: str, actor: str, only: Optional[str] = Non
                 logger.exception("autopilot run for %s failed", system_id)
                 status, detail = "failed", "The autopilot run stopped on an unexpected error"
             db.rollback()
-            system = _system(db, system_id)
+            system = _active_system(db, system_id, for_write=True)
             if system:  # show the failure in the trace and stop the system file waiting
                 _event(db, system.org_id, system_id, "autopilot", "run", status, detail, actor)
                 _mark_run(db, system.org_id, system_id)
@@ -588,11 +610,17 @@ async def _run_later(bind, system_id: str, actor: str, only: Optional[str] = Non
             db.close()
 
 
+_LIVE_AUTOPILOTS = (
+    "SELECT a.system_id FROM system_autopilot a JOIN governance_ai_systems s ON s.id = a.system_id AND s.org_id = a.org_id "
+    "WHERE s.lifecycle_stage IS DISTINCT FROM 'retired' "
+)
+
+
 async def sweep(session_factory) -> int:
     """Run every system on autopilot once; the background loop calls this. Returns the steps attempted."""
     db = session_factory()
     try:
-        ids = [r[0] for r in db.execute(text("SELECT system_id FROM system_autopilot WHERE mode = 'run'")).fetchall()]
+        ids = db.execute(text(_LIVE_AUTOPILOTS + "AND a.mode = 'run'")).scalars().all()
         attempted = 0
         for system_id in ids:
             with _system_lock(db.get_bind(), system_id) as got:
@@ -615,7 +643,7 @@ def _view(db: Session, system) -> Dict[str, Any]:
     route = _route(db, system)
     gate, option = route["gate"], route["option"]
     sources = _sources(db, system.id)
-    basis = _basis_run(db, system.id)
+    basis = None if gate["retired"] else _basis_run(db, system.id)
     raw = _steps(db, system, route, sources)
     chat_needs = _chat_needs(db, system) if any(s.get("evaluationId") and s.get("source") != "traces" for s in raw) else None
     steps = []
@@ -644,7 +672,7 @@ def _view(db: Session, system) -> Dict[str, Any]:
     return {
         "systemId": system.id,
         "owner": system.owner,
-        "mode": mode["mode"], "modeUpdatedBy": mode["updated_by"], "lastRunAt": mode["last_run_at"],
+        "mode": "off" if gate["retired"] else mode["mode"], "modeUpdatedBy": mode["updated_by"], "lastRunAt": mode["last_run_at"],
         "gate": {"verdict": gate["verdict"], "confidence": gate["confidence"], "approvalStatus": gate.get("approvalStatus")},
         "target": {"verdict": option["verdictAfter"], "confidence": option["confidenceAfter"]} if option else None,
         "afterAgent": round(min(gate["confidence"] + agent_gain, (option or {}).get("confidenceAfter") or 1.0), 2),
@@ -681,7 +709,8 @@ def set_autopilot(system_id: str, body: ModeBody, background: BackgroundTasks, c
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
     if body.mode == "run":
-        _not_running(db, system_id)
+        require_autopilot_idle(db, system_id)
+    _lock_release_system(db, system_id)
     db.execute(
         text(
             "INSERT INTO system_autopilot (system_id, org_id, mode, updated_by, updated_at) VALUES (:s, :org, :mode, :by, :now) "
@@ -719,6 +748,7 @@ def set_data_source(system_id: str, purpose: str, body: SourceBody, current_user
         url = llm._public_https(body.url, "The data URL")
     except llm.LLMError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    _lock_release_system(db, system_id)
     keep_source(db, system.org_id, system_id, purpose, kind="url", url=url, actor=_authenticated_actor(current_user), basis=basis)
     db.commit()
     return _view(db, system)
@@ -730,6 +760,7 @@ def delete_data_source(system_id: str, purpose: str, current_user: TokenData = D
         raise HTTPException(status_code=404, detail="Unknown data source")
     _require_system_access(db, system_id, current_user, mutate=True)
     system = _system_or_404(db, system_id)
+    _lock_release_system(db, system_id)
     db.execute(text("DELETE FROM system_data_sources WHERE system_id = :s AND purpose = :p"), {"s": system_id, "p": purpose})
     db.commit()
     return _view(db, system)
@@ -739,10 +770,14 @@ def delete_data_source(system_id: str, purpose: str, current_user: TokenData = D
 def estate_autopilot(http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     """Systems on autopilot, what it did this week, and the steps on their routes that need a person."""
     org = _caller_org(http)
-    on = db.execute(text("SELECT system_id FROM system_autopilot WHERE org_id = :org AND mode <> 'off'"), {"org": org}).fetchall()
+    on = db.execute(text(_LIVE_AUTOPILOTS + "AND a.org_id = :org AND a.mode <> 'off'"), {"org": org}).fetchall()
     since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     week = db.execute(
-        text("SELECT COUNT(*) FROM autopilot_events WHERE org_id = :org AND status = 'done' AND created_at >= :since"), {"org": org, "since": since}
+        text(
+            "SELECT COUNT(*) FROM autopilot_events e JOIN governance_ai_systems s ON s.id = e.system_id AND s.org_id = e.org_id "
+            "WHERE e.org_id = :org AND s.lifecycle_stage IS DISTINCT FROM 'retired' AND e.status = 'done' AND e.created_at >= :since"
+        ),
+        {"org": org, "since": since},
     ).scalar() or 0
     needs = 0
     # ponytail: one gate computation per system on autopilot, as /estate/gates; cache if estates pass ~100 systems.

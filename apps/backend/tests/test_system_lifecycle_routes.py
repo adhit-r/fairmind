@@ -1,7 +1,7 @@
 """Recorded changes reopen the gate checks they touch; retirement freezes the file and leaves the live estate."""
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -103,6 +103,7 @@ def test_retirement_needs_every_task_then_freezes_the_file():
     assert all(t["done"] for t in record["tasks"])
 
     assert client.get(f"{AIG}/systems/{sid}").json()["lifecycleStage"] == "retired"
+    assert client.get(f"{AIG}/approval/system/{sid}").raise_for_status().json()["retired"] is True
     assert [r["systemId"] for r in client.get(f"{AIG}/estate/gates").json()] == [replacement]
     assert client.post(f"{AIG}/systems/{sid}/attestations", json=OVERSIGHT).status_code == 409
     assert client.post(f"{AIG}/systems/{sid}/changes", json={"parts": ["data"]}).status_code == 409
@@ -113,6 +114,24 @@ def test_retirement_needs_every_task_then_freezes_the_file():
     assert after["chain"] == {"status": "intact", "head": record["seal"]}
 
 
+def test_retirement_waits_for_an_active_autopilot_run():
+    from api.routes import autopilot
+    from database.connection import db_manager
+
+    client = _client()
+    sid = _system(client, "Finishing a run", "low")
+    base = f"{AIG}/systems/{sid}"
+    body = {"reason": "not_needed", "lastDay": "2026-12-01", "retainYears": 3, "confirmed": PEOPLE}
+    with autopilot._system_lock(db_manager.engine, sid) as acquired:
+        assert acquired
+        blocked = client.post(f"{base}/retire", json=body)
+        assert blocked.status_code == 409 and "autopilot" in blocked.json()["detail"].lower()
+        assert client.get(f"{base}/retirement").json()["retired"] is None
+    client.post(f"{base}/retire", json=body).raise_for_status()
+    assert client.post(f"{AIG}/approval/system/{sid}/request", json={}).status_code == 409
+    assert client.post(f"{base}/approvals", json={}).status_code == 409
+
+
 def test_retention_is_left_to_a_person_below_high_risk():
     client = _client()
     sid = _system(client, "Chat helper", "low")
@@ -121,6 +140,20 @@ def test_retention_is_left_to_a_person_below_high_risk():
         f"{AIG}/systems/{sid}/retire", json={"reason": "not_needed", "lastDay": "2026-12-01", "retainYears": 3, "confirmed": PEOPLE}
     ).json()["retired"]
     assert record["retainUntil"] == "2029-12-01" and record["retainBasis"].startswith("3 years, set by ")
+
+
+def test_retirement_keeps_calendar_dates_and_validates_the_retention_year():
+    client = _client()
+    sid = _system(client, "Retire on a leap day", "low")
+    base = f"{AIG}/systems/{sid}"
+    body = {"reason": "not_needed", "lastDay": "2028-02-29", "retainYears": 3, "confirmed": PEOPLE}
+    invalid = client.post(f"{base}/retire", json={**body, "lastDay": "9999-12-31"})
+    assert invalid.status_code == 422
+    record = client.post(f"{base}/retire", json=body).raise_for_status().json()["retired"]
+    assert (record["lastDay"], record["retainUntil"]) == ("2028-02-29", "2031-02-28")
+    assert lifecycle.add_years(date(2028, 2, 29), 4).isoformat() == "2032-02-29"
+    reopened = client.get(f"{base}/retirement").raise_for_status().json()
+    assert reopened["retired"] == record and reopened["chain"]["status"] == "intact"
 
 
 def test_material_change_requires_fresh_release_approval_and_preserves_history():

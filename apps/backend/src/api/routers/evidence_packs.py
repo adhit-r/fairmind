@@ -47,6 +47,7 @@ from src.application.services.evidence_pack_service import (
 )
 from src.application.services.governance_assurance_service import GovernanceAssuranceService, OrgMembership
 from src.application.services.policy_export_service import PolicyExportError
+from src.application.services.remediation_export_service import RemediationExportError
 
 router = APIRouter(tags=["evidence-packs"], dependencies=[Depends(_enforce_org_scope)])
 public_router = APIRouter(tags=["evidence-packs-public"])
@@ -108,6 +109,11 @@ def create_pack(
     unknown = [f for f in body.frameworks if f not in known]
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown frameworks: {', '.join(unknown)}")
+    # The scope dependency may have opened a read transaction to resolve membership.
+    # Start a fresh snapshot before checking access or reading any gate, finding or
+    # decision, so a concurrent verification cannot split one pack across revisions.
+    db.rollback()
+    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     system_ids = list(dict.fromkeys(body.system_ids))
     systems = []
     for system_id in system_ids:
@@ -120,7 +126,7 @@ def create_pack(
     frameworks = list(dict.fromkeys(body.frameworks))
     try:
         manifest = build_manifest(db, org_id=str(org_id), title=body.title.strip(), frameworks=frameworks, systems=systems, created_by=_authenticated_actor(current_user))
-    except PolicyExportError as error:
+    except (PolicyExportError, RemediationExportError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     pack_id = insert_pack(db, org_id, system_ids, manifest)
     db.commit()

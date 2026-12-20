@@ -373,28 +373,39 @@ def _gate_payload(
     _apply_prohibited_screen(inputs.metadata, gate)
     if with_decision:
         apply_release_decision(gate, approval["status"] if approval else "not_requested", inputs.last_decision)
+    # Retirement closes release permanently. Preserve the recorded decision and evidence
+    # for readers of the file, but never let them authorize another deployment.
+    gate["retired"] = stage == "retired"
+    if gate["retired"]:
+        gate["verdict"] = "no_go"
+        gate.pop("reviewVerdict", None)
+        gate["reasons"].insert(0, "This system is retired and cannot be released.")
     gate["systemId"] = system_id
     gate["riskTier"] = risk_tier
     if summary:  # Same verdict, without simulations and framework mapping for each list row.
         return gate
     gate["explain"] = gate_explain(risk_tier, applicability, include_environmental=with_env)
+    gate["attestedControls"] = _attested_controls(db, system_id)
+    gate["mappedEvidence"], gate["controlAssessments"] = _control_evidence(db, system_id, records)
     from api.routes.system_targets import _row as _target_row
 
-    has_target = _target_row(db, system_id) is not None
+    active = not gate["retired"]
+    has_target = active and _target_row(db, system_id) is not None
     from api.routes.agent_traces import has_decision_runs, has_live_runs  # function-level: that router imports packs, which imports this one
     gate["path"] = path_forward(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence, lifecycle_stage=stage,
-        approval_blockers=_approval_blockers(db, system_id, gate), include_environmental=with_env, reopened_by=reopened_by,
-        model_target=has_target, live_runs=has_live_runs(db, system_id),
+        approval_blockers=_approval_blockers(db, system_id, gate) if active else (),
+        include_environmental=with_env, reopened_by=reopened_by,
+        model_target=has_target, live_runs=active and has_live_runs(db, system_id),
         decision_runs=has_target and has_decision_runs(db, system_id),
     )
+    if not active:
+        return gate
     if not has_target and any(c["key"] == "fairness" and c["state"] != "proven" for c in gate["checks"]):
         gate["path"]["notes"].append(
             "Fairness is priced as a CSV fairness run because no model connection is saved. For a chat or LLM system, save how "
             "FairMind calls it under Model connection, and fairness is measured by a behaviour test instead."
         )
-    gate["attestedControls"] = _attested_controls(db, system_id)
-    gate["mappedEvidence"], gate["controlAssessments"] = _control_evidence(db, system_id, records)
     if gate["policy"]["blocking"]:
         gate["path"]["notes"].append("A failing blocking policy rule holds the verdict at no go until the rule passes; evidence steps do not change that.")
     if gate["policy"]["warnings"]:

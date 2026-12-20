@@ -67,6 +67,7 @@ function InspectionPack({ id }: { id: string }) {
   const { systems, organisation, ledger } = pack.manifest
   const records = systems.reduce((count, item) => count + item.evidence.length, 0)
   const decisions = systems.reduce((count, item) => count + item.seals.length, 0)
+  const includesViolations = systems.some((entry) => entry.remediation?.some((task) => task.source === 'compliance_violation'))
 
   return (
     <div className="fm-print flex flex-col gap-6">
@@ -91,6 +92,9 @@ function InspectionPack({ id }: { id: string }) {
             ? `Approved report only · ${report.config.dateFrom} to ${report.config.dateTo} UTC · ${report.data.evidence.length} evidence records. This excludes current policies and the organisation ledger.`
             : `All dates · ${systems.length} systems · ${records} evidence records · ${decisions} release decisions. Organisation-wide records include ${organisation?.policies?.length ?? 0} policies, ${organisation?.attestations?.length ?? 0} attestations, ${organisation?.workflows?.length ?? 0} completed workflows and ${ledger?.length ?? 0} ledger entries.`}
         </p>
+        {!report && includesViolations && (
+          <p className="mt-2 text-sm">Review the linked violations, Plan tasks and findings before sharing. The pack includes any recorded reviewer IDs, verification notes and retest evidence IDs.</p>
+        )}
         <p className="my-2 text-sm">Anyone with the link can read and download the full pack for 30 days or until you revoke it. Replacing a link disables the old address immediately.</p>
         <div className="flex flex-wrap items-center gap-3">
           <Link className="underline" href={`/auditor-preview/${id}`}>Preview as auditor</Link>

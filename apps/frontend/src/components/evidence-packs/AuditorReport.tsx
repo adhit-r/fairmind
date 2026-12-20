@@ -201,7 +201,7 @@ export function AuditorReport({ manifest, manifestHash, expiresAt, verifyHint }:
       </section>
 
       {report ? <PackSummaryView manifest={manifest} manifestHash={manifestHash} /> : <details className="ar-card">
-        <summary><b>Full record</b> <span className="ar-muted">every evidence record, release decision, policy and attestation in the pack</span></summary>
+        <summary><b>Full record</b> <span className="ar-muted">evidence, release decisions, remediation, policies and attestations in the pack</span></summary>
         <div style={{ marginTop: 16 }}>
           <PackSummaryView manifest={manifest} manifestHash={manifestHash} />
         </div>

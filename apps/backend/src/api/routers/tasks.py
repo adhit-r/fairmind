@@ -38,6 +38,7 @@ from api.routes.packs import _manager, _member
 from config.settings import settings
 from database.connection import get_db
 from src.application.services.governance_assurance_service import GovernanceAssuranceService, OrgMembership
+from src.application.services.remediation_records import VIOLATION_LINKED
 
 logger = logging.getLogger("fairmind.tasks")
 router = APIRouter(tags=["tasks"])
@@ -278,7 +279,7 @@ def insert_task(db: Session, m: OrgMembership, body: TaskBody, *, violation_id: 
     if body.assignee_user_id or body.assignee_agent:
         _event(db, m.org_id, task_id, str(m.user_id), "assigned", to=body.assignee_user_id or f"agent:{body.assignee_agent}", due=due)
     if violation_id:
-        _event(db, m.org_id, task_id, str(m.user_id), "violation_linked", violationId=violation_id)
+        _event(db, m.org_id, task_id, str(m.user_id), VIOLATION_LINKED, violationId=violation_id)
     return task_id, person, due
 
 

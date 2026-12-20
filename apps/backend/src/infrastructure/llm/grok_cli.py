@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import functools
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 TIMEOUT_S = 120
 DEFAULT_SYSTEM = "Answer the user's message directly."
@@ -109,7 +112,8 @@ def _listed(grok: str) -> List[str]:
     if "not authenticated" in (out + done.stderr.decode(errors="replace")).lower():
         raise GrokCliError("The Grok CLI is not signed in; run grok login")
     if done.returncode != 0:
-        raise GrokCliError(f"grok models failed (exit {done.returncode}): {_trim(done.stderr)}")
+        logger.warning("grok models failed (exit %s): %s", done.returncode, _trim(done.stderr))
+        raise GrokCliError(f"grok models failed (exit {done.returncode}); the server log has the detail")
     found = [(m.group(2), m.group(1) == "*") for m in map(_MODEL_LINE.match, out.splitlines()) if m]
     if not found:
         raise GrokCliError("The Grok CLI listed no models")
@@ -205,7 +209,8 @@ async def complete(prompt: str, model: str, system: Optional[str] = None, timeou
                 await proc.wait()
         if proc.returncode != 0:
             err.seek(0)
-            raise GrokCliError(f"The Grok CLI failed (exit {proc.returncode}): {_trim(err.read()) or 'no detail'}")
+            logger.warning("The Grok CLI failed (exit %s): %s", proc.returncode, _trim(err.read()) or "no detail")
+            raise GrokCliError(f"The Grok CLI failed (exit {proc.returncode}); the server log has the detail")
     if not text.strip():
         raise GrokCliError("The Grok CLI returned an empty answer")
     return text

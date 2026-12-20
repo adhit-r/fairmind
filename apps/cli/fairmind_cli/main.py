@@ -106,6 +106,12 @@ STATE_MARK = {"proven": "+", "attested": "~", "open": "-"}
 APPROVAL_WORD = {"not_requested": "not requested", "pending": "pending", "approved": "approved", "rejected": "rejected"}
 
 
+def _decision_label(status: str, *, retired: bool) -> str:
+    if retired and status == "approved":
+        return "approved before retirement"
+    return APPROVAL_WORD.get(status, status)
+
+
 def render_gate(gate: Dict[str, Any]) -> str:
     lines = [
         f"{VERDICT_WORD.get(gate['verdict'], gate['verdict'])}  confidence {gate['confidence']:.2f} ({gate['band']})  "
@@ -117,7 +123,8 @@ def render_gate(gate: Dict[str, Any]) -> str:
         state = "fails" if check.get("fails") else check["state"]  # well evidenced, but the test failed
         lines.append(f"  {'x' if check.get('fails') else STATE_MARK.get(state, '?')} {check['label']:<22} {state}{conf}")
     if "approvalStatus" in gate:
-        lines.append(f"    {'Release decision':<22} {APPROVAL_WORD.get(gate['approvalStatus'], gate['approvalStatus'])}")
+        decision = _decision_label(gate["approvalStatus"], retired=gate.get("retired", False))
+        lines.append(f"    {'Release decision':<22} {decision}")
     if gate.get("reasons"):
         lines.append("")
         lines.extend(f"  {reason}" for reason in gate["reasons"])
@@ -153,6 +160,8 @@ def _report_gate(args: argparse.Namespace, response: Dict[str, Any], out: Callab
     approval = gate.get("approvalStatus", "not_reported")
     if verdict not in tuple(VERDICT_WORD) or approval not in (*APPROVAL_WORD, "not_reported"):
         raise CliError("Invalid release verdict or approval status")
+    if gate.get("retired") and verdict != "no_go":
+        raise CliError("Invalid release gate for a retired system. Expected no_go.")
     try:
         text = json.dumps(response, indent=2) if args.json else (render_run(response) if uploaded else render_gate(gate))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -527,7 +536,13 @@ def cmd_remediation(args: argparse.Namespace, factory: ClientFactory, out: Calla
 
 
 def cmd_approval(args: argparse.Namespace, factory: ClientFactory, out: Callable[[str], None]) -> int:
-    summary = lambda s: f"Release decision: {s['request']['status'] if s['request'] else 'not requested'}" + (f"  request {s['request']['id']}" if s["request"] else "")  # noqa: E731
+    def summary(data: Dict[str, Any]) -> str:
+        request = data["request"]
+        if not request:
+            return "Release decision: not requested"
+        decision = _decision_label(request["status"], retired=data.get("retired", False))
+        return f"Release decision: {decision}  request {request['id']}"
+
     with _client(args, factory) as client:
         if args.action == "request":
             return _show(out, args, _call(client, "POST", f"{GOV}/approval/system/{args.system}/request", json={}), summary)
@@ -905,8 +920,8 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--gate", action="store_true", help="exit by the release gate's verdict instead of the test's checks")
     test.set_defaults(func=cmd_test)
     for command in (gate, test):
-        command.add_argument("--allow-conditional", action="store_true", help="allow a conditional go when evaluating the gate")
-        command.add_argument("--require-approval", action="store_true", help="require an approved release decision (use --gate with test)")
+        command.add_argument("--allow-conditional", action="store_true", help="allow a conditional go without approval unless --require-approval is set")
+        command.add_argument("--require-approval", action="store_true", help="pass only an approved go or approved conditional go (use --gate with test)")
         command.add_argument("--github-output", metavar="PATH", help="append gate outputs to a GitHub Actions output file (use --gate with test)")
 
     monitor = sub.add_parser("monitor", parents=[common], help="record a monitoring snapshot from recent decisions; exit 1 on drift or disparity")

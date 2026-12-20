@@ -84,7 +84,7 @@ export function Lifespan({ from, lastDay, until, tall }: { from?: string; lastDa
         <b className="kept" style={{ flex: kept }} />
       </div>
       <div className="fm-lc-lifel">
-        <span>{from ? `In use ${when(from)} to ${when(lastDay)}` : `In use to ${when(lastDay)}`}</span>
+        <span>{from ? `Registered ${when(from)} · Last day in use ${when(lastDay)}` : `In use to ${when(lastDay)}`}</span>
         <span>Records kept to {when(until)}</span>
       </div>
     </VStack>
@@ -108,7 +108,7 @@ export function RetiredCard({ record, createdAt, replacementName, chain }: { rec
     <VStack gap={5}>
       <Banner
         status="info"
-        title={`Retired ${when(record.lastDay)}`}
+        title={`Retired ${when(record.retiredAt)}`}
         description={`${REASON_LABEL[record.reason] ?? record.reason}${replacementName ? `, replaced by ${replacementName}` : ''}. This file is read only.`}
         icon={<Lock size={16} aria-hidden />}
       />

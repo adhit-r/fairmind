@@ -97,6 +97,45 @@ def test_gate_require_approval(approval, verdict, expected, monkeypatch, capsys)
         assert "--require-approval" in capsys.readouterr().err
 
 
+def test_retired_gate_preserves_the_recorded_approval_in_json_but_blocks_release(monkeypatch):
+    body = {
+        **GATE, "systemId": "sys-1", "retired": True, "verdict": "no_go", "approvalStatus": "approved",
+        "reasons": ["This system is retired and cannot be released.", *GATE["reasons"]],
+    }
+    args = ["gate", "--system", "sys-1", "--json", "--allow-conditional", "--require-approval"]
+    code, text, _ = run_cli(args, lambda r: httpx.Response(200, json=body), monkeypatch=monkeypatch)
+    assert code == EXIT_NO_GO and json.loads(text) == body
+
+
+@pytest.mark.parametrize("verdict", ["go", "conditional_go"])
+def test_retired_gate_rejects_a_conflicting_verdict_before_publishing(verdict, tmp_path, monkeypatch, capsys):
+    body = {**GATE, "systemId": "sys-1", "retired": True, "verdict": verdict, "approvalStatus": "approved"}
+    outputs = tmp_path / "outputs"
+    args = ["gate", "--system", "sys-1", "--json", "--require-approval", "--github-output", str(outputs)]
+    code, text, _ = run_cli(args, lambda r: httpx.Response(200, json=body), monkeypatch=monkeypatch)
+    assert code == EXIT_ERROR and "retired" in capsys.readouterr().err
+    assert not text and not outputs.exists()
+
+
+@pytest.mark.parametrize("retired,decision", [(False, "approved"), (True, "approved before retirement")])
+def test_approval_status_labels_historical_approval_in_one_read(retired, decision, monkeypatch):
+    body = {"systemId": "sys-1", "request": {"id": "req-1", "status": "approved"}, "decisions": []}
+    if retired:
+        body["retired"] = True
+    reads = []
+
+    def handler(request):
+        reads.append((request.method, request.url.path))
+        return httpx.Response(200, json=body)
+
+    args = ["approval", "status", "--system", "sys-1"]
+    code, text, _ = run_cli(args, handler, monkeypatch=monkeypatch)
+    assert reads == [("GET", "/api/v1/ai-governance/approval/system/sys-1")]
+    assert code == EXIT_GO and text == f"Release decision: {decision}  request req-1"
+    code, text, _ = run_cli(args + ["--json"], handler, monkeypatch=monkeypatch)
+    assert code == EXIT_GO and json.loads(text) == body
+
+
 def test_gate_json_and_auth_errors(monkeypatch, capsys):
     code, text, _ = run_cli(["gate", "--system", "sys-1", "--json", "--api-key", "k"], lambda r: httpx.Response(200, json=GATE), monkeypatch=monkeypatch)
     assert code == EXIT_CONDITIONAL and json.loads(text)["verdict"] == "conditional_go"

@@ -5,6 +5,7 @@ import { chromium } from '@playwright/test'
 
 // Standalone, fixture-free Chromium check for the disposable release images.
 // Only use the owner seeded by release_journey.py, never a shared workspace.
+const proxyWindowMs = 61_000
 const baseURL = process.env.E2E_BASE_URL
 assert.equal(new URL(baseURL).hostname, '127.0.0.1')
 const fixture = JSON.parse(process.env.BROWSER_FIXTURE)
@@ -29,7 +30,7 @@ try {
     const [file] = await Promise.all([reader.waitForEvent('download'), button(reader, 'Save pack.json').click()])
     assert.equal(file.suggestedFilename(), 'pack.json')
     const document = JSON.parse(await readFile(await file.path(), 'utf8'))
-    verify(document.manifest)
+    await verify(document.manifest)
     step = 'revoke the shared link'
     if (new URL(owner.url()).pathname !== '/evidence/packs/' + packId) await management.click()
     const revoke = owner.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/packs/' + packId + '/share'))
@@ -79,7 +80,7 @@ try {
   })
   const { id: systemId } = await created.json()
   // The report, task list and compliance pages share one proxy IP and a rolling minute of requests.
-  await sleep(61_000)
+  await sleep(proxyWindowMs)
 
   async function initialDrift() {
     const csv = (name, offset) => ({
@@ -189,6 +190,135 @@ try {
   assert.equal(saved.remediation.verified_by, fixture.ownerId)
   assert.equal(saved.remediation.verification_note, note)
   console.log('Compliance violation assigned, task completed, drift retested and resolution verified')
+
+  // Let the proxy's rolling request window reset before starting the auditor journey.
+  await sleep(proxyWindowMs)
+  step = 'build a standalone remediation pack'
+  await owner.goto('/audits')
+  await owner.getByText('Owner record', { exact: true }).first().waitFor()
+  await button(owner, 'Build a pack').first().click()
+  const title = 'Drift remediation record'
+  await owner.getByPlaceholder(/For example, release review/).fill(title)
+  const builder = owner.locator('.fm-pk-body').filter({ hasText: 'Frameworks filter' })
+  await builder.getByRole('checkbox', { name: /ISO.*42001/ }).first().check()
+  await builder.getByRole('checkbox', { name: 'Drift check' }).check()
+  const pack = await submit('Build pack', 'POST', '/ai-governance/packs')
+  await owner.getByRole('heading', { name: title, exact: true }).waitFor()
+  const path = '/evidence/packs/' + pack.id
+  await owner.goto(path)
+  step = 'download remediation CSV'
+  const [csv] = await Promise.all([owner.waitForEvent('download'), button(owner, 'Download CSV').click()])
+  const contents = await readFile(await csv.path(), 'utf8')
+  const row = contents.split(/\r?\n/).find((line) => line.includes('compliance_violation') && line.includes(work.task_id))
+  assert.ok(row)
+  for (const value of [fixture.violationId, finding.id, passed.id, fixture.ownerId, note]) assert.ok(row.includes(value))
+
+  async function inspectReview(page) {
+    await page.getByText('Full record', { exact: true }).click()
+    await page.getByText('Remediation: 1', { exact: true }).click()
+    const review = page.getByRole('article', { name: 'Plan task #' + work.task_number })
+    for (const value of [work.task_id, fixture.violationId, finding.id, passed.id, note]) {
+      await review.getByText(value, { exact: true }).waitFor()
+    }
+    await page.getByText('Evidence records: 2', { exact: true }).click()
+    await page.getByRole('row').getByText(passed.id, { exact: true }).waitFor()
+    await page.getByText('Risk register: 1', { exact: true }).click()
+    await page.getByRole('row').getByText(finding.id, { exact: true }).waitFor()
+  }
+
+  step = 'preview the reviewed retest'
+  await owner.getByRole('link', { name: 'Preview as auditor' }).click()
+  await inspectReview(owner)
+  await owner.goto(path)
+  step = 'share remediation and inspect the mobile record'
+  await button(owner, 'Create auditor link').click()
+  const publicLink = await owner.getByLabel('Auditor link', { exact: true }).inputValue()
+  await readAndRevoke(publicLink, pack.id, async (manifest) => {
+    assert.equal(manifest.systems.length, 1)
+    const [item] = manifest.systems
+    assert.equal(item.system.id, systemId)
+    assert.equal(item.remediation.length, 1)
+    const [record] = item.remediation
+    assert.equal(record.source, 'compliance_violation')
+    assert.equal(record.violation_id, fixture.violationId)
+    assert.equal(record.violation_status, 'resolved')
+    assert.equal(record.task_id, work.task_id)
+    assert.equal(record.status, 'done')
+    assert.equal(record.finding_id, finding.id)
+    assert.equal(record.finding_status, 'resolved')
+    assert.equal(record.evaluation_id, 'EV-DAT-01')
+    assert.equal(record.retest_evidence_id, passed.id)
+    assert.ok(item.evidence.some((entry) => entry.id === record.retest_evidence_id))
+    assert.equal(record.verified_by, fixture.ownerId)
+    assert.equal(record.verification_note, note)
+    assert.ok(record.verified_at)
+    await inspectReview(reader)
+  })
+  console.log('Remediation verified in CSV, preview, mobile auditor view and downloaded JSON, then revoked')
+
+  // The system file loads every evidence panel through the same rate-limited proxy.
+  await sleep(proxyWindowMs)
+  step = 'approve a release before retirement'
+  async function governance(path, data) {
+    const response = await owner.request.post(api + '/ai-governance/' + path, { headers, data, failOnStatusCode: true })
+    return response.json()
+  }
+  const candidate = await governance('systems', {
+    workspace_id: fixture.workspaceId, name: 'Release candidate', owner: 'Test', risk_tier: 'low', lifecycle_stage: 'govern',
+  })
+  const systemPath = '/ai-governance/systems/' + candidate.id
+  await governance('systems/' + candidate.id + '/attestations', {
+    check: 'human_oversight', statement: 'A person reviews each declined application.',
+  })
+  const { request } = await governance('approval/system/' + candidate.id + '/request', {})
+  await governance('approval-requests/' + request.id + '/decision', { decision: 'approved', notes: 'Review decisions monthly.' })
+  const active = await get(systemPath + '/gate')
+  assert.equal(active.verdict, 'conditional_go')
+  assert.equal(active.approvalStatus, 'approved')
+
+  step = 'retire the approved system and refresh the register'
+  await owner.goto('/systems/' + candidate.id + '/retire')
+  await button(owner, 'No longer needed').click()
+  await owner.getByLabel('Keep records for (years)').fill('3')
+  await owner.getByLabel('Keep records for (years)').blur()
+  for (const task of await owner.getByRole('button', { name: /You confirm/ }).all()) await task.click()
+  const [register, retirement] = await Promise.all([
+    owner.waitForResponse((r) => new URL(r.url()).pathname === api + '/ai-governance/systems'),
+    submit('Retire system', 'POST', systemPath + '/retire'),
+  ])
+  await owner.waitForURL('**/systems/' + candidate.id)
+  await owner.getByText(/No longer needed. This file is read only/).waitFor()
+  const { lastDay, retainUntil } = retirement.retired
+  const calendarDay = (day) => new Date(day).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' })
+  await owner.getByText('Last day in use ' + calendarDay(lastDay), { exact: false }).waitFor()
+  await owner.getByText('Records kept to ' + calendarDay(retainUntil)).waitFor()
+  const updated = (await register.json()).find((s) => s.id === candidate.id)
+  assert.equal(updated.lifecycleStage, 'retired')
+  assert.equal(updated.lifecycleSummary.releaseRecommendation, 'No-Go')
+  const closed = await get(systemPath + '/gate')
+  assert.equal(closed.verdict, 'no_go')
+  assert.equal(closed.approvalStatus, 'approved')
+  assert.equal(closed.retired, true)
+  assert.deepEqual(closed.path.options, [])
+  const automation = await get(systemPath + '/autopilot')
+  assert.equal(automation.mode, 'off')
+  assert.deepEqual(automation.steps, [])
+  assert.equal((await get(systemPath + '/seals'))[0].verification.status, 'intact')
+
+  step = 'check CI setup for a retired system'
+  await owner.goto('/settings?section=developers')
+  await owner.getByRole('combobox', { name: 'System', exact: true }).click()
+  await owner.getByRole('option', { name: candidate.name + ' (retired)', exact: true }).click()
+  await owner.getByText('Retired systems always block CI').waitFor()
+  assert.equal(await owner.locator('pre code').filter({ hasText: 'fairmind-gate' }).count(), 0)
+  await owner.getByRole('combobox', { name: 'System', exact: true }).click()
+  await owner.getByRole('option', { name: 'Drift check', exact: true }).click()
+  await owner.getByText(systemId, { exact: true }).waitFor()
+  await owner.getByText(baseURL + '/api/proxy', { exact: true }).waitFor()
+  await owner.getByRole('combobox', { name: 'CI policy' }).click()
+  await owner.getByRole('option', { name: 'Require human approval' }).click()
+  await owner.locator('pre code').filter({ hasText: 'require-approval: "true"' }).waitFor()
+  console.log('Retirement blocks release in the register, API and CI setup while preserving the approved decision')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')

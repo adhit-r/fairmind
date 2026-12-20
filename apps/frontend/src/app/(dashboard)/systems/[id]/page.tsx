@@ -221,13 +221,14 @@ function SystemFileBody({ id }: { id: string }) {
   // The board links to a system with ?decide. A register link pins a specific request.
   const linkedId = search.get('decide')
   const openedLink = useRef<string | null>(null)
-  const retired = retirement.data?.retired ?? null
+  const retirementRecord = retirement.data?.retired
+  const retired = Boolean(retirementRecord || gate?.retired || system?.lifecycleStage === 'retired')
   const req = approval?.request
   const pendingId = req?.status === 'pending' ? req.id : null
   const staleLink = Boolean(linkedId && req !== undefined && linkedId !== pendingId)
   const verified = req !== undefined && !!gateSystemId &&
     (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
-  const writable = verified && canDecide && !retired && system?.lifecycleStage !== 'retired' && !staleLink
+  const writable = verified && canDecide && !retired && !staleLink
   const reviewId = writable ? pendingId : null
   useEffect(() => {
     if (linkedId === null) openedLink.current = null
@@ -518,7 +519,7 @@ function SystemFileBody({ id }: { id: string }) {
     switch (panel.kind) {
       case 'fairness': return <FairnessRunPanel inspect={file.inspectCsv} run={file.runFairness} onDecide={reviewId || canRequest ? () => openFromExplainer('#decision') : undefined} decideLabel={canRequest ? (status === 'rejected' ? 'Request a new decision' : 'Request release decision') : undefined} />
       case 'monitoring': {
-        if (retired || s.lifecycleStage === 'retired') return <Text>This system is retired.</Text>
+        if (retired) return <Text>This system is retired.</Text>
         const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={fairnessRuns.length > 0} />
         return panel.findingId === undefined ? form : (
           <FindingRetestDraft systemId={id} findingId={panel.findingId} source="fairmind.watch">{form}</FindingRetestDraft>
@@ -944,11 +945,16 @@ function SystemFileBody({ id }: { id: string }) {
         {staleLink && <Banner status="warning" title="This request is no longer pending." description="Open Decisions to review the current requests." />}
         {linkedId !== null && !loading && !staleLink && !verified && <Banner status="error" title="Could not verify this request" description="Reload the system file before reviewing a release." />}
         {actionError && <Banner status="error" title="That did not work" description={actionError} isDismissable onDismiss={() => setActionError(null)} />}
-        {tab === 'file' && (retired ? (
+        {tab === 'file' && (retirementRecord ? (
           <div className="fm-sf-main">
-            <RetiredCard record={retired} createdAt={s.createdAt} replacementName={systems.find((o) => o.id === retired.replacedBy)?.name} chain={retirement.data?.chain} />
+            <RetiredCard record={retirementRecord} createdAt={s.createdAt} replacementName={systems.find((o) => o.id === retirementRecord.replacedBy)?.name} chain={retirement.data?.chain} />
             {versions}
           </div>
+        ) : retired ? (
+          retirement.loading ? <Skeleton width="100%" height={220} /> : (
+            <EmptyState title="This system is retired" description="Its file is read only. The retirement record could not be loaded."
+              actions={<Button label="Retry retirement record" variant="secondary" onClick={() => void retirement.refresh()} />} />
+          )
         ) : mainFile)}
         {tab === 'requirements' && (
           <div className="fm-sf-embed">
