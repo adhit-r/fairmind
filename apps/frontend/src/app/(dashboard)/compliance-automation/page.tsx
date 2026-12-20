@@ -48,6 +48,41 @@ function useComplianceList<T>(field: string, query: string, enabled = true) {
   };
 }
 
+type PagedList = "schedules" | "reports";
+const pageHref = (field: PagedList, offset = 0) =>
+  `/compliance-automation?tab=${field}${offset ? `&offset=${offset}` : ""}`;
+
+function usePagedList<T>(field: PagedList, enabled: boolean, reportId?: string | null) {
+  const limit = field === "schedules" ? 25 : 20;
+  const start = Number(useSearchParams().get("offset"));
+  const offset = !reportId && Number.isSafeInteger(start) && start > 0 && start % limit === 0 ? start : 0;
+  const query = reportId ? `?report_id=${encodeURIComponent(reportId)}` : `?limit=${limit}&offset=${offset}`;
+  const list = useComplianceList<T>(field, query, enabled);
+  // Switching organisations preserves the URL. The new register may have fewer pages.
+  const total = list.data?.total;
+  const rows = list.data?.[field];
+  const pastEnd = enabled && !list.loading && offset > 0 && Array.isArray(rows) && rows.length === 0 &&
+    typeof total === "number" && Number.isInteger(total) && total >= 0 && total <= offset;
+  useEffect(() => {
+    if (pastEnd) window.history.replaceState(null, "", pageHref(field));
+  }, [field, pastEnd]);
+  return {
+    ...list, loading: list.loading || pastEnd, error: pastEnd ? null : list.error,
+    pagination: { field, limit, offset, total: list.total, count: list.rows.length },
+  };
+}
+
+function ListPages({ field, limit, offset, total, count }: ReturnType<typeof usePagedList>["pagination"]) {
+  if (total === null || total <= limit) return null;
+  return (
+    <nav aria-label={field === "reports" ? "Report pages" : "Schedule pages"} className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+      <span>Showing {offset + 1}–{offset + count} of {total} {field}</span>
+      {offset > 0 && <Button asChild variant="outline" size="sm"><Link href={pageHref(field, offset - limit)}>Previous</Link></Button>}
+      {offset + count < total && <Button asChild variant="outline" size="sm"><Link href={pageHref(field, offset + limit)}>Next</Link></Button>}
+    </nav>
+  );
+}
+
 export default function ComplianceAutomationPage() {
   return <Suspense fallback={null}><AutomationContent /></Suspense>;
 }
@@ -68,7 +103,7 @@ function AutomationDashboard() {
     window.history.replaceState(null, "", `/compliance-automation?tab=${tab}`);
   }
   const summary = useOrgResource<AutomationStatus>("/api/v1/compliance/status");
-  const scheduleList = useComplianceList<ComplianceSchedule>("schedules", "", activeTab === "schedules");
+  const scheduleList = usePagedList<ComplianceSchedule>("schedules", activeTab === "schedules");
   const status = summary.data;
   const valid = status && typeof status.scheduler_running === "boolean" &&
     [status.active_schedules, status.pending_jobs, status.total_violations, status.critical_violations, status.reports_generated_today].every((count) => Number.isInteger(count) && count >= 0);
@@ -239,7 +274,7 @@ function utcTime(value: string) {
 const fieldClass = "h-10 w-full min-w-0 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-ink)] focus-visible:ring-offset-2";
 
 function SchedulesSection({ list, onChanged }: {
-  list: ReturnType<typeof useComplianceList<ComplianceSchedule>>;
+  list: ReturnType<typeof usePagedList<ComplianceSchedule>>;
   onChanged: () => void;
 }) {
   const { selectedOrg } = useOrg();
@@ -289,7 +324,8 @@ function SchedulesSection({ list, onChanged }: {
       toast({ title: "Schedule saved" });
       setRecipients("");
       setShowForm(false);
-      reload();
+      if (list.pagination.offset) window.history.replaceState(null, "", pageHref("schedules"));
+      else reload();
       onChanged();
     } catch {
       setCreateError("We couldn’t confirm whether the schedule was saved. Retry with the same details in this tab to avoid a duplicate.");
@@ -386,6 +422,7 @@ function SchedulesSection({ list, onChanged }: {
         </form>
       )}
 
+      <ListPages {...list.pagination} />
       {schedules.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
           <p className="text-[var(--fm-ink2)]">No schedules configured.{supported.length > 0 && " Create one to get started."}</p>
@@ -485,13 +522,8 @@ function RecentViolations({ offset, onSaved }: { offset: number; onSaved: () => 
   );
 }
 
-const REPORT_PAGE_SIZE = 20;
-const reportPage = (offset: number) => `/compliance-automation?tab=reports${offset ? `&offset=${offset}` : ""}`;
-
 function ReportsSection({ reportId }: { reportId: string | null }) {
   const { selectedOrg } = useOrg();
-  const start = Number(useSearchParams().get("offset"));
-  const offset = !reportId && Number.isSafeInteger(start) && start > 0 && start % REPORT_PAGE_SIZE === 0 ? start : 0;
   const [downloading, setDownloading] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const orgId = selectedOrg?.id;
@@ -500,8 +532,7 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
     activeOrg.current = orgId;
     return () => { activeOrg.current = undefined; };
   }, [orgId]);
-  const query = reportId ? `?report_id=${encodeURIComponent(reportId)}` : `?limit=${REPORT_PAGE_SIZE}&offset=${offset}`;
-  const { rows: reports, total, loading: isLoading, error, reload } = useComplianceList<ComplianceReport>("reports", query);
+  const { rows: reports, pagination, loading: isLoading, error, reload } = usePagedList<ComplianceReport>("reports", true, reportId);
 
   async function download(id: string) {
     if (!orgId || downloading) return;
@@ -535,14 +566,8 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
     <div>
       <h2 className="mb-6 text-2xl font-semibold text-[var(--fm-ink)]">Generated Reports</h2>
       {reportId ? (
-        <Button asChild className="mb-4" variant="outline"><Link href={reportPage(0)}>View recent reports</Link></Button>
-      ) : total !== null && total > REPORT_PAGE_SIZE && (
-        <nav aria-label="Report pages" className="mb-4 flex flex-wrap items-center gap-3 text-sm">
-          <span>Showing {offset + 1}–{offset + reports.length} of {total} reports</span>
-          {offset > 0 && <Button asChild variant="outline" size="sm"><Link href={reportPage(offset - REPORT_PAGE_SIZE)}>Previous</Link></Button>}
-          {offset + reports.length < total && <Button asChild variant="outline" size="sm"><Link href={reportPage(offset + REPORT_PAGE_SIZE)}>Next</Link></Button>}
-        </nav>
-      )}
+        <Button asChild className="mb-4" variant="outline"><Link href={pageHref("reports")}>View recent reports</Link></Button>
+      ) : <ListPages {...pagination} />}
       {downloadError && <p role="alert" className="mb-4">{downloadError}</p>}
       {reports.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">

@@ -93,3 +93,36 @@ test('mobile history reaches older systems and distinguishes IDs from missing me
   await expect(page.getByRole('rowheader')).toHaveCount(20)
   await expect(idOnly).toHaveCount(0)
 })
+
+for (const field of ['reports', 'schedules'] as const) {
+  test(`${field} reset to the first available page when switching organisations`, async ({ page }) => {
+    await installGridFixtures(page, undefined, { preserveOrg: true })
+    await page.route('**/api/v1/organizations', route => route.fulfill({ json: { organizations: [
+      { id: 'org-1', name: 'Review', slug: 'review', role: 'admin' },
+      { id: 'org-2', name: 'Other', slug: 'other', role: 'admin' },
+    ] } }))
+    const size = field === 'schedules' ? 25 : 20
+    await page.route(`**/compliance/${field}?**`, route => {
+      const query = new URL(route.request().url()).searchParams
+      const offset = Number(query.get('offset'))
+      const org = query.get('org_id')
+      expect(Number(query.get('limit'))).toBe(size)
+      const total = org === 'org-1' ? size + 1 : 1
+      const rows = Array.from({ length: total }, (_, i) => ({
+        ...report, id: org + '-' + i, system_name: 'Model ' + i,
+        frequency: 'weekly', is_active: false, framework: i === size ? 'GDPR' : 'EU_AI_ACT',
+      }))
+      return route.fulfill({ json: {
+        [field]: rows.slice(offset, offset + size), offset, limit: size, total, mapped_frameworks: ['EU_AI_ACT'],
+      } })
+    })
+    await page.goto('/compliance-automation?tab=' + field)
+    await page.getByRole('link', { name: 'Next', exact: true }).click()
+    await expect(page.getByText('GDPR', { exact: true })).toBeVisible()
+    await page.getByRole('combobox', { name: 'Organisation' }).selectOption('org-2')
+    await expect(page.getByText('EU AI Act', { exact: true })).toBeVisible()
+    await expect(page.getByText('GDPR', { exact: true })).toHaveCount(0)
+    await expect(page.getByText(/response was incomplete/)).toHaveCount(0)
+    await expect(page).toHaveURL(new RegExp('tab=' + field + '$'))
+  })
+}

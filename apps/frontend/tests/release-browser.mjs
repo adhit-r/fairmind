@@ -425,9 +425,17 @@ try {
   }
   const selectedReport = reports.find((r) => r.system_id === fixture.systemId)
   const download = owner.getByRole('row').filter({ hasText: fixture.systemId }).getByRole('button', { name: /Download/ })
-  const [pdf] = await Promise.all([owner.waitForEvent('download'), download.click()])
+  const [pdf, response] = await Promise.all([
+    owner.waitForEvent('download'),
+    owner.waitForResponse((r) => new URL(r.url()).pathname === api + '/compliance/reports/' + selectedReport.id + '/download'),
+    download.click(),
+  ])
+  assert.equal(response.status(), 200)
+  assert.equal(new URL(response.url()).searchParams.get('org_id'), fixture.orgId)
   assert.equal(pdf.suggestedFilename(), 'compliance-' + selectedReport.id + '.pdf')
-  assert.equal((await readFile(await pdf.path())).subarray(0, 5).toString(), '%PDF-')
+  const bytes = await readFile(await pdf.path())
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+  assert.ok(bytes.equals(await response.body()))
   console.log('Compliance schedule replay, history refresh, system names and exact PDF download verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
