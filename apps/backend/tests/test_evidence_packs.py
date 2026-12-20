@@ -40,7 +40,7 @@ def test_pack_hash_matches_verify_manifest_and_tampering_is_caught():
     pack = _pack(client, sid)
     detail = client.get(f"{GOV}/packs/{pack['id']}").json()
     manifest = detail["manifest"]
-    assert manifest["version"] == 3 and manifest["frameworks"] == ["EUAIA", "ISO42001"]
+    assert manifest["version"] == 4 and manifest["frameworks"] == ["EUAIA", "ISO42001"]
     system = manifest["systems"][0]
     assert system["system"]["id"] == sid and len(system["evidence"]) == 1 and len(system["chainHead"]) == 64
     assert {f["key"] for f in system["clauseMap"]["frameworks"]} <= {"EUAIA", "ISO42001"}

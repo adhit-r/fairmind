@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.application.services import ledger_service
+from src.application.services.run_events import canonical as _canonical
 from api.routes.ai_governance import _load_json_value, _utc_now_iso
 from src.application.services import evaluation_results
 from api.routes import llm
@@ -258,22 +259,6 @@ def _latest_runs(db: Session, org_id: str, workflow_ids: List[str], system_id: O
 
 
 # --- hash chain ------------------------------------------------------------
-
-
-def _canonical(run_id: str, seq: int, kind: str, step_id: Optional[str], payload: dict, created_at: str, prev_hash: str) -> str:
-    return json.dumps(
-        {
-            "run_id": run_id,
-            "seq": seq,
-            "kind": kind,
-            "step_id": step_id,
-            "payload": payload,
-            "created_at": created_at,
-            "prev_hash": prev_hash,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
 
 
 def _append(db: Session, run_id: str, kind: str, step_id: Optional[str], payload: dict) -> None:
@@ -1084,6 +1069,9 @@ def _advance(db: Session, run, step_id: Optional[str], user_id: Optional[str]) -
     if step_id is None:
         status, finished_at = "done", _utc_now_iso()
         _append(db, run["id"], "run.completed", None, {})
+        # The run's final head on the organisation ledger, so signed checkpoints also bind its events.
+        head = db.execute(text("SELECT seq, hash FROM workflow_run_events WHERE run_id = :id ORDER BY seq DESC LIMIT 1"), {"id": run["id"]}).fetchone()
+        ledger_service.append(db, run["org_id"], "workflow_run.completed", "workflow_run", run["id"], user_id, {"events": head[0], "head": head[1]})
         _file_gate_evidence(db, run, wf, approval_request_id, user_id)
     db.execute(
         text(

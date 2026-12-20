@@ -7,6 +7,8 @@
     fairmind monitor --system <id> --file decisions.csv --attributes gender [--prediction approved] [--score score]
     fairmind systems
     fairmind verify pack.json                   offline: recompute the pack hash and chain heads; exit 0 intact, 1 not
+    fairmind verify pack.json --checkpoints cps.json --key pinned.jwk
+                                                also check the ledger against signed checkpoints (needs fairmind-cli[checkpoints])
     fairmind verify "<share link>" [--api URL]  fetch the pack behind an auditor link (from the link's own site
                                                 unless --api or FAIRMIND_API_URL is set), then verify it locally
     fairmind clause-map --system <id> [--frameworks EUAIA,ISO42001]   the gate read per framework clause
@@ -33,10 +35,12 @@ Exit code 3 means the command itself failed (network, auth, bad input).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -343,7 +347,10 @@ CANONICAL_FORM = (
     '{id, type, title, source, content, confidence as float, status, metadata, created_at}, sort_keys=True, '
     'separators=(",", ":")). From version 3 the manifest holds the organisation ledger: entry i must have seq i, prev_hash equal to the '
     'hash before it (64 zeros for the first), and hash = sha256(json.dumps({org_id, seq, kind, subject_type, subject_id, actor, payload, '
-    'created_at, prev_hash}, sort_keys=True, separators=(",", ":"))). The file is {"manifest": {...}, "manifestHash": "..."}.'
+    'created_at, prev_hash}, sort_keys=True, separators=(",", ":"))). From version 4 each done workflow run in organisation.workflows '
+    'carries its events, chained the same way over {run_id, seq, kind, step_id, payload, created_at, prev_hash}. A checkpoint is '
+    '{org_id, seq, head, at, signature}: an Ed25519 signature over json.dumps({org_id, seq, head, at}, sort_keys=True, separators=(",", ":")). '
+    'The file is {"manifest": {...}, "manifestHash": "..."}.'
 )
 
 
@@ -386,8 +393,73 @@ def _ledger_check(chain: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return {"entries": len(chain), "intact": broken is None, "brokenAt": broken}
 
 
-def verify_pack(document: Dict[str, Any]) -> Dict[str, Any]:
-    """Pure check of a downloaded pack; no network."""
+def _b64url_exact(value: Any, length: int) -> bytes:
+    """Canonical unpadded base64url of exactly length bytes, as the backend's Ed25519EvidenceVerifier requires."""
+    if not isinstance(value, str) or len(value) != (length * 8 + 5) // 6 or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("not canonical base64url")
+    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    if len(raw) != length or base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != value:
+        raise ValueError("not canonical base64url")
+    return raw
+
+
+def _against_checkpoints(chain: Sequence[Dict[str, Any]], checkpoints: Sequence[Any], jwk: Any) -> Dict[str, List[Any]]:
+    """Same verdicts as the backend's ledger_service.check (see docs/ledger-trust-model.md). truncated: checkpoints past
+    the chain's end. rewritten: checkpoints whose seq now has another hash. untrusted: bad signature, key or organisation."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError as exc:
+        raise CliError("Checking checkpoints needs the cryptography package: pip install 'fairmind-cli[checkpoints]'") from exc
+    hashes = {0: "0" * 64, **{e["seq"]: e["hash"] for e in chain}}  # seq 0 is the empty chain
+    orgs = {e["org_id"] for e in chain}
+    found: Dict[str, List[Any]] = {"truncated": [], "rewritten": [], "untrusted": []}
+    for cp in checkpoints:
+        try:
+            if not isinstance(jwk, dict) or set(jwk) != {"kty", "crv", "x"} or jwk["kty"] != "OKP" or jwk["crv"] != "Ed25519":
+                raise ValueError("not an Ed25519 public JWK")
+            signed = json.dumps({k: cp[k] for k in ("org_id", "seq", "head", "at")}, sort_keys=True, separators=(",", ":")).encode()
+            Ed25519PublicKey.from_public_bytes(_b64url_exact(jwk["x"], 32)).verify(_b64url_exact(cp["signature"], 64), signed)
+            if orgs - {cp["org_id"]}:
+                raise ValueError("checkpoint is for another organisation")
+            seq = int(cp["seq"])
+        except (InvalidSignature, KeyError, TypeError, ValueError):
+            found["untrusted"].append(cp.get("seq") if isinstance(cp, dict) else None)
+            continue
+        if seq > len(chain):
+            found["truncated"].append(seq)
+        elif hashes.get(seq) != cp["head"]:
+            found["rewritten"].append(seq)
+    return found
+
+
+def _run_check(run_id: Any, events: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """A workflow run's event chain (from manifest version 4), as the backend's run_events.check walks it."""
+    prev, broken = "0" * 64, None
+    for index, e in enumerate(events, start=1):
+        fields = {k: e[k] for k in ("run_id", "seq", "kind", "step_id", "payload", "created_at", "prev_hash")}
+        rebuilt = hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if e["run_id"] != run_id or e["seq"] != index or e["prev_hash"] != prev or not hmac.compare_digest(str(e["hash"]), rebuilt):
+            broken = e["seq"]
+            break
+        prev = e["hash"]
+    return {"id": run_id, "events": len(events), "head": prev, "intact": broken is None, "brokenAt": broken}
+
+
+def _runs_against_ledger(runs: Sequence[Dict[str, Any]], ledger: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """As the backend's run_events.check_against_ledger: onLedger True, False (the run fails) or None (finished before runs were anchored)."""
+    anchors = {e["subject_id"]: e["payload"] for e in ledger if e["kind"] == "workflow_run.completed"}
+    out = []
+    for run in runs:
+        result = _run_check(run["id"], run["events"])
+        anchor = anchors.get(run["id"])
+        on_ledger = None if anchor is None else (anchor.get("head"), anchor.get("events")) == (result["head"], result["events"])
+        out.append({**result, "onLedger": on_ledger, "intact": result["intact"] and on_ledger is not False})
+    return out
+
+
+def verify_pack(document: Dict[str, Any], checkpoints: Optional[Sequence[Any]] = None, jwk: Any = None) -> Dict[str, Any]:
+    """Pure check of a downloaded pack; no network. Given checkpoints, jwk is the public key the auditor pinned."""
     manifest, expected = document.get("manifest"), document.get("manifestHash")
     if not isinstance(manifest, dict) or not isinstance(expected, str):
         raise CliError('Not an inspection pack: expected {"manifest": {...}, "manifestHash": "..."}')
@@ -410,9 +482,38 @@ def verify_pack(document: Dict[str, Any]) -> Dict[str, Any]:
             ledger = _ledger_check(manifest["ledger"])
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             raise CliError(f"Malformed ledger entry: {exc!r}") from exc
+    if checkpoints is not None:
+        if ledger is None:
+            raise CliError("This pack carries no ledger (built before version 3); there is nothing to check the checkpoints against")
+        found = _against_checkpoints(manifest["ledger"], checkpoints, jwk)
+        ledger = {**ledger, **found, "checkpoints": len(checkpoints), "intact": ledger["intact"] and not any(found.values())}
+    runs = []
+    if isinstance(manifest.get("version"), int) and manifest["version"] >= 4:  # earlier packs carry no run events
+        try:
+            runs = _runs_against_ledger((manifest.get("organisation") or {}).get("workflows", []), manifest["ledger"])
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise CliError(f"Malformed workflow run event: {exc!r}") from exc
     hash_ok = hmac.compare_digest(expected, actual)
-    return {"title": manifest.get("title"), "hashOk": hash_ok, "expected": expected, "actual": actual, "systems": systems, "ledger": ledger,
-            "intact": hash_ok and all(s["intact"] for s in systems) and (ledger is None or ledger["intact"])}
+    return {"title": manifest.get("title"), "hashOk": hash_ok, "expected": expected, "actual": actual, "systems": systems, "ledger": ledger, "runs": runs,
+            "intact": hash_ok and all(s["intact"] for s in systems) and (ledger is None or ledger["intact"]) and all(r["intact"] for r in runs)}
+
+
+def _read_json(path_text: str) -> Any:
+    path = Path(path_text)
+    if not path.is_file():
+        raise CliError(f"No such file: {path}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise CliError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def _checkpoint_list(doc: Any) -> List[Any]:
+    """A list of checkpoints, the {"checkpoints": [...]} body /ledger/verify takes, or saved /ledger/checkpoint answers."""
+    items = doc.get("checkpoints") if isinstance(doc, dict) else doc
+    if not isinstance(items, list):
+        raise CliError('Checkpoints file: expected a JSON list of checkpoints or {"checkpoints": [...]}')
+    return [cp["checkpoint"] if isinstance(cp, dict) and "checkpoint" in cp else cp for cp in items]
 
 
 def _fetch_shared(link: str, args: argparse.Namespace, factory: ClientFactory) -> Dict[str, Any]:
@@ -432,14 +533,14 @@ def cmd_verify(args: argparse.Namespace, factory: ClientFactory, out: Callable[[
     if args.pack.startswith(("http://", "https://")):
         document = _fetch_shared(args.pack, args, factory)
     else:
-        path = Path(args.pack)
-        if not path.is_file():
-            raise CliError(f"No such file: {path}")
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as exc:
-            raise CliError(f"{path} is not valid JSON: {exc}") from exc
-    result = verify_pack(document)
+        document = _read_json(args.pack)
+    if bool(args.checkpoints) != bool(args.key):
+        raise CliError("--checkpoints and --key go together: the checkpoints and the public key you pinned when first given it")
+    checkpoints = _checkpoint_list(_read_json(args.checkpoints)) if args.checkpoints else None
+    jwk = _read_json(args.key) if args.key else None
+    if isinstance(jwk, dict) and "publicKey" in jwk:  # a saved /ledger/checkpoint answer
+        jwk = jwk["publicKey"]
+    result = verify_pack(document, checkpoints, jwk)
     if args.json:
         out(json.dumps(result, indent=2))
     else:
@@ -453,7 +554,20 @@ def cmd_verify(args: argparse.Namespace, factory: ClientFactory, out: Callable[[
                 out(f"           records that do not match their hash: {', '.join(map(str, s['entriesNotMatchingHash']))}")
         if result["ledger"]:
             led = result["ledger"]
-            out(f"  {'ok' if led['intact'] else 'BROKEN':<9}organisation ledger  {led['entries']} entries" + ("" if led["intact"] else f", the chain breaks at entry {led['brokenAt']}"))
+            out(f"  {'ok' if led['intact'] else 'BROKEN':<9}organisation ledger  {led['entries']} entries" + ("" if led["brokenAt"] is None else f", the chain breaks at entry {led['brokenAt']}"))
+            if "checkpoints" in led:
+                out(f"           {led['checkpoints']} signed checkpoints checked")
+                for verdict, says in (("truncated", "past the end of the chain (entries removed)"), ("rewritten", "whose hash no longer matches (chain recomputed)"),
+                                      ("untrusted", "not signed by the pinned key for this organisation")):
+                    if led[verdict]:
+                        out(f"           checkpoints {says}: {', '.join(map(str, led[verdict]))}")
+        if result["runs"]:
+            broken = [r for r in result["runs"] if not r["intact"]]
+            out(f"  {'ok' if not broken else 'BROKEN':<9}workflow runs  {len(result['runs'])} event chains, {sum(r['events'] for r in result['runs'])} events")
+            for r in broken:
+                out(f"           run {r['id']} " + (f"breaks at event {r['brokenAt']}" if r["brokenAt"] is not None else "does not match the head its completion put on the ledger"))
+            if unanchored := [r["id"] for r in result["runs"] if r["onLedger"] is None]:
+                out(f"           not on the ledger (finished before runs were anchored), so checkpoints do not cover: {', '.join(map(str, unanchored))}")
         out("")
         out("Pack intact" if result["intact"] else "Pack does NOT verify: it was changed after it was built")
     return EXIT_GO if result["intact"] else EXIT_NO_GO
@@ -1040,6 +1154,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", parents=[common], help="verify an inspection pack (a downloaded pack.json is checked with no network; a share link is fetched first); exit 0 intact, 1 not", description=CANONICAL_FORM)
     verify.add_argument("pack", help="pack JSON downloaded from FairMind, or an auditor share link (.../verify/<id>?t=<token>)")
+    verify.add_argument("--checkpoints", help="JSON file of signed ledger checkpoints you kept outside the platform")
+    verify.add_argument("--key", help="the checkpoint public key (JWK) you pinned when first given it; never one taken from the pack")
     verify.set_defaults(func=cmd_verify)
     return parser
 

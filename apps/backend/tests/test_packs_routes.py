@@ -1,6 +1,7 @@
 """Tests for agentic pack routes, on a fresh PostgreSQL database with real organizations and members."""
 
 import copy
+import hashlib
 import json
 import os
 import uuid
@@ -1356,3 +1357,58 @@ def test_a_system_view_and_its_agent_see_only_that_systems_results(tmp_database)
         run = db.execute(text("SELECT * FROM workflow_runs WHERE id = :id"), {"id": started["id"]}).mappings().fetchone()
         facts = packs._agent_facts(db, run, packs._run_steps(db, run)[1], [])
     assert facts["evaluations"] == []  # the other system's pass is not this system's
+
+
+def test_inspection_pack_carries_each_done_runs_event_chain_and_a_changed_event_is_caught(tmp_database, monkeypatch):
+    from api.routes import llm
+    from sqlalchemy.orm import sessionmaker
+    from src.application.services.evidence_pack_service import build_manifest, manifest_csv, manifest_digest, verify_manifest
+
+    org_id, client = _org(tmp_database)
+    client.post(f"{PACKS}/{MONITORING}/install")
+    _save_provider(client)
+
+    async def answer(conn, system, user, schema):
+        return {"summary": "Model output", "route": "not-a-branch", "confidence": "high"}, {
+            "model": conn.model, "latencyMs": 12, "usage": {"inputTokens": 10, "outputTokens": 5}}
+
+    monkeypatch.setattr(llm, "complete", answer)
+    run = _start(client, "agent_activity_monitoring")
+    while run["waitingFor"] == "input":
+        run = _agent(client, run)
+    run = _decide(client, run, "approve", "Checked by the reviewer")
+    while run["status"] != "done":
+        run = _submit(client, run)
+
+    with sessionmaker(bind=tmp_database)() as db:
+        manifest = build_manifest(db, org_id=str(org_id), title="Runs", frameworks=[], systems=[], created_by=None)
+    [packed] = manifest["organisation"]["workflows"]
+    events = packed["events"]
+    assert manifest["version"] == 4 and packed["id"] == run["id"] and [e["hash"] for e in events] == [e["hash"] for e in run["events"]]
+    drafted = [e["payload"] for e in events if e["kind"] == "step.completed" and e["payload"].get("source") == "agent"]
+    assert drafted and all(p["mode"] == "llm" and p["submittedBy"] == "agent" for p in drafted)
+    assert next(p for p in drafted if "route" in p)["routeBy"] == "rules"  # the model named no branch; rules chose it
+    decided = next(e["payload"] for e in events if e["kind"] == "gate.decided")
+    manual = [e["payload"] for e in events if e["kind"] == "step.completed" and e["payload"].get("source") == "manual"]
+    assert decided["decidedBy"] and manual and all(p["submittedBy"] == decided["decidedBy"] for p in manual)
+
+    result = verify_manifest(manifest, manifest_digest(manifest))
+    assert result["intact"] and result["runs"] == [{"id": run["id"], "events": len(events), "head": events[-1]["hash"], "valid": True, "brokenAt": None, "onLedger": True}]
+    [anchor] = [e for e in manifest["ledger"] if e["kind"] == "workflow_run.completed"]
+    assert (anchor["subject_id"], anchor["payload"]) == (run["id"], {"events": len(events), "head": events[-1]["hash"]})
+    csv_text = manifest_csv(manifest)
+    assert csv_text.count("\nworkflow_events,") == len(events) and '"events"' not in csv_text.splitlines()[0]
+
+    changed = json.loads(json.dumps(manifest))
+    first = next(e for e in changed["organisation"]["workflows"][0]["events"] if e["payload"].get("mode") == "llm")
+    first["payload"]["mode"] = "rules"  # claim a person-free rules draft was an LLM one, or the reverse
+    outside = verify_manifest(changed, manifest_digest(changed))  # the pack hash recomputed, so only the run chain shows it
+    assert outside["hashMatches"] and not outside["intact"] and outside["runs"][0]["brokenAt"] == first["seq"]
+
+    from src.application.services.run_events import canonical
+    prev = events[first["seq"] - 2]["hash"]
+    for e in changed["organisation"]["workflows"][0]["events"][first["seq"] - 1:]:  # every later hash recomputed too
+        e["prev_hash"] = prev
+        e["hash"] = prev = hashlib.sha256(canonical(e["run_id"], e["seq"], e["kind"], e["step_id"], e["payload"], e["created_at"], prev).encode()).hexdigest()
+    recomputed = verify_manifest(changed, manifest_digest(changed))
+    assert not recomputed["intact"] and recomputed["runs"][0]["brokenAt"] is None and recomputed["runs"][0]["onLedger"] is False

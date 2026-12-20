@@ -31,8 +31,23 @@ A wrong link shows the same page as a pack that does not exist, so a link cannot
 
 ## Verify offline
 
-On the shared page, choose **Save pack.json**. With the FairMind CLI installed, run `fairmind verify pack.json` offline. This checks the manifest hash and the included evidence chains. The auditor still needs to assess whether the records support the decision.
+On the shared page, choose **Save pack.json**. With the FairMind CLI installed, run `fairmind verify pack.json` offline. This checks the manifest hash, the evidence chains, the organisation ledger and each workflow run's event chain. The auditor still needs to assess whether the records support the decision.
+
+If you keep signed ledger checkpoints, also check the pack against them and the public key you pinned when first given it:
+
+```bash
+pip install 'fairmind-cli[checkpoints]'
+fairmind verify pack.json --checkpoints checkpoints.json --key pinned.jwk
+```
+
+The report names any checkpoint that is past the end of the ledger (entries removed), whose hash no longer matches (the ledger was recomputed), or that the pinned key did not sign for this organisation. Add `--json` for the full result. See the [ledger trust model](https://github.com/adhit-r/fairmind/blob/main/docs/ledger-trust-model.md) for what checkpoints do and do not cover.
+
+## Workflow runs in the pack
+
+Packs built from version 4 on include, for each done workflow run, every event of the run with the fields its hash covers. For each step this shows who submitted it (a user ID, or `agent`), whether the agent drafted it with the organisation's model (`mode: llm`, with provider, model and prompt hash) or by rules (`mode: rules`), and `routeBy: rules` where rules chose the branch because the model named none. Gate events show who decided and their notes. When a run finishes, its final hash is also recorded on the organisation ledger, so checkpoints cover the run too.
+
+Step summaries and gate notes appear exactly as people or the agent wrote them, as evidence content and approval notes already do. They cannot be redacted without breaking the hashes, so check that the recipient may see them before you share. Each event adds about 400 bytes plus its summary text: a typical 16-event run adds about 7 KB.
 
 ## What verification proves
 
-Verification proves the file is internally consistent: no field was edited and no evidence entry was added, removed or changed without recomputing every hash. It does not prove the file is the one FairMind produced, because someone who edits the pack can also recompute its hashes. To close that gap, compare the pack hash in the file with the hash on the auditor link page, which FairMind serves from its own record, or with the hash you were sent when the pack was built.
+Verification proves the file is internally consistent: no field was edited and no evidence entry, ledger entry or run event was added, removed or changed without recomputing every hash. With checkpoints, it also shows that the ledger, and the runs whose heads are on it, were not cut off or recomputed up to your newest checkpoint. It does not prove the file is the one FairMind produced, because someone who edits the pack can also recompute its hashes. To close that gap, compare the pack hash in the file with the hash on the auditor link page, which FairMind serves from its own record, or with the hash you were sent when the pack was built.
