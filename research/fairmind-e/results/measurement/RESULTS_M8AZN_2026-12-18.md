@@ -43,6 +43,9 @@ comparison `../../measurement/rapl_reference.py`.
 | manual FLOP | 20 | `manual` | 0.20 | medium | conditional go |
 | cloud billing | 20 | unknown (no invoice) | - | - | - |
 
+Risk tier is the harness's `risk_tier` field. The impact level is low for both
+methods; the FLOP rows' medium risk tier comes from their low confidence.
+
 Same split as on the m5zn: the tracker rows go, the FLOP rows of the same runs
 get conditional go.
 
