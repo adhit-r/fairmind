@@ -2,6 +2,14 @@
 
 from datetime import datetime, timedelta
 
+# Both the scheduler and the creation form must use the same clause maps.
+FRAMEWORK_KEYS = {
+    "EU_AI_ACT": "EUAIA",
+    "ISO_IEC_42001": "ISO42001",
+    "NIST_AI_RMF": "NISTRMF",
+    "IEEE_7000": "IEEEAI",
+}
+
 
 def next_occurrence(frequency: str, now: datetime) -> datetime:
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)

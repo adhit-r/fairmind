@@ -45,6 +45,77 @@ test('automation summary drops earlier counts on refresh and unavailable lists o
   await expect(page.getByText('No reports recorded.')).toHaveCount(0)
 })
 
+const mappedFrameworks = ['EU_AI_ACT', 'ISO_IEC_42001', 'NIST_AI_RMF', 'IEEE_7000']
+const legacySchedule = {
+  id: 'legacy', framework: 'GDPR', frequency: 'weekly', recipients: ['owner@example.org'], is_active: true,
+  created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', next_run: '2026-10-05T00:00:00Z',
+}
+
+test('compliance schedules show legacy records and restrict creation to mapped frameworks', async ({ page }) => {
+  let available = false
+  await page.route('**/compliance/schedules?**', (route) => route.fulfill({ json: {
+    schedules: [legacySchedule], total: 1, offset: 0, limit: 25,
+    ...(available ? { mapped_frameworks: mappedFrameworks } : {}),
+  } }))
+  await page.goto('/compliance-automation')
+  await expect(page.getByRole('heading', { name: /GDPR/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /new schedule/i, disabled: false })).toHaveCount(0)
+  available = true
+  await page.reload()
+  await expect(page.locator('a[href="/reports/schedules"]')).toHaveAccessibleName(/assurance/i)
+  await expect(page.getByText(/^Not assessed/i).first()).toBeVisible()
+  await page.getByRole('button', { name: /new schedule/i }).click()
+  const framework = page.getByRole('combobox', { name: /framework/i })
+  await expect(framework.locator('option')).toHaveCount(8)
+  await expect(framework.locator('option:disabled')).toHaveCount(4)
+  for (const value of mappedFrameworks) await expect(framework.locator(`option[value="${value}"]`)).toBeEnabled()
+})
+
+test('a compliance schedule retries the same creation and refreshes the list and active count', async ({ page }) => {
+  const keys: string[] = []
+  const schedules = [legacySchedule]
+  await page.route('**/compliance/status?**', (route) => route.fulfill({ json: {
+    scheduler_running: true, active_schedules: schedules.length, pending_jobs: 0, total_violations: 0,
+    critical_violations: 0, reports_generated_today: 0,
+  } }))
+  await page.route('**/compliance/schedules?**', (route) => {
+    const request = route.request()
+    expect(new URL(request.url()).searchParams.get('org_id')).toBe('org-1')
+    if (request.method() === 'GET') return route.fulfill({ json: {
+      schedules, total: schedules.length, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks,
+    } })
+    expect(request.method()).toBe('POST')
+    const body = request.postDataJSON()
+    expect(body).toMatchObject({ framework: 'NIST_AI_RMF', frequency: 'weekly', recipients: ['owner@example.org'] })
+    const key = request.headers()['idempotency-key']
+    expect(key).toBeTruthy()
+    if (!keys.includes(key)) schedules.push({ ...legacySchedule, ...body, id: key })
+    keys.push(key)
+    // The server saved the row, but the first response never reached the browser.
+    if (keys.length === 1) return route.fulfill({ status: 503, json: { detail: 'Response unavailable' } })
+    return route.fulfill({ status: 201, json: schedules.find((s) => s.id === key) })
+  })
+  await page.goto('/compliance-automation')
+  const active = page.locator('.fm-card').filter({ hasText: 'Active Schedules' })
+  await expect(active).toContainText('1')
+  const create = page.getByRole('button', { name: /create schedule/i })
+  async function submit() {
+    await page.getByRole('button', { name: /new schedule/i }).click()
+    await page.getByRole('combobox', { name: /framework/i }).selectOption('NIST_AI_RMF')
+    await page.getByLabel(/recipients/i).fill('owner@example.org')
+    await create.click()
+  }
+  await submit()
+  await expect.poll(() => keys.length).toBe(1)
+  await create.click()
+  await expect(active).toContainText('2')
+  await expect(page.getByRole('heading', { name: /NIST/ })).toHaveCount(1)
+  expect(keys[1]).toBe(keys[0])
+  await submit()
+  await expect(active).toContainText('3')
+  expect(keys[2]).not.toBe(keys[0])
+})
+
 for (const path of ['/monitoring', '/environment?system=sys-b']) {
   test(`${path} retains an active registered system when its gate is missing or denied`, async ({ page }) => {
     let denied = false
