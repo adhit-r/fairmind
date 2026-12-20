@@ -370,6 +370,54 @@ try {
   await owner.getByRole('listitem').filter({ hasText: 'Drift check · Drift detected' }).waitFor()
   await owner.locator('a[href*="evidence=' + shifted.evidenceId + '"]').first().waitFor()
   console.log('Monitoring and technical report verified without a baseline, after replacement and at the five-point drift boundary')
+
+  // Use a fresh proxy window for the scheduler poll and the report downloads.
+  await sleep(proxyWindowMs)
+  step = 'create a compliance schedule and replay the same request'
+  const scope = '?org_id=' + fixture.orgId
+  const schedules = '/compliance/schedules'
+  const systems = await get('/ai-governance/systems' + scope)
+  assert.ok(systems.length > 0)
+  await owner.goto('/compliance-automation')
+  await button(owner, 'New Schedule').click()
+  const framework = owner.getByRole('combobox', { name: 'Framework' })
+  assert.equal(await framework.locator('option[value="GDPR"]').isDisabled(), true)
+  await framework.selectOption('ISO_IEC_42001')
+  const [creationRequest, schedule] = await Promise.all([
+    owner.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === api + schedules),
+    submit('Create schedule', 'POST', schedules),
+  ])
+  assert.deepEqual(schedule.recipients, [])
+  assert.equal(schedule.framework, 'ISO_IEC_42001')
+  const key = creationRequest.headers()['idempotency-key']
+  assert.ok(key)
+  const replay = await owner.request.post(api + schedules + scope, {
+    headers: { ...headers, 'Idempotency-Key': key }, data: creationRequest.postDataJSON(), failOnStatusCode: true,
+  })
+  assert.equal((await replay.json()).id, schedule.id)
+  const list = await get(schedules + scope + '&framework=' + schedule.framework)
+  assert.equal(list.total, 1)
+  assert.equal(list.schedules[0].id, schedule.id)
+
+  step = 'queue a compliance review and download its PDF'
+  await owner.getByRole('heading', { name: 'ISO/IEC 42001' }).waitFor()
+  const run = await submit('Run Now', 'POST', schedules + '/' + schedule.id + '/run')
+  assert.equal(run.schedule_id, schedule.id)
+  const deadline = Date.now() + 120_000
+  let reports = []
+  while (Date.now() < deadline) {
+    const history = await get('/compliance/reports' + scope + '&framework=' + schedule.framework)
+    reports = history.reports.filter((r) => r.schedule_id === schedule.id)
+    if (reports.length) break
+    await sleep(5000)
+  }
+  assert.equal(reports.length, systems.length)
+  await button(owner, 'Reports').click()
+  const download = owner.getByRole('row').filter({ hasText: 'ISO/IEC 42001' }).first().getByRole('button', { name: 'Download' })
+  const [pdf] = await Promise.all([owner.waitForEvent('download'), download.click()])
+  assert.ok(reports.some((r) => pdf.suggestedFilename() === 'compliance-' + r.id + '.pdf'))
+  assert.equal((await readFile(await pdf.path())).subarray(0, 5).toString(), '%PDF-')
+  console.log('Compliance schedule replay, one report per matching system and PDF download verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')

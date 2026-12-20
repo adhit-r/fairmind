@@ -278,7 +278,7 @@ function Schedules() {
       <Link href="/reports">Reports</Link>
       <h1>Report schedules</h1>
       <p>Prepare drafts from saved system assurance reports on a recurring schedule. Each draft needs human approval.</p>
-      <p>To generate a PDF for each system from mapped clauses, open <Link href="/compliance-automation">compliance report schedules</Link>.</p>
+      <Link href="/compliance-automation">Schedule compliance reports by framework</Link>
     </header>
     {!registerError && attention.length > 0 && <section className="rs-panel rs-attention" aria-labelledby="rs-attention-title">
       <h2 id="rs-attention-title">Needs attention</h2>

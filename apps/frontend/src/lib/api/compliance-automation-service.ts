@@ -140,7 +140,7 @@ export const scheduleAPI = {
         is_active?: boolean
         offset?: number
         limit?: number
-    }): Promise<{ schedules: ComplianceSchedule[]; total: number; offset: number; limit: number }> => {
+    }): Promise<{ schedules: ComplianceSchedule[]; mapped_frameworks: string[]; total: number; offset: number; limit: number }> => {
         const query = new URLSearchParams()
         if (params?.framework) query.append('framework', params.framework)
         if (params?.is_active !== undefined) query.append('is_active', String(params.is_active))

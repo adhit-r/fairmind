@@ -71,7 +71,17 @@ test('compliance schedules show legacy records and restrict creation to mapped f
   for (const value of mappedFrameworks) await expect(framework.locator(`option[value="${value}"]`)).toBeEnabled()
 })
 
-test('a compliance schedule retries the same creation and refreshes the list and active count', async ({ page }) => {
+test('an empty compliance register does not invite creation without any mapped frameworks', async ({ page }) => {
+  await page.route('**/compliance/schedules?**', (route) => route.fulfill({ json: {
+    schedules: [], total: 0, offset: 0, limit: 25, mapped_frameworks: [],
+  } }))
+  await page.goto('/compliance-automation')
+  await expect(page.getByRole('button', { name: /new schedule/i })).toBeDisabled()
+  await expect(page.getByText('No schedules configured.', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Create one to get started/)).toHaveCount(0)
+})
+
+test('a compliance schedule retries the same creation after reload and refreshes the list and active count', async ({ page }) => {
   const keys: string[] = []
   const schedules = [legacySchedule]
   await page.route('**/compliance/status?**', (route) => route.fulfill({ json: {
@@ -106,14 +116,52 @@ test('a compliance schedule retries the same creation and refreshes the list and
     await create.click()
   }
   await submit()
-  await expect.poll(() => keys.length).toBe(1)
-  await create.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry with the same details' })).toBeVisible()
+  expect(keys).toHaveLength(1)
+  await page.reload()
+  await submit()
+  await expect(page.getByRole('button', { name: /new schedule/i })).toBeVisible()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
   await expect(active).toContainText('2')
   await expect(page.getByRole('heading', { name: /NIST/ })).toHaveCount(1)
-  expect(keys[1]).toBe(keys[0])
   await submit()
   await expect(active).toContainText('3')
+  await expect(page.getByRole('heading', { name: /NIST/ })).toHaveCount(2)
+  expect(keys).toHaveLength(3)
   expect(keys[2]).not.toBe(keys[0])
+})
+
+test('a deleted compliance schedule requires a fresh request and allows saving without email', async ({ page }) => {
+  const keys: string[] = []
+  const conflict = 'The original schedule was deleted. Start a new schedule.'
+  const saved = { ...legacySchedule, id: 'new', framework: 'EU_AI_ACT', recipients: [] }
+  await page.route('**/compliance/schedules?**', (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      const schedules = keys.length === 2 ? [saved] : []
+      return route.fulfill({ json: { schedules, total: schedules.length, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks } })
+    }
+    expect(request.method()).toBe('POST')
+    expect(request.postDataJSON()).toMatchObject({ framework: 'EU_AI_ACT', frequency: 'weekly', recipients: [] })
+    const key = request.headers()['idempotency-key']
+    expect(key).toBeTruthy()
+    keys.push(key)
+    if (keys.length === 1) return route.fulfill({ status: 409, json: { detail: conflict } })
+    return route.fulfill({ status: 201, json: saved })
+  })
+  await page.goto('/compliance-automation')
+  await page.getByRole('button', { name: /new schedule/i }).click()
+  await page.getByRole('combobox', { name: /framework/i }).selectOption('EU_AI_ACT')
+  const create = page.getByRole('button', { name: /create schedule/i })
+  await create.click()
+  await expect(page.getByRole('alert').filter({ hasText: conflict })).toBeVisible()
+  await expect(page.getByText(/Retry with the same details/)).toHaveCount(0)
+  expect(keys).toHaveLength(1)
+  await create.click()
+  await expect(page.getByRole('heading', { name: 'EU AI Act' })).toBeVisible()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).not.toBe(keys[0])
 })
 
 for (const path of ['/monitoring', '/environment?system=sys-b']) {

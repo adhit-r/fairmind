@@ -14,6 +14,15 @@ description: Choose an audience and scope, review the results and save a report.
 
 For recurring reports, open **Schedules**. For a detailed assessment of one system, choose **System assurance report** and follow [Approvals and report snapshots](../../journeys/reports-approvals.mdx).
 
+## Choose a schedule
+
+- **Reports → Schedules** prepares a system assurance draft for human approval.
+- **Compliance Automation → Schedules** reviews existing evidence and saves a PDF for each matching system under **Compliance Automation → Reports**. Leave recipients blank to skip email notifications.
+
+For a compliance report, select **New Schedule**, choose a framework with mapped clauses and set the frequency. IEEE 7000 covers selected clauses only. Older schedules without a clause map remain visible and show **Not assessed**.
+
+The scheduler uses 00:00 UTC each day, each Monday or on the first day of each month. **Run Now** queues a review for the next scheduler check. If confirmation is interrupted, retry in the same tab with the same details to recover the original schedule.
+
 ## Review monitoring in Engineering
 
 **Monitoring drift** shows each in-scope system’s latest snapshot and the fairness test used for comparison. Open either evidence link to inspect the record. If the baseline changed or the snapshot expired, follow the prompt to collect new evidence. The separate **Fairness test history** chart shows the lowest impact ratio from each of the last 26 tests.

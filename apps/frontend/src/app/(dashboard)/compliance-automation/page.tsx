@@ -12,6 +12,8 @@ import { pollWhileVisible } from '@/lib/poll'
 import { Suspense, useState, useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useOrgResource, withOrg } from "@/lib/api/hooks/usePacks";
+import { Button } from "@/components/ui/button";
+import { useSession } from "@/context/SessionContext";
 import { useOrg } from "@/context/OrgContext";
 import { recordParam } from "@/lib/assurance/evaluationLinks";
 import type { AutomationStatus, ComplianceSchedule, ComplianceViolation, ComplianceReport } from "@/lib/api/compliance-automation-service";
@@ -24,7 +26,7 @@ function ReadError({ message, retry }: { message: string; retry: () => void }) {
   return (
     <div role="alert" className="my-4 rounded-lg border border-[var(--fm-line)] p-4">
       <p>{message}</p>
-      <button className="mt-2 font-semibold underline" onClick={retry}>Try again</button>
+      <Button variant="outline" size="sm" className="mt-2" onClick={retry}>Try again</Button>
     </div>
   );
 }
@@ -77,25 +79,24 @@ function AutomationDashboard() {
       <div className="mx-auto max-w-7xl">
         {/* Header */}
         <div className="mb-8 border-b border-[var(--fm-line)] pb-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-[30px] font-semibold tracking-[-.03em] text-black">Compliance Automation</h1>
+              <h1 className="text-[30px] font-semibold tracking-[-.03em] text-[var(--fm-ink)]">Compliance Automation</h1>
               <p className="mt-2 text-[var(--fm-ink2)]">
                 Schedule compliance checks, review violations and download reports.
               </p>
             </div>
-            <button
+            <Button variant="outline"
               onClick={() => {
                 summary.reload();
                 if (activeTab === "schedules") scheduleList.reload();
                 if (activeTab === "violations") setViolationRefresh((n) => n + 1);
               }}
               disabled={summary.loading}
-              className="flex items-center gap-2 rounded-lg border border-[var(--fm-line)] bg-white px-4 py-2 font-bold text-black disabled:opacity-50"
             >
               <IconRefresh size={20} />
               {summary.loading ? "Refreshing..." : "Refresh"}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -105,7 +106,7 @@ function AutomationDashboard() {
           {!summary.loading && !error && valid && (
             <>
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.active_schedules}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.active_schedules}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Active Schedules</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.scheduler_running ? (
@@ -117,7 +118,7 @@ function AutomationDashboard() {
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.total_violations}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.total_violations}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Unresolved Violations</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.critical_violations > 0 && (
@@ -127,13 +128,13 @@ function AutomationDashboard() {
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.pending_jobs}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.pending_jobs}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Scheduler Jobs</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">Across the scheduler</div>
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.reports_generated_today}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.reports_generated_today}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Schedules Run Today</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">Since 00:00 UTC</div>
               </div>
@@ -198,7 +199,7 @@ function AutomationDashboard() {
 
         {/* Info Box */}
         <div className="mt-8 rounded-lg border border-[var(--fm-line)] bg-white p-6">
-          <h3 className="mb-2 font-bold text-black">About Compliance Automation</h3>
+          <h3 className="mb-2 font-semibold text-[var(--fm-ink)]">About Compliance Automation</h3>
           <p className="text-[var(--fm-ink2)]">
             Scheduled reports review the evidence for each registered AI system. Coverage counts
             applicable clauses supported by passing measurements. Frameworks without a clause map
@@ -232,6 +233,32 @@ function nextRun(value: string) {
   return date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC";
 }
 
+const fieldClass = "h-10 w-full min-w-0 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-ink)] focus-visible:ring-offset-2";
+
+// Keep only the request fingerprint and a random key in this tab, never the
+// recipient addresses. In browsers blocking storage, keep retries in memory.
+const pendingSchedules = new Map<string, string>();
+async function scheduleAttempt(userId: string, orgId: string, input: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify([userId, orgId, input]));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  const name = "fairmind.schedule." + Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+  let key = pendingSchedules.get(name);
+  try {
+    key ??= sessionStorage.getItem(name) ?? crypto.randomUUID();
+    sessionStorage.setItem(name, key);
+  } catch {
+    key ??= crypto.randomUUID();
+    pendingSchedules.set(name, key);
+  }
+  return {
+    key,
+    clear() {
+      pendingSchedules.delete(name);
+      try { sessionStorage.removeItem(name); } catch { /* Storage is unavailable. */ }
+    },
+  };
+}
+
 function SchedulesSection({ list, onChanged }: {
   list: ReturnType<typeof useComplianceList<ComplianceSchedule>>;
   onChanged: () => void;
@@ -241,7 +268,7 @@ function SchedulesSection({ list, onChanged }: {
   const keys = list.data?.mapped_frameworks;
   const mapped = Array.isArray(keys) && keys.every((k) => typeof k === "string") ? new Set<string>(keys) : null;
   const supported = FRAMEWORKS.filter(([value]) => mapped?.has(value));
-  const submission = useRef<{ body: string; key: string } | null>(null);
+  const { user } = useSession();
   const [createError, setCreateError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
@@ -254,7 +281,7 @@ function SchedulesSection({ list, onChanged }: {
   const selected = mapped?.has(framework) ? framework : supported[0]?.[0];
   const createSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOrg || !selected || creating) return;
+    if (!user || !selectedOrg || !selected || creating) return;
     const input = {
       framework: selected,
       frequency,
@@ -263,23 +290,26 @@ function SchedulesSection({ list, onChanged }: {
     setCreating(true);
     setCreateError(null);
     try {
-      // The server may have committed even when a response was lost. Only
-      // reuse the key while retrying the same form in this organisation.
-      const body = JSON.stringify(input);
-      if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() };
+      const attempt = await scheduleAttempt(user.id, selectedOrg.id, input);
       const response = await apiClient.post<ComplianceSchedule>(
         withOrg("/api/v1/compliance/schedules", selectedOrg.id), input,
-        { headers: { "Idempotency-Key": submission.current.key }, enableRetry: false },
+        { headers: { "Idempotency-Key": attempt.key }, enableRetry: false },
       );
+      if (response.apiError?.status === 409 || response.apiError?.status === 422) {
+        attempt.clear();
+        setCreateError(response.error || "Check the schedule details and start a new request.");
+        return;
+      }
       if (!response.success || !response.data?.id) throw new Error(response.error || "No schedule confirmation received.");
-      submission.current = null;
+      attempt.clear();
       toast({ title: "Schedule saved" });
       setRecipients("");
       setShowForm(false);
       reload();
       onChanged();
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "Request failed");
+      const reason = err instanceof Error ? err.message : "Request failed";
+      setCreateError(`Could not confirm the schedule. ${reason} Retry with the same details to avoid a duplicate.`);
     } finally {
       setCreating(false);
     }
@@ -309,34 +339,33 @@ function SchedulesSection({ list, onChanged }: {
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-2xl font-bold text-black">Compliance report schedules</h2>
-        <button
+        <h2 className="text-2xl font-semibold text-[var(--fm-ink)]">Compliance report schedules</h2>
+        <Button
           type="button"
-          disabled={creating || !supported.length}
-          onClick={() => setShowForm(!showForm)}
-          className="flex min-h-10 items-center gap-2 rounded-full bg-[var(--fm-ink)] px-4 py-2 font-semibold text-white disabled:opacity-50"
+          disabled={!user || creating || !supported.length}
+          onClick={() => { setCreateError(null); setShowForm(!showForm); }}
         >
           {!showForm && <IconPlus size={20} aria-hidden />}
           {showForm ? "Close form" : "New Schedule"}
-        </button>
+        </Button>
       </div>
       <p className="mb-5 text-sm text-[var(--fm-ink2)]">
         Each run reviews existing evidence and saves a PDF for each matching system in {selectedOrg?.name}.
-        For recurring drafts that need approval, use <Link className="font-semibold underline" href="/reports/schedules">system assurance schedules</Link>.
+        For recurring drafts that need approval, use <Link className="inline-flex min-h-9 items-center font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-ink)] focus-visible:ring-offset-2" href="/reports/schedules">system assurance schedules</Link>.
       </p>
       {!supported.length && <ReadError message="No mapped frameworks are available for new schedules." retry={reload} />}
 
       {showForm && selected && (
-        <form onSubmit={createSchedule} className="mb-6 grid gap-4 rounded-[14px] border border-[var(--fm-line)] bg-white p-6 md:grid-cols-2">
+        <form onSubmit={createSchedule} onChange={() => setCreateError(null)} className="mb-6 grid gap-4 rounded-[14px] border border-[var(--fm-line)] bg-white p-6 md:grid-cols-2">
           <div className="md:col-span-2">
             <h3 className="text-xl font-semibold">Create a compliance report schedule</h3>
             <p className="mt-1 text-sm text-[var(--fm-ink2)]">
               Only frameworks with mapped clauses can measure coverage. Reports run at 00:00 UTC, on Mondays for weekly schedules and on the first day for monthly schedules.
             </p>
           </div>
-          <label className="grid gap-1 text-sm font-semibold">
+          <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Framework
-            <select disabled={creating} value={selected} onChange={(e) => setFramework(e.target.value)} className="h-10 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal">
+            <select disabled={creating} value={selected} onChange={(e) => setFramework(e.target.value)} className={fieldClass}>
               {FRAMEWORKS.map(([value, label]) => (
                 <option key={value} value={value} disabled={!mapped?.has(value)}>
                   {label}{!mapped?.has(value) && " (no clause map)"}
@@ -344,35 +373,35 @@ function SchedulesSection({ list, onChanged }: {
               ))}
             </select>
           </label>
-          <label className="grid gap-1 text-sm font-semibold">
+          <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Frequency
-            <select disabled={creating} value={frequency} onChange={(e) => setFrequency(e.target.value)} className="h-10 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal">
+            <select disabled={creating} value={frequency} onChange={(e) => setFrequency(e.target.value)} className={fieldClass}>
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
               <option value="monthly">Monthly</option>
             </select>
           </label>
-          <label className="grid gap-1 text-sm font-semibold md:col-span-2">
+          <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2">
             Recipients (comma-separated emails)
-            <input disabled={creating} value={recipients} onChange={(e) => setRecipients(e.target.value)} type="email" multiple className="h-10 min-w-0 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal" />
+            <input disabled={creating} value={recipients} onChange={(e) => setRecipients(e.target.value)} type="email" multiple className={fieldClass} />
             <span className="text-sm font-normal text-[var(--fm-ink2)]">Leave blank to save PDFs under Reports without sending email.</span>
           </label>
           {createError && (
             <p role="alert" className="text-sm md:col-span-2">
-              Could not confirm the schedule. {createError} Retry with the same details to avoid a duplicate.
+              {createError}
             </p>
           )}
           <div className="md:col-span-2">
-            <button type="submit" disabled={creating} className="rounded-full bg-[var(--fm-ink)] px-4 py-2 font-semibold text-white disabled:opacity-50">
+            <Button type="submit" disabled={creating}>
               {creating ? "Creating..." : "Create schedule"}
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
       {schedules.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-          <p className="text-[var(--fm-ink2)]">No schedules configured. Create one to get started.</p>
+          <p className="text-[var(--fm-ink2)]">No schedules configured.{supported.length > 0 && " Create one to get started."}</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -380,7 +409,7 @@ function SchedulesSection({ list, onChanged }: {
             <div key={schedule.id} className="rounded-lg border border-[var(--fm-line)] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <h4 className="font-bold text-black">{frameworkName(schedule.framework)}</h4>
+                  <h4 className="font-semibold text-[var(--fm-ink)]">{frameworkName(schedule.framework)}</h4>
                   <p className="text-sm text-[var(--fm-ink2)]">
                     {schedule.frequency.charAt(0).toUpperCase() + schedule.frequency.slice(1)}
                     {!schedule.is_active ? " · Paused" : schedule.next_run && ` · Next run ${nextRun(schedule.next_run)}`}
@@ -390,13 +419,13 @@ function SchedulesSection({ list, onChanged }: {
                   )}
                 </div>
                 <div className="flex gap-2">
-                  <button
+                  <Button
+                    size="sm"
                     onClick={() => runNow(schedule.id)}
-                    disabled={!schedule.is_active || running === schedule.id}
-                    className="min-h-9 rounded-full bg-[var(--fm-ink)] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                    disabled={!schedule.is_active || running !== null}
                   >
                     {running === schedule.id ? "Starting..." : "Run Now"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -452,7 +481,7 @@ function RecentViolations({ offset, onSaved }: { offset: number; onSaved: () => 
 
   return (
     <div>
-      <h2 className="text-2xl font-bold text-black">Compliance Violations</h2>
+      <h2 className="text-2xl font-semibold text-[var(--fm-ink)]">Compliance Violations</h2>
       <div className="mb-6 flex flex-wrap justify-between gap-2">
         <p>Showing {offset + 1}–{offset + violations.length} of {total} recorded violations for {selectedOrg?.name} across all dates.</p>
         <nav className="flex gap-4 font-semibold underline" aria-label="Violation pages">
@@ -513,7 +542,7 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
 
   return (
     <div>
-      <h2 className="mb-6 text-2xl font-bold text-black">Generated Reports</h2>
+      <h2 className="mb-6 text-2xl font-semibold text-[var(--fm-ink)]">Generated Reports</h2>
       {target && <button className="mb-4 font-semibold underline" onClick={() => setTarget(null)}>View recent reports</button>}
       {downloadError && <p role="alert" className="mb-4">{downloadError}</p>}
       {reports.length === 0 ? (
@@ -525,17 +554,17 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
           <table className="w-full">
             <thead className="border-b border-[var(--fm-line)] bg-[var(--fm-bg)]">
               <tr>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Framework</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Status</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Measured coverage</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Generated</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Action</th>
+                <th scope="col" className="px-6 py-4 text-left font-semibold text-[var(--fm-ink)]">Framework</th>
+                <th scope="col" className="px-6 py-4 text-left font-semibold text-[var(--fm-ink)]">Status</th>
+                <th scope="col" className="px-6 py-4 text-left font-semibold text-[var(--fm-ink)]">Measured coverage</th>
+                <th scope="col" className="px-6 py-4 text-left font-semibold text-[var(--fm-ink)]">Generated</th>
+                <th scope="col" className="px-6 py-4 text-left font-semibold text-[var(--fm-ink)]">Action</th>
               </tr>
             </thead>
             <tbody>
               {reports.map((report) => (
                 <tr key={report.id} className="border-b border-[var(--fm-line)] hover:bg-[var(--fm-bg)]">
-                  <td className="px-6 py-4 font-semibold text-black">{frameworkName(report.framework)}</td>
+                  <td className="px-6 py-4 font-semibold text-[var(--fm-ink)]">{frameworkName(report.framework)}</td>
                   <td className="px-6 py-4 font-bold">{report.status}</td>
                   <td className="px-6 py-4 text-[var(--fm-ink)]">{report.status === "Not assessed" ? "Unavailable" : `${report.overall_score}%`}</td>
                   <td className="px-6 py-4 text-sm text-[var(--fm-ink2)]">
