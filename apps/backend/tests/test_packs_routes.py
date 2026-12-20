@@ -685,13 +685,10 @@ def test_pack_and_workflow_read_latest_run_for_the_requested_system(tmp_database
             assert client.get(f"{PACKS}/{path}", params={"system": bad_id}).status_code == 404
 
 
-def _store(engine, org_id, system_id, evidence_type, content, at, *, source=None, baseline_id=None, provenance="measured"):
+def _store(engine, org_id, system_id, evidence_type, content, at, *, source=None, baseline_id=None, provenance=None):
     from database.governance_models import GovernanceEvidence
-    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE
 
     evidence_id = str(uuid.uuid4())
-    if source is None:
-        source = {"fairness_test": RUN_SOURCE, "monitoring": MONITORING_SOURCE}.get(evidence_type)
     metadata = {"provenance_class": provenance} if provenance else {}
     if baseline_id:
         metadata["baseline_evidence_id"] = baseline_id
@@ -757,7 +754,7 @@ def test_a_failing_system_fails_the_evaluation_and_the_latest_run_counts(tmp_dat
 
 
 def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_database):
-    from src.application.services.fairness_run_service import run_monitoring
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, run_monitoring
 
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
@@ -768,7 +765,8 @@ def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_data
 
     monitoring = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], favorable_label=1)
     unpaired = _system(tmp_database, org_id, "Unpaired monitoring")
-    _store(tmp_database, org_id, unpaired, "monitoring", monitoring, datetime.now(timezone.utc).isoformat())
+    _store(tmp_database, org_id, unpaired, "monitoring", monitoring, datetime.now(timezone.utc).isoformat(),
+           source=MONITORING_SOURCE, provenance="measured")
     drift = client.get(f"{PACKS}/evaluations/EV-FAI-07").json()["results"]
     assert drift["status"] == "insufficient" and drift["systems"][0]["detail"] == "No baseline run to compare against"
     assert client.get(f"{PACKS}/evaluations/EV-SEC-22").json()["results"]["status"] == "not_run"  # engine since Nov 2026, not run yet
@@ -777,11 +775,15 @@ def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_data
 
 @pytest.fixture
 def drift_catalogue(tmp_database):
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE
+
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
     now = datetime.now(timezone.utc)
 
     def store(kind, content, age, baseline_id=None, **kwargs):
+        kwargs.setdefault("source", {"fairness_test": RUN_SOURCE, "monitoring": MONITORING_SOURCE}[kind])
+        kwargs.setdefault("provenance", "measured")
         return _store(tmp_database, org_id, system, kind, content, (now - timedelta(days=age)).isoformat(),
                       baseline_id=baseline_id, **kwargs)
 
