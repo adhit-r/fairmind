@@ -40,7 +40,7 @@ const RESULT_LABEL: Record<string, string> = {
 const RUN_STATE: Record<string, { label: string; dot: string; bg: string; fg: string }> = {
   awaiting_evidence: { label: 'Waiting for evidence', dot: '#5a5f68', bg: EMPTY, fg: '#3c4048' },
   queued: { label: 'Queued', dot: BLUE, bg: '#e6f1fb', fg: '#0c447c' },
-  leased: { label: 'Running', dot: BLUE, bg: '#e6f1fb', fg: '#0c447c' },
+  leased: { label: 'Claimed', dot: BLUE, bg: '#e6f1fb', fg: '#0c447c' },
   running: { label: 'Running', dot: BLUE, bg: '#e6f1fb', fg: '#0c447c' },
   succeeded: { label: 'Finished', dot: GREEN, bg: '#dcf3e8', fg: '#0c5a43' },
   failed: { label: 'Failed', dot: RED, bg: '#fde4e1', fg: '#8a1c12' },
@@ -206,7 +206,7 @@ export function RunJobsPanel({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold" style={{ background: runState.bg, color: runState.fg }}>
+        <span role="status" aria-label="Run status" className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold" style={{ background: runState.bg, color: runState.fg }}>
           <span className="h-[7px] w-[7px] rounded-full" style={{ background: runState.dot }} />{runState.label}
         </span>
         <span className="rounded-md bg-[#ebebe7] px-2 py-0.5 text-[11.5px] text-[var(--fm-ink2)]">{run.lifecyclePhase.replace('_', '-')}</span>
@@ -230,9 +230,9 @@ export function RunJobsPanel({
           {rows.map(({ execution, name, roles }) => {
             const job = jobsBySuite.get(execution.id)
             const attempts = job?.attempts ?? []
-            const active = attempts.find((a) => a.technicalStatus === 'leased' || a.technicalStatus === 'running')
             const status = execution.technicalStatus
             const terminal = TERMINAL.has(status)
+            const active = terminal ? undefined : attempts.find((a) => a.technicalStatus === 'leased' || a.technicalStatus === 'running')
             const cancellation = status === 'cancelled' ? cancellationFor(execution.id) : undefined
             return (
               <section key={execution.id} aria-label={name} className="space-y-3.5 rounded-[14px] border border-[var(--fm-line)] bg-white px-5 py-[18px] shadow-[var(--fm-shadow)]">
@@ -312,7 +312,8 @@ export function RunJobsPanel({
           </div>
           <div className="flex flex-col gap-2 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px] text-[13px] shadow-[var(--fm-shadow)]">
             <Label>Run</Label>
-            <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">Started</span><span>{clock(run.startedAt ?? run.createdAt)}</span></div>
+            <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">Submitted</span><span>{clock(run.createdAt)}</span></div>
+            {run.startedAt && <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">Started</span><span>{clock(run.startedAt)}</span></div>}
             {run.completedAt && <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">Finished</span><span>{clock(run.completedAt)}</span></div>}
             <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">By</span><span>{run.requestedBy === me ? 'You' : 'A member'}</span></div>
             <div className="flex justify-between gap-3"><span className="text-[var(--fm-ink2)]">Envelope</span><span className="font-mono text-xs" title={run.envelopeHash}>{run.envelopeHash.slice(0, 10)}…</span></div>
@@ -320,7 +321,7 @@ export function RunJobsPanel({
         </aside>
       </div>
 
-      {cancelTarget && (
+      {canCancel && cancelTarget && (
         <CancelEvaluationDialog
           run={run}
           rows={rows}
@@ -359,8 +360,9 @@ function CancelEvaluationDialog({
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Polling can finish the chosen suite while the dialog is open; fall back to one that is still open.
-  const target = open.some((row) => row.execution.id === suiteId) ? suiteId : open[0]?.execution.id ?? ''
+  // Polling may finish the selected suite. Only the reviewer can choose a replacement.
+  const suiteIsOpen = open.some((row) => row.execution.id === suiteId)
+  const canSubmit = !busy && Boolean(reason.trim()) && (scope === 'run' ? open.length > 0 : suiteIsOpen)
 
   useEffect(() => {
     const element = dialog.current
@@ -369,12 +371,13 @@ function CancelEvaluationDialog({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!canSubmit) return
     setBusy(true)
     setError(null)
     try {
       await cancelEvaluation(
         { orgId: run.organizationId, workspaceId: run.workspaceId, systemId: run.systemId, runId: run.id },
-        scope === 'run' ? { scopeKind: 'run', reason: reason.trim() } : { scopeKind: 'suite', suiteExecutionId: target, reason: reason.trim() },
+        scope === 'run' ? { scopeKind: 'run', reason: reason.trim() } : { scopeKind: 'suite', suiteExecutionId: suiteId, reason: reason.trim() },
       )
       onCancelled()
     } catch (reasonError) {
@@ -408,15 +411,21 @@ function CancelEvaluationDialog({
               <span className="text-sm font-semibold">One suite</span>
               <select
                 aria-label="Suite"
-                value={target}
+                value={suiteIsOpen ? suiteId : ''}
                 onChange={(event) => { setSuiteId(event.target.value); setScope('suite') }}
                 className="max-w-[300px] rounded-[10px] border border-[var(--fm-line)] bg-white px-2 py-1.5 text-[13px]"
               >
-                {open.map((row) => <option key={row.execution.id} value={row.execution.id}>{row.name} ({row.execution.technicalStatus})</option>)}
+                {!suiteIsOpen && <option value="" disabled>Choose a suite</option>}
+                {open.map((row) => <option key={row.execution.id} value={row.execution.id}>{row.name} ({RUN_STATE[row.execution.technicalStatus].label})</option>)}
               </select>
             </span>
           </label>
         </fieldset>
+        {open.length === 0 ? (
+          <p role="status">All suites have finished. There is nothing left to cancel.</p>
+        ) : scope === 'suite' && !suiteIsOpen && (
+          <p role="status">The selected suite has finished. Choose another suite to cancel.</p>
+        )}
         <label className="flex flex-col gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Reason, kept on the record</span>
           <textarea
@@ -435,7 +444,7 @@ function CancelEvaluationDialog({
         {error && <p role="alert" className="text-[13px] font-medium text-[#8a1c12]">{error}</p>}
         <div className="flex justify-end gap-2.5">
           <button type="button" onClick={() => dialog.current?.close()} className="h-10 rounded-full border border-[var(--fm-line)] bg-white px-[18px] text-sm font-semibold">Keep running</button>
-          <button type="submit" disabled={busy || !reason.trim() || open.length === 0 || (scope === 'suite' && !target)} className="h-10 rounded-full bg-[#b42318] px-[18px] text-sm font-semibold text-white disabled:opacity-40">
+          <button type="submit" disabled={!canSubmit} className="h-10 rounded-full bg-[#b42318] px-[18px] text-sm font-semibold text-white disabled:opacity-40">
             {busy ? 'Cancelling' : scope === 'run' ? 'Cancel run' : 'Cancel suite'}
           </button>
         </div>

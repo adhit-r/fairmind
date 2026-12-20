@@ -225,6 +225,8 @@ test('keeps the workbench usable in the mobile shell', async ({ page }) => {
   await page.goto('/runs?tab=evaluations')
 
   await expect(page.getByRole('heading', { name: 'Runs', level: 1 })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'New evaluation' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open run run-awaiting' })).toBeVisible()
   const layout = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     documentScrollWidth: document.documentElement.scrollWidth,
@@ -255,11 +257,28 @@ test('requires an organization before rendering the scoped workbench', async ({ 
   expect(mocks.getEvaluationRequestPaths()).toEqual([])
 })
 
-test('directs new work to system-scoped checks without offering retired plan creation', async ({ page }) => {
+test('sandboxed run entry pins the default system and offers only enabled actions', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page)
-  await page.goto('/runs?tab=evaluations')
+  await page.goto('/runs?tab=evaluations#history')
+  await expect(page).toHaveURL(/\/runs\?tab=evaluations&system=system-1#history$/)
   await expect(page.getByRole('link', { name: 'Choose an evaluation' })).toHaveAttribute('href', '/evaluations?system=system-1')
-  await expect(page.getByRole('link', { name: 'Open system assessment' })).toHaveAttribute('href', '/systems/system-1?stage=assess')
+  const destination = '/systems/system-1?stage=assess'
+  const actions = page.getByRole('region', { name: 'New evaluation' })
+  const prepare = actions.getByRole('link', { name: 'Prepare a sandboxed run' })
+  const inputs = actions.getByRole('link', { name: 'Review sandbox inputs' })
+  if (process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true') {
+    await expect(actions.getByRole('link', { name: 'Open system assessment' })).toHaveAttribute('href', destination)
+    await expect(actions).toContainText('Sandboxed runs are disabled')
+    await expect(prepare).toHaveCount(0)
+    await expect(inputs).toHaveCount(0)
+  } else if (process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true') {
+    await expect(inputs).toHaveAttribute('href', destination + '#sandboxed-tests')
+    await expect(actions).toContainText('Only input setup is available')
+    await expect(prepare).toHaveCount(0)
+  } else {
+    await expect(prepare).toHaveAttribute('href', destination + '#sandboxed-tests')
+    await expect(inputs).toHaveCount(0)
+  }
   await expect(page.getByRole('form', { name: 'Create evaluation plan' })).toHaveCount(0)
   expect(mocks.getEvaluationMutationPaths()).toEqual([])
 })
@@ -282,9 +301,10 @@ test('keeps historical plans and evidence readable without legacy preflight or m
 
 test('rejects unknown and ambiguous system links instead of selecting a different system', async ({ page }) => {
   const mocks = await mockEvaluationWorkbench(page)
-  for (const query of ['system=missing', 'system=system-1&system=system-2']) {
+  for (const query of ['system=missing', 'system=', 'system=%20system-1', 'system=system-1&system=system-2']) {
     await page.goto('/runs?tab=evaluations&' + query)
     await expect(page.getByText('Evaluation link unavailable')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'New evaluation' })).toHaveCount(0)
   }
   expect(mocks.getEvaluationRequestPaths()).toEqual([])
 })
@@ -361,6 +381,13 @@ test('names the system in a For system picker and switches it in place', async (
   await expect(picker).toContainText('Claims Triage Model')
   await expect(page).toHaveURL(/[?&]system=system-2/)
   await expect(page.getByLabel('Selected plan')).toContainText('Claims release check')
+  // The fixture resets the remembered system on reload. The explicit link must win.
+  await page.reload()
+  await expect(picker).toContainText('Claims Triage Model')
+  await expect(page.getByRole('link', { name: 'Choose an evaluation' })).toHaveAttribute('href', '/evaluations?system=system-2')
+  const assessment = page.getByRole('region', { name: 'New evaluation' }).getByRole('link', { name: /sandbox|assessment/i })
+  const anchor = process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED === 'true' ? '#sandboxed-tests' : ''
+  await expect(assessment).toHaveAttribute('href', '/systems/system-2?stage=assess' + anchor)
 })
 
 test('opens the system a link names', async ({ page }) => {
