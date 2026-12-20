@@ -9,8 +9,9 @@ import {
   AssuredRequestError,
   fetchPlans,
   fetchRunSummaries,
-  fetchSuiteInputRoles,
+  fetchSuiteInputs,
   fetchTargetVersions,
+  isUploadMediaType,
   lookupArtifacts,
   sha256Hex,
   startPlanRun,
@@ -18,6 +19,7 @@ import {
   type ArtifactState,
   type EvaluationPlanSummary,
   type EvaluationRunSummary,
+  type SuiteInputs,
   type TargetVersion,
 } from '@/lib/api/hooks/useAssuredEvaluation'
 import { SANDBOX_INPUTS_ENABLED, SANDBOX_RUNS_ENABLED } from '@/lib/assurance/sandboxFlags'
@@ -42,6 +44,7 @@ type InputRow = {
   targetId: string
   role: string
   sha256: string
+  mediaType: string | null
   sizeBytes: number | null
   target: string
   plans: string[]
@@ -51,14 +54,22 @@ type RowState =
   | { kind: 'admitted' }
   | { kind: 'held' }
   | { kind: 'rejected'; reason: string | null }
+  | { kind: 'incompatible'; message: string }
   | { kind: 'missing' }
   | { kind: 'unknown' }
 
 function rowState(row: InputRow, states: Map<string, ArtifactState> | null, local: Record<string, RowState>): RowState {
+  if (row.mediaType !== null && !isUploadMediaType(row.mediaType)) {
+    return { kind: 'incompatible', message: `This target requires ${row.mediaType}. Ask an administrator to configure a CSV or JSON input.` }
+  }
   if (local[row.key]) return local[row.key]
   if (!states) return { kind: 'unknown' }
   const found = states.get(row.sha256)
   if (!found) return { kind: 'missing' }
+  // The worker checks the declared media type when it resolves each required role.
+  if (row.mediaType !== null && found.mediaType !== row.mediaType) {
+    return { kind: 'incompatible', message: `Stored as ${found.mediaType}, but this target requires ${row.mediaType}. Ask an administrator to correct the target.` }
+  }
   if (found.state === 'available') return { kind: 'admitted' }
   if (found.state === 'quarantined') return { kind: 'held' }
   return { kind: 'rejected', reason: found.rejectionReason }
@@ -83,8 +94,8 @@ function Steps({ state }: { state: RowState }) {
     <span className="flex items-center gap-1.5">
       {steps.map(([label, colour, done], i) => (
         <span key={label} className="flex items-center gap-1.5">
-          {i > 0 && <span aria-hidden="true" className="h-px w-3.5 bg-[#d6d6d0]" />}
-          <span className="flex items-center gap-1.5 text-xs text-[#3c4048]">
+          {i > 0 && <span aria-hidden="true" className="h-px w-3.5 bg-[var(--fm-line)]" />}
+          <span className="flex items-center gap-1.5 text-xs text-[var(--fm-ink2)]">
             {done
               ? <span className="h-2.5 w-2.5 rounded-full" style={{ background: colour }} />
               : <span className="box-border h-2.5 w-2.5 rounded-full border-[1.5px] border-dashed" style={{ borderColor: colour }} />}
@@ -100,11 +111,12 @@ const TONE: Record<RowState['kind'], { border: string; bg: string; iconBg: strin
   admitted: { border: 'var(--fm-line)', bg: '#fff', iconBg: '#dcf3e8', iconFg: '#0c5a43' },
   held: { border: '#b5d8fa', bg: '#f6faff', iconBg: '#e6f1fb', iconFg: '#0c447c' },
   rejected: { border: '#f3c7c2', bg: '#fef6f5', iconBg: '#fde4e1', iconFg: RED },
+  incompatible: { border: '#f3c7c2', bg: '#fef6f5', iconBg: '#fde4e1', iconFg: RED },
   missing: { border: 'var(--fm-line)', bg: '#fff', iconBg: '#ebebe7', iconFg: '#5a5f68' },
   unknown: { border: 'var(--fm-line)', bg: '#fff', iconBg: '#ebebe7', iconFg: '#5a5f68' },
 }
 
-type PlanReadiness = 'ready' | 'waiting' | 'needs_new_file' | 'needs_file' | 'unverified'
+type PlanReadiness = 'ready' | 'waiting' | 'needs_new_file' | 'needs_file' | 'unverified' | 'incompatible' | 'external'
 
 const READINESS: Record<PlanReadiness, string> = {
   ready: 'inputs ready',
@@ -112,10 +124,13 @@ const READINESS: Record<PlanReadiness, string> = {
   needs_new_file: 'needs a new file',
   needs_file: 'needs a file',
   unverified: 'inputs unverified',
+  incompatible: 'incompatible input format',
+  external: 'requires external evidence. No sandbox jobs.',
 }
 
 /** File admission is independent of the server’s plan checks. */
 export function planReadiness(kinds: RowState['kind'][]): PlanReadiness {
+  if (kinds.includes('incompatible')) return 'incompatible'
   if (kinds.includes('rejected')) return 'needs_new_file'
   if (kinds.includes('missing')) return 'needs_file'
   if (kinds.includes('unknown')) return 'unverified'
@@ -125,6 +140,46 @@ export function planReadiness(kinds: RowState['kind'][]): PlanReadiness {
 
 const RUN_DOT: Record<string, string> = {
   succeeded: GREEN, failed: RED, timed_out: '#c27c0e', cancelled: '#5a5f68',
+}
+
+const RECENT_RUN_LIMIT = 5
+
+function RecentRuns({ systemId, plans, runs }: {
+  systemId: string
+  plans: EvaluationPlanSummary[] | null
+  runs: EvaluationRunSummary[]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const planNames = new Map(plans?.map((plan) => [plan.id, plan.name]))
+  const ordered = [...runs].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  const visible = expanded ? ordered : ordered.slice(0, RECENT_RUN_LIMIT)
+  return (
+    <section aria-label="Recent runs" className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
+      <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Recent runs</span>
+      <ul className="flex flex-col gap-1.5 text-[13px]">
+        {visible.map((run) => (
+          <li key={run.id}>
+            <Link href={`/assurance/evaluations/${encodeURIComponent(run.id)}?system=${encodeURIComponent(systemId)}`} className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--fm-bg)]">
+              <span className="h-2 w-2 flex-none rounded-full" style={{ background: RUN_DOT[run.technicalStatus] ?? BLUE }} />
+              <span className="min-w-0">
+                <span className="block break-words">{planNames.get(run.planId) ?? 'Evaluation run'}</span>
+                <span className="block text-xs text-[var(--fm-ink2)]">
+                  <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
+                  {' · '}{run.technicalStatus.replaceAll('_', ' ')}
+                </span>
+                <span className="font-mono text-xs text-[var(--fm-ink3)]">{run.id.slice(0, 8)}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {ordered.length > RECENT_RUN_LIMIT && (
+        <button type="button" className="self-start text-sm underline" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+          {expanded ? 'Show fewer' : `Show all ${ordered.length} runs`}
+        </button>
+      )}
+    </section>
+  )
 }
 
 export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: { systemId: string; hidden?: boolean }) {
@@ -144,7 +199,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const [local, setLocal] = useState<Record<string, RowState>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
-  const [suiteRoles, setSuiteRoles] = useState<Map<string, string[]> | null>(null)
+  const [suiteInputs, setSuiteInputs] = useState<Map<string, SuiteInputs> | null>(null)
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
   const [starting, setStarting] = useState(false)
   const [started, setStarted] = useState<Record<string, { runId?: string; error?: string }>>({})
@@ -160,6 +215,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       targetId: target.id,
       role,
       sha256: input.sha256,
+      mediaType: input.mediaType ?? null,
       sizeBytes: input.sizeBytes ?? null,
       target: `${target.targetKey} ${target.version}`,
       plans: (plans ?? []).filter((plan) => plan.targetVersionId === target.id && plan.status !== 'archived').map((plan) => plan.name),
@@ -197,17 +253,17 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       setSetupError(status === 403
         ? 'You need permission to read the sandboxed test setup. Ask an administrator for access.'
         : status === 404
-          ? 'The sandboxed test service is unavailable for this system. Ask an administrator to check the deployment.'
+          ? 'The sandboxed test setup service is unavailable for this system. Ask an administrator to check the deployment.'
           : 'Could not load the sandboxed test setup. Try again.')
     })
     // Reading plans can require additional permissions. Keep declared input uploads available.
     Promise.all([
       fetchPlans(orgId, systemId),
-      SANDBOX_RUNS_ENABLED ? fetchSuiteInputRoles(orgId) : null,
-    ]).then(([definitions, roles]) => {
+      SANDBOX_RUNS_ENABLED ? fetchSuiteInputs(orgId) : null,
+    ]).then(([definitions, inputs]) => {
       if (!current) return
       setPlans(definitions)
-      setSuiteRoles(roles)
+      setSuiteInputs(inputs)
       setPlanError(null)
     }).catch((error) => {
       if (!current) return
@@ -266,11 +322,19 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   }
 
   if (!SANDBOX_INPUTS_ENABLED || !orgId) return null
+  // Existing results remain available even when the separate setup request fails.
+  const history = SANDBOX_RUNS_ENABLED && (historyError ? (
+    <p role="alert">
+      {historyError}{' '}
+      {!setupError && !planError && <button type="button" className="underline" onClick={recheck}>Retry loading runs</button>}
+    </p>
+  ) : runs && runs.length > 0 && <RecentRuns systemId={systemId} plans={plans} runs={runs} />)
   if (setupError) return (
     <section id="sandboxed-tests" tabIndex={-1} className="fm-card fm-sf-embed scroll-mt-36 md:scroll-mt-6" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
       <h2 className="text-base font-semibold">Inputs for sandboxed tests</h2>
       <p role="alert">{setupError}</p>
-      <button type="button" className="underline" onClick={recheck}>Retry setup</button>
+      <button type="button" className="underline" onClick={recheck}>{historyError ? 'Retry setup and runs' : 'Retry setup'}</button>
+      {history}
     </section>
   )
 
@@ -285,8 +349,8 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
         setNotes((n) => ({ ...n, [row.key]: `${file.name} is not the file declared for ${row.role}. Its fingerprint is ${digest.slice(0, 8)}…, the declared one is ${row.sha256.slice(0, 8)}….` }))
         return
       }
-      const result = await uploadArtifact(orgId, file)
-      setLocal((l) => ({ ...l, [row.key]: result.state === 'available' ? { kind: 'admitted' } : { kind: 'held' } }))
+      await uploadArtifact(orgId, file, row.mediaType)
+      // The same digest may be shared by several roles with different declared formats.
       await loadStates()
     } catch (error) {
       if (error instanceof AssuredRequestError && error.code === 'artifact_rejected') {
@@ -307,16 +371,23 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
     const check = preflight.checks?.get(plan.id)
     const phase = check && 'result' in check && check.result.canCreateRun ? check.result.lifecyclePhase : null
     const target = targets?.find((t) => t.id === plan.targetVersionId && t.status === 'active')
-    const roles = plan.suites?.map((suite) => suiteRoles?.get(suite.suiteVersionId))
+    const suites = plan.suites?.map((suite) => suiteInputs?.get(suite.suiteVersionId))
     let readiness: PlanReadiness = 'unverified'
-    if (target && roles?.length && roles.every((item) => item !== undefined)) {
-      const required = new Set(roles.flat())
-      const needed = rows.filter((row) => row.targetId === target.id && required.has(row.role))
-      // An explicitly empty set of roles is valid. Missing definitions are not.
-      if (needed.length === required.size) readiness = planReadiness(needed.map((row) => rowState(row, states, local).kind))
+    let mixed = false
+    if (target && suites?.length && suites.every((suite) => suite !== undefined)) {
+      // Preflight checks every role descriptor. Only worker suites read uploaded files.
+      const workers = suites.filter((suite) => suite.workerType === 'fairmind_worker')
+      if (!workers.length) {
+        readiness = 'external'
+      } else {
+        mixed = workers.length < suites.length
+        const required = new Set(workers.flatMap((suite) => suite.requiredInputRoles))
+        const needed = rows.filter((row) => row.targetId === target.id && required.has(row.role))
+        if (needed.length === required.size) readiness = planReadiness(needed.map((row) => rowState(row, states, local).kind))
+      }
     }
     const eligible = Boolean(phase && readiness === 'ready' && canRun && runs && !historyError && !started[plan.id])
-    return { plan, readiness, check, phase, eligible }
+    return { plan, readiness, check, phase, eligible, mixed }
   })
   const chosen = runnable.filter((item) => item.eligible && !skipped.has(item.plan.id))
 
@@ -335,8 +406,10 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
         pendingStarts.current.delete(intent)
         results[plan.id] = { runId: run.id }
       } catch (error) {
-        const status = error instanceof AssuredRequestError ? error.status : undefined
-        const rejected = status && status >= 400 && status < 500 && status !== 408
+        // Only the plan service can confirm a launch was rejected. A later
+        // rate limit or permission change cannot rule out a prior success.
+        const rejected = error instanceof AssuredRequestError
+          && error.status === 409 && error.code === 'preflight_failed'
         if (rejected) pendingStarts.current.delete(intent)
         results[plan.id] = { error: rejected
           ? 'The server declined this run. Recheck plans before trying again.'
@@ -356,7 +429,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       <div className="flex min-w-0 flex-col gap-4" style={{ flex: '999 1 520px' }}>
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-base font-semibold">Inputs for sandboxed tests</h2>
-          {rows.length > 0 && <span className="rounded-full bg-[#ebebe7] px-2 py-0.5 text-xs font-medium text-[#3c4048]">{ready} of {rows.length} ready</span>}
+          {rows.length > 0 && <span className="rounded-full bg-[var(--fm-bg)] px-2 py-0.5 text-xs font-medium text-[var(--fm-ink2)]">{ready} of {rows.length} ready</span>}
           <span className="ml-auto text-xs text-[var(--fm-ink3)]">CSV or JSON, up to 10 MB</span>
         </div>
         {scanFailed && (
@@ -387,9 +460,11 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                       <span className="font-mono text-[13px]" title={row.sha256}>sha256:{row.sha256.slice(0, 8)}…{row.sha256.slice(-4)}</span>
                       <span className="text-xs text-[var(--fm-ink3)]">{[size(row.sizeBytes), row.target].filter(Boolean).join(' · ')}</span>
                     </div>
-                    {state.kind === 'unknown'
-                      ? <span className="text-xs text-[var(--fm-ink3)]">Scan state unavailable</span>
-                      : <Steps state={state} />}
+                    {state.kind === 'incompatible' ? (
+                      <span className="text-[13px] text-[#8a1c12]">{state.message}</span>
+                    ) : state.kind === 'unknown' ? (
+                      <span className="text-xs text-[var(--fm-ink3)]">Scan state unavailable</span>
+                    ) : <Steps state={state} />}
                     <span className="min-w-[120px] text-right text-xs text-[var(--fm-ink2)]">{planError ? 'Plans unavailable' : !plans ? 'Loading plans' : row.plans.join(', ') || 'No plan uses it yet'}</span>
                   </div>
                   {(rejection || state.kind === 'rejected' || offerUpload || notes[row.key]) && (
@@ -397,14 +472,14 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                       {state.kind === 'rejected' && (
                         <span className="rounded-full bg-[#fde4e1] px-2.5 py-0.5 text-[12.5px] font-semibold text-[#8a1c12]">{rejection?.label ?? 'Rejected by the scan'}</span>
                       )}
-                      {rejection && <span className="text-[13px] text-[#3c4048]">{rejection.fix}</span>}
+                      {rejection && <span className="text-[13px] text-[var(--fm-ink2)]">{rejection.fix}</span>}
                       {notes[row.key] && <span role="status" className="text-[13px] text-[#8a1c12]">{notes[row.key]}</span>}
                       {offerUpload && (
                         <label className="ml-auto flex h-[34px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--fm-line)] bg-white px-3.5 text-[13px] font-semibold focus-within:ring-2 focus-within:ring-[var(--fm-ink)]">
                           <input
                             ref={(element) => { pickers.current[row.key] = element }}
                             type="file"
-                            accept=".csv,.json,text/csv,application/json"
+                            accept={row.mediaType === 'text/csv' ? '.csv,text/csv' : row.mediaType === 'application/json' ? '.json,application/json' : '.csv,.json,text/csv,application/json'}
                             className="sr-only"
                             disabled={busy !== null || starting}
                             onChange={(event) => void choose(row, event.target.files?.[0])}
@@ -424,7 +499,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
 
       <aside className="flex flex-col gap-3.5" style={{ flex: '1 1 240px' }}>
         {planError && (
-          <p role="alert">{planError} <button type="button" className="underline" onClick={recheck}>Retry plans</button></p>
+          <p role="alert">{planError} <button type="button" className="underline" onClick={recheck}>{historyError ? 'Retry plans and runs' : 'Retry plans'}</button></p>
         )}
         {SANDBOX_RUNS_ENABLED && plans && !planError && rows.length > 0 && runnable.length === 0 && (
           <p className="text-sm">No active worker plan uses these inputs. Ask an administrator to activate a plan and check its suite and target.</p>
@@ -437,7 +512,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
               A plan can queue when its inputs are admitted and preflight passes. A worker must pick it up to start testing.
             </p>
             <ul className="flex flex-col gap-3 text-[13px]" aria-live="polite">
-              {runnable.map(({ plan, readiness, check, eligible }) => {
+              {runnable.map(({ plan, readiness, check, eligible, mixed }) => {
                 const result = started[plan.id]
                 return (
                   <li key={plan.id} className="flex flex-col gap-1 break-words">
@@ -462,6 +537,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                         {plan.name}: {result?.runId ? 'submitted' : READINESS[readiness]}
                       </span>
                     )}
+                    {mixed && <span>Only worker suites queue for testing. The other suites require external evidence.</span>}
                     {!result && <PreflightStatus check={check} />}
                     {result?.runId && (
                       <Link href={`/assurance/evaluations/${encodeURIComponent(result.runId)}?system=${encodeURIComponent(systemId)}`} className="pl-4 text-xs underline">
@@ -490,37 +566,13 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
             )}
           </div>
         )}
-        {historyError && (
-          <p role="alert">{historyError} <button type="button" className="underline" onClick={recheck}>Retry loading runs</button></p>
-        )}
-        {SANDBOX_RUNS_ENABLED && !historyError && runs && runs.length > 0 && (
-          <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
-            <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Recent runs</span>
-            <ul className="flex flex-col gap-1.5 text-[13px]">
-              {[...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5).map((run) => (
-                <li key={run.id}>
-                  <Link href={`/assurance/evaluations/${encodeURIComponent(run.id)}?system=${encodeURIComponent(systemId)}`} className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--fm-bg)]">
-                    <span className="h-2 w-2 flex-none rounded-full" style={{ background: RUN_DOT[run.technicalStatus] ?? BLUE }} />
-                    <span className="min-w-0">
-                      <span className="block break-words">{plans?.find((plan) => plan.id === run.planId)?.name ?? 'Evaluation run'}</span>
-                      <span className="block text-xs text-[var(--fm-ink2)]">
-                        <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
-                        {' · '}{run.technicalStatus.replaceAll('_', ' ')}
-                      </span>
-                      <span className="font-mono text-xs text-[var(--fm-ink3)]">{run.id.slice(0, 8)}</span>
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {history}
         <div className="flex flex-col gap-3 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
           <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Scan checks for</span>
           <ul className="flex flex-col gap-2 text-[13px]">
             {['Private keys', 'Credentials and secrets', 'Model reasoning traces', 'Unreadable content'].map((item) => (
               <li key={item} className="flex items-center gap-2">
-                <span className="flex h-[18px] w-[18px] items-center justify-center rounded-md bg-[#ebebe7]"><IconCheck size={11} aria-hidden="true" /></span>{item}
+                <span className="flex h-[18px] w-[18px] items-center justify-center rounded-md bg-[var(--fm-bg)]"><IconCheck size={11} aria-hidden="true" /></span>{item}
               </li>
             ))}
           </ul>

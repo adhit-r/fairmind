@@ -155,16 +155,17 @@ function RunDetail({ runId, realSystem, systemLoading }: { runId: string; realSy
 
   const reload = () => refresh.current?.()
   const canCancel = Boolean(selectedOrg?.permissions?.includes('evaluation:run:cancel'))
+  const backLabel = realSystem ? (SANDBOX_RUNS_ENABLED ? 'Back to Assess' : 'Back to the system') : 'Back to evaluations'
   const initialLoading = orgLoading || systemLoading || (!run && !detailError && scopeCanLoad)
 
   return (
     <div className="mx-auto w-full max-w-[1320px] space-y-5 text-[var(--fm-ink)]">
       <header className="space-y-3 pt-1">
         <FramedIcon
-          href={realSystem ? `/systems/${encodeURIComponent(realSystem.id)}` : '/evaluations'}
+          href={realSystem ? `/systems/${encodeURIComponent(realSystem.id)}${SANDBOX_RUNS_ENABLED ? '?stage=assess#sandboxed-tests' : ''}` : '/evaluations'}
           icon={IconArrowLeft}
-          label={realSystem ? 'Back to the system' : 'Back to evaluations'}
-          text={realSystem ? 'Back to the system' : 'Back to evaluations'}
+          label={backLabel}
+          text={backLabel}
           className="w-auto"
         />
         <div>
@@ -177,12 +178,12 @@ function RunDetail({ runId, realSystem, systemLoading }: { runId: string; realSy
       {!SANDBOX_INPUTS_ENABLED ? (
         <section className="border border-[var(--fm-line)] bg-[var(--fm-bg)] p-6">
           <h2 className="text-xl font-semibold">Assurance preview disabled</h2>
-          <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Set <code className="font-mono font-semibold">NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED=true</code> only in an allowlisted environment. The API must independently enable <code className="font-mono font-semibold">assurance_v2_enabled</code> before any v2 response can render.</p>
+          <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Sandboxed tests are disabled. Ask an administrator to enable them for this workspace.</p>
         </section>
       ) : !SANDBOX_RUNS_ENABLED ? (
         <section className="border border-[var(--fm-line)] bg-[var(--fm-bg)] p-6">
           <h2 className="text-xl font-semibold">Assurance run preview disabled</h2>
-          <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Set <code className="font-mono font-semibold">NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED=true</code> only when this read-only surface is approved. The API must independently enable <code className="font-mono font-semibold">assurance_v2_runs_enabled</code> before any run response can render.</p>
+          <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Only input setup is available. Ask an administrator to enable sandboxed runs to see the results.</p>
         </section>
       ) : !selectedOrg && !initialLoading ? (
         <section className="border border-[var(--fm-line)] bg-white p-6">

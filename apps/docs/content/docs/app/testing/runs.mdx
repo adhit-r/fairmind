@@ -20,11 +20,11 @@ description: Follow workflow runs, decide at gates, prepare evaluations and revi
 2. For an individual check, select **Choose an evaluation**. The catalogue shows the inputs and results for that system.
 3. For a configured plan, select **Prepare a sandboxed run**. In **Assess**, check the required inputs and **Plan preflight**. Resolve any blockers, then select **Recheck plans**.
 4. Select the plans you want to queue and choose **Run what is ready**. A worker must pick up the queued run before testing starts.
-5. Choose **Open the run** to see progress and results. To return later, open the same system’s **Assess** tab and find the run under **Recent runs**.
+5. Choose **Open the run** to see progress and results. Choose **Back to Assess** to see the same system’s **Recent runs**. If the run is older than the five shown, expand the list to see all runs.
 
 If you see **Review sandbox inputs**, you can check and upload inputs. Ask an administrator to enable runs. When sandboxed tests are disabled, you can still choose an individual evaluation or **Open system assessment**.
 
-An admitted file can still belong to a blocked plan. In this example the worker API is disabled. Ask an administrator to enable it, then choose **Recheck plans**. If submission cannot be confirmed, check **Recent runs** first. Compare the time, status and short run ID before retrying.
+The file format must match the target, even when two roles use identical file contents. An admitted file can still belong to a blocked plan. In this example the worker API is disabled. Ask an administrator to enable it, then choose **Recheck plans**. If submission cannot be confirmed, check **Recent runs** first. Compare the time, status and short run ID. If you need to retry, use **Recheck plans** on the same page so the retry keeps the original request ID.
 
 ![One file is admitted but plan preflight blocks the run because the worker API is disabled.](/media/app/testing/runs/preflight.png)
 
