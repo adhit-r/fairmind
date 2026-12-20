@@ -414,7 +414,34 @@ def test_shadow_coverage_filters_directory_facts_per_connection_and_org(env, cov
     assert next(s for s in coverage["sources"] if s["id"] == scheduled)["factsStale"] is True
     unavailable = False
     assert c.post(sync).status_code == 200
-    assert c.get("/api/v1/shadow-ai").json()["coverage"]["current"]["people"] == 1
+    recovered = c.get("/api/v1/shadow-ai").json()["coverage"]
+    assert recovered["current"]["people"] == 1
+    assert next(s for s in recovered["sources"] if s["id"] == scheduled)["lastObservedAt"] == coverage_clock.instant.isoformat()
+    # A partial failure inside the grace period must not reuse the last directory.
+    coverage_clock.instant += timedelta(minutes=1)
+    unavailable = True
+    assert c.post(sync).status_code == 200
+    partial = c.get("/api/v1/shadow-ai").json()["coverage"]
+    assert partial["current"]["okta"] and not partial["current"]["people"]
+    assert next(s for s in partial["sources"] if s["id"] == scheduled)["directoryFailed"]
+
+
+def test_shadow_newest_directory_wins_over_an_older_sibling_inserted_last(env):
+    c, factory, _ = env
+    first = _integration(c, "okta")
+    other = _integration(c, "okta")
+    seats = _integration(c, "cursor")
+    email = "leaver@example.com"
+    _facts(factory, first, "okta", {email: {"status": "deleted"}}, ["deleted"])
+    _facts(factory, other, "okta", {email: {"status": "active"}}, ["deleted"])
+    _raw_facts(factory, seats, "cursor", {"seats": {"cursor": {email: {}}}, "complete": {"cursor": True}})
+    now = datetime.now(timezone.utc)
+    with factory() as db:
+        db.execute(text("UPDATE governance_source_facts SET read_at = :at WHERE integration_id = :id"),
+                   {"id": other, "at": (now - timedelta(days=2)).isoformat()})
+        db.commit()
+    result = c.get("/api/v1/shadow-ai").json()
+    assert any(f["type"] == "leaver_seat" and f["person"] == email for f in result["findings"])
 
 
 def test_shadow_coverage_separates_report_contacts_from_observations(env, coverage_clock):
@@ -443,17 +470,40 @@ def test_shadow_coverage_separates_report_contacts_from_observations(env, covera
     sources = reports()
     assert {s["status"] for s in sources.values()} == {"report"}
     assert sources["laptop_script"]["lastObservedAt"] == uploaded
-    assert sources["browser_extension"]["lastObservedAt"] == coverage_clock.instant.isoformat()
+    visited = coverage_clock.instant.isoformat()
+    assert sources["browser_extension"]["lastObservedAt"] == visited
     coverage_clock.instant += timedelta(days=4)
     assert reports()["osquery_agent"]["status"] == "stale"
     assert c.post("/api/v1/public/osquery/config", json={"node_key": node}).json()["node_invalid"] is False
     heartbeat = reports()["osquery_agent"]
     assert heartbeat["status"] == "report" and heartbeat["lastContactAt"] == coverage_clock.instant.isoformat()
     assert heartbeat["lastObservedAt"] is None
-    coverage_clock.instant += timedelta(days=27)
+    launch = {"name": "fm_mcp_started", "columns": {"server": "tickets"}}
+    assert c.post("/api/v1/public/osquery/log", json={"node_key": node, "data": [launch]}).json()["node_invalid"] is False
+    started = coverage_clock.instant.isoformat()
+    assert reports()["osquery_agent"]["lastObservedAt"] == started
+
+    # Expiry removes evidence from checks while the stored reports still date the last sighting.
+    coverage_clock.instant += timedelta(days=31)
     sources = reports()
     assert sources["laptop_script"]["status"] == sources["browser_extension"]["status"] == "stale"
     assert sources["laptop_script"]["lastContactAt"] == uploaded
+    assert sources["laptop_script"]["lastObservedAt"] == uploaded
+    assert sources["browser_extension"]["lastObservedAt"] == visited
+    assert sources["osquery_agent"]["lastObservedAt"] == started
+    coverage = c.get(shadow).json()["coverage"]
+    assert coverage["laptops"] == coverage["browsers"] == 0
+
+    # Neither an empty second laptop nor a browser update for an unknown site is a new observation.
+    assert c.post("/api/v1/public/laptop-report", json={"serial": "LT2"}, headers={"Authorization": f"Bearer {script}"}).status_code == 200
+    update = {**visit, "sites": [{"site": "unsupported", "class": "unknown"}]}
+    assert c.post("/api/v1/public/browser-report", json=update).status_code == 200
+    assert c.post("/api/v1/public/osquery/config", json={"node_key": node}).json()["node_invalid"] is False
+    sources = reports()
+    assert {s["lastContactAt"] for s in sources.values()} == {coverage_clock.instant.isoformat()}
+    assert sources["laptop_script"]["lastObservedAt"] == uploaded
+    assert sources["browser_extension"]["lastObservedAt"] == visited
+    assert sources["osquery_agent"]["lastObservedAt"] == started
 
 
 def test_shadow_coverage_excludes_disabled_steps_and_empty_registry(env, coverage_clock):
@@ -470,6 +520,66 @@ def test_shadow_coverage_excludes_disabled_steps_and_empty_registry(env, coverag
     assert "github" not in inputs["observedKinds"]
     assert c.patch(f"/api/v1/integrations/{entra}", json={"disabled_steps": ["people"]}).status_code == 200
     assert c.get("/api/v1/shadow-ai").json()["coverage"]["current"]["people"] == 0
+
+
+@pytest.mark.parametrize("kind,step", [("entra", "apps"), ("okta", "sso"), ("github", "mcp")])
+def test_shadow_enabled_step_needs_a_real_read(env, monkeypatch, coverage_clock, kind, step):
+    c, _, _ = env
+    iid = _integration(c, kind, disabled_steps=[step], schedule_minutes=60)
+    source = f"/api/v1/integrations/{iid}"
+
+    async def empty(config, token):
+        return []
+
+    async def directory(config, token):
+        return {"people": {}}
+
+    monkeypatch.setitem(integrations._CONNECTORS, kind, empty)
+    if kind != "github":
+        monkeypatch.setitem(integrations._FACTS, kind, directory)
+    assert c.post(source + "/sync").status_code == 200
+    assert c.patch(source, json={"disabled_steps": []}).status_code == 200
+    waiting = c.get("/api/v1/shadow-ai").json()["coverage"]
+    assert kind not in waiting["current"]["observedKinds"]
+    assert waiting["sources"][0]["pendingStep"] == step
+    coverage_clock.instant += timedelta(minutes=1)
+    assert c.post(source + "/sync").status_code == 200
+    current = c.get("/api/v1/shadow-ai").json()["coverage"]
+    assert kind in current["current"]["observedKinds"]
+    assert "pendingStep" not in current["sources"][0]
+    assert current["sources"][0]["lastObservedAt"] is None
+
+
+def test_shadow_mcp_uses_the_latest_registry_and_keeps_the_github_observation(env, monkeypatch, coverage_clock):
+    from api.routes.discovery_sources import asset
+
+    c, factory, _ = env
+    reg = _integration(c, "mcp_registry", schedule_minutes=60)
+    gh = _integration(c, "github")
+    _asset(factory, gh, "github", "repo:db", "db", "mcp_server", {"repo": "sample"})
+    names = ["db", "other"]
+
+    async def registry(config, token):
+        return [asset(f"mcp:{name}", name, "mcp_server", {"server_name": name}) for name in names]
+
+    monkeypatch.setitem(integrations._CONNECTORS, "mcp_registry", registry)
+
+    def refresh():
+        coverage_clock.instant += timedelta(minutes=1)
+        assert c.post(f"/api/v1/integrations/{reg}/sync").status_code == 200
+        result = c.get("/api/v1/shadow-ai").json()
+        source = next(s for s in result["coverage"]["sources"] if s["id"] == reg)
+        assert source["lastObservedAt"] == coverage_clock.instant.isoformat()
+        assert result["coverage"]["current"]["mcpRegistry"]
+        return result["findings"]
+
+    assert refresh() == []
+    names.remove("db")
+    [finding] = refresh()
+    assert finding["key"] == "mcp:repo:db"
+    assert refresh()[0]["lastSeen"] == finding["lastSeen"]
+    names.append("db")
+    assert refresh() == []
 
 
 def test_shadow_asset_review_and_an_unrelated_sync_never_advance_a_sighting(env, coverage_clock):

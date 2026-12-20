@@ -799,9 +799,13 @@ def _observations(assets, reports, people: People) -> Tuple[Dict[str, str], Dict
 
     latest: Dict[str, str] = {}
 
+    def observe(iid, at):
+        if at:
+            latest[iid] = max(latest.get(iid, ""), at)
+
     def note(key, at):
         if at:
-            latest[source_id] = max(latest.get(source_id, ""), at)
+            observe(source_id, at)
             seen[key] = max(seen.get(key, ""), at)
 
     def use(service, who, at, signal=None):
@@ -812,6 +816,7 @@ def _observations(assets, reports, people: People) -> Tuple[Dict[str, str], Dict
     for a in assets:
         source_id = a["integrationId"]
         at = a["observedAt"]
+        observe(source_id, at)  # A registry entry may never generate a finding of its own.
         source = a["source"]
         if source in ("litellm", "openai"):
             note(f"leaver:{a['id']}", at)
@@ -829,6 +834,8 @@ def _observations(assets, reports, people: People) -> Tuple[Dict[str, str], Dict
 
     for _, raw, at, source_id in reports:
         data = json.loads(raw or "{}")
+        if data.get("people") or data.get("devices"):
+            observe(source_id, at)  # No read_at on a heartbeat or a push report.
         for svc, seats in (data.get("seats") or {}).items():
             for who in seats:
                 note(f"leaver_seat:{svc}:{who}", at)
@@ -864,11 +871,20 @@ def _current(db: Session, org: str) -> Dict[str, Any]:
         assets.append(asset)
     from api.routes.agent import agent_as_facts
     from api.routes.browser_reports import reports_as_facts as browser_facts
-    from api.routes.laptop_reports import reports_as_facts
+    from api.routes.laptop_reports import ReportTimes, reports_as_facts
 
-    reports = list(db.execute(text("SELECT source, facts_json, read_at, integration_id FROM governance_source_facts WHERE org_id = :org"), {"org": org}).fetchall())
+    # People and Fleet merge by identity. Let the newest read win when two
+    # connections disagree, independent of insertion order.
+    reports = list(db.execute(
+        text("SELECT source, facts_json, read_at, integration_id FROM governance_source_facts "
+             "WHERE org_id = :org ORDER BY read_at, integration_id"), {"org": org}
+    ).fetchall())
     # Push-based reports are consolidated by kind, independent of the connector's last pull.
-    reports += [(src, raw, None, src) for src, raw in reports_as_facts(db, org) + agent_as_facts(db, org) + browser_facts(db, org)]
+    laptop_times: Dict[str, ReportTimes] = {}
+    browser_times: Dict[str, ReportTimes] = {}
+    agent_times: Dict[str, ReportTimes] = {}
+    pushed = reports_as_facts(db, org, times=laptop_times) + agent_as_facts(db, org, times=agent_times) + browser_facts(db, org, times=browser_times)
+    reports += [(src, raw, None, src) for src, raw in pushed]
     _, matches = org_catalogue(db, org)
     if matches:
         reports = [(src, apply_org_matches(raw, matches), at, iid) for src, raw, at, iid in reports]
@@ -876,15 +892,27 @@ def _current(db: Session, org: str) -> Dict[str, Any]:
     people, fleet = People(facts), Fleet(facts)
     stance = _stance(db, org)
     connections = db.execute(
-        text("SELECT id, kind, name, last_synced_at, config_json, last_sync_summary "
-             "FROM governance_integrations WHERE org_id = :org ORDER BY name, id"), {"org": org}
+        text("""
+            SELECT i.id, i.kind, i.name, i.last_synced_at, i.config_json, i.last_sync_summary,
+                (SELECT r.steps_json FROM governance_integration_runs r
+                 WHERE r.org_id = i.org_id AND r.integration_id = i.id AND r.status = 'ok'
+                   AND r.finished_at = i.last_synced_at LIMIT 1) AS last_steps
+            FROM governance_integrations i WHERE i.org_id = :org ORDER BY i.name, i.id
+        """), {"org": org}
     ).fetchall()
     observed = {r.kind for r in connections if r.last_synced_at} | {a["source"] for a in assets} | {src for src, _ in facts}
     observations, latest = _observations(assets, reports, people)
+    # Discovery retains items after they leave the registry. Use each registry's
+    # last successful snapshot for approvals, keeping prior observations for history.
+    registry_syncs = {r.id: r.last_synced_at for r in connections if r.kind == "mcp_registry" and r.last_synced_at}
+    if registry_syncs:
+        assets = [a for a in assets if a["source"] != "mcp_registry" or a["integrationId"] not in registry_syncs
+                  or a["observedAt"] == registry_syncs[a["integrationId"]]]
     findings = detect(assets, people, stance, datetime.now(timezone.utc), fleet, observations)
     return {
         "assets": assets, "people": people, "fleet": fleet, "stance": stance, "findings": findings, "facts": facts,
         "connections": connections, "observedKinds": observed, "reports": reports,
+        "laptopTimes": laptop_times, "browserTimes": browser_times, "agentTimes": agent_times,
         "observations": observations, "latest": latest,
     }
 
@@ -910,6 +938,7 @@ def _source_health(row, config, observed, now):
         "lastSyncedAt": last.isoformat() if last else None,
         "lastAttemptAt": summary.get("at") or row.last_synced_at,
         "lastObservedAt": observed, "nextSyncAt": due.isoformat() if due else None,
+        "directoryFailed": bool(summary.get("directoryFailed")),
     }
 
 
@@ -952,33 +981,38 @@ def _coverage(db, org, cur, now):
     for row in cur["connections"]:
         config = hub._load_json_value(row.config_json, {}) or {}
         if row.kind == laptop_reports.KIND:
-            sources.append(_report_health(row.kind, row.name, row.last_synced_at, latest.get(row.kind), now, 30))
-            if config.get("browser_token_hash") or browser_reports.KIND in cur["observedKinds"]:
-                received = db.execute(text("SELECT MAX(received_at) FROM governance_browser_reports WHERE org_id = :org AND integration_id = :id"),
-                                      {"org": org, "id": row.id}).scalar()
-                sources.append(_report_health(browser_reports.KIND, "Browser extension", received, latest.get(browser_reports.KIND), now, 30))
+            laptop = cur["laptopTimes"].get(row.id, laptop_reports.ReportTimes())
+            sources.append(_report_health(row.kind, row.name, laptop.contact or row.last_synced_at, laptop.observed, now, 30))
+            browser = cur["browserTimes"].get(row.id, laptop_reports.ReportTimes())
+            if config.get("browser_token_hash") or browser.contact:
+                sources.append(_report_health(browser_reports.KIND, "Browser extension", browser.contact, browser.observed, now, 30))
         elif row.kind == agent.KIND:
-            contact = db.execute(text("SELECT MAX(last_seen) FROM governance_agent_nodes WHERE org_id = :org"), {"org": org}).scalar()
-            sources.append(_report_health(row.kind, row.name, contact, latest.get(row.kind), now, agent.QUIET_DAYS))
+            times = cur["agentTimes"].get(row.id, laptop_reports.ReportTimes())
+            observed = agent.last_observation(db, org, row.id, times)
+            sources.append(_report_health(row.kind, row.name, times.contact, observed, now, agent.QUIET_DAYS))
         else:
             source = _source_health(row, config, latest.get(row.id), now)
             sources.append(source)
             if source["status"] != "current":
                 continue
             step = input_steps.get(row.kind)
+            # Enabling a step after a sync cannot retroactively run it.
+            skipped = {s["key"] for s in hub._load_json_value(row.last_steps, []) if s.get("off")}
             if step and read_steps.disabled(config, step):
                 source["disabledStep"] = step
+            elif step in skipped:
+                source["pendingStep"] = step
             elif row.kind != "mcp_registry" or (row.id, row.last_synced_at) in registry_reads:
                 # The MCP detector compares against a populated registry.
                 active.add(row.kind)
 
             # A directory read can fail independently of app discovery. A healthy
             # sibling of the same kind must not make these cached facts current.
-            if row.id in by_id and not read_steps.disabled(config, "people"):
+            if row.id in by_id and "people" not in skipped and not read_steps.disabled(config, "people"):
                 raw, read_at = by_id[row.id]
                 source["lastFactsAt"] = read_at
                 at = _when(read_at)
-                if at and now <= at + timedelta(minutes=hub._schedule(config)) + _SYNC_GRACE:
+                if not source["directoryFailed"] and at and now <= at + timedelta(minutes=hub._schedule(config)) + _SYNC_GRACE:
                     current_facts.append((row.kind, raw))
                 else:
                     source["factsStale"] = True

@@ -818,6 +818,10 @@ def _finish(
     now = _now()
     created, updated, new_items = _upsert(db, org, row[0], row[2], found, now)
     summary = {"found": len(found), "created": created, "updated": updated, "at": now}
+    if row[2] in _FACTS and not read_steps.disabled(config, "people") and "people" not in (counts or {}):
+        # The primary sync succeeded but the directory read failed. Retained people
+        # must not count towards current coverage, even inside the schedule window.
+        summary["directoryFailed"] = True
     if config.get("_scanned"):
         summary["scanned"] = config.pop("_scanned")
     steps = read_steps.summarise(row[2], found, {i["external_id"] for i in new_items}, config, counts)
