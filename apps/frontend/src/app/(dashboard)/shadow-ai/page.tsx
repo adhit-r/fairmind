@@ -69,7 +69,7 @@ function ShadowView() {
           <Tab value="unknown" label={`Unknown apps${data?.unknownApps ? ` ${data.unknownApps}` : ''}`} />
           <Tab value="resolved" label="No longer seen" />
           <Tab value="tools" label="Approved tools" />
-          <Tab value="reads" label={`What it reads${off ? ` · ${off} off` : ''}`} />
+          <Tab value="reads" label={`What it reads${data ? ` · ${active} active` : ''}`} />
         </TabList>
         {loading ? (
           <Skeleton height={360} />

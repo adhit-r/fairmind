@@ -566,7 +566,9 @@ def detect(
 def _seen_detail(a: Dict[str, Any]) -> str:
     m = a["metadata"]
     if a["source"] == "proxy_logs":
-        return f"{m.get('requests', 0)} requests" + (f" by {m.get('distinct_users')} people" if m.get("distinct_users") else "")
+        count, users = m.get("requests", 0), m.get("distinct_users")
+        requests = "1 request" if count == 1 else f"{count} requests"
+        return requests + (" by 1 person" if users == 1 else f" by {users} people" if users else "")
     if a["source"] == "okta":
         return f"{m.get('distinct_users_30_days', 0)} people signed in through Okta in 30 days"
     if a["source"] in NETWORK_ONLY:

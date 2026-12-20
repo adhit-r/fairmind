@@ -204,7 +204,7 @@ export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Pr
             <Text size="sm" color="secondary">
               First seen {timestamp(f.firstSeen)} · Last seen {timestamp(f.lastSeen)}
               <br />
-              Last reviewed {f.reviewedAt || f.status === 'expected' ? timestamp(f.reviewedAt) : 'No review recorded'}
+              {f.reviewedAt ? `Last reviewed ${timestamp(f.reviewedAt)}` : f.status === 'expected' ? 'Review date unknown' : 'No review recorded'}
               {f.nudgedAt ? ` · Nudged ${timestamp(f.nudgedAt)}` : ''}
             </Text>
           </VStack>

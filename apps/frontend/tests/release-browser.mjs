@@ -492,6 +492,8 @@ try {
 
   step = 'mark the Shadow AI finding as expected and reopen it'
   await button(owner, 'Open 1').click()
+  await owner.getByText(/No review recorded/).waitFor()
+  await owner.getByText('1 request by 1 person', { exact: true }).waitFor()
   const reason = 'Approved for this isolated evaluation'
   await owner.getByLabel('Why it is expected').fill(reason)
   await submit('Mark as expected', 'POST', shadow + '/findings/expected')
@@ -500,6 +502,9 @@ try {
   const reviewed = await readFinding('expected')
   assert.equal(reviewed.reason, reason)
   assert.ok(Date.parse(reviewed.reviewedAt) > Date.parse(at))
+  const utc = (time) => new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  await owner.getByText('Last reviewed ' + utc(reviewed.reviewedAt)).waitFor()
+  await owner.getByText('Last seen ' + utc(at)).waitFor()
   await submit('Reopen', 'POST', shadow + '/findings/reopen')
   await button(owner, 'Open 1').click()
   await button(owner, 'Mark as expected').waitFor()
