@@ -1614,6 +1614,29 @@ def read_ledger(subject_type: Optional[str] = None, subject_id: Optional[str] = 
     return {"entries": ledger_service.entries(db, m.org_id, subject_type, subject_id), "chain": ledger_service.verify(db, m.org_id)}
 
 
+@router.post("/ledger/checkpoint")
+def sign_ledger_checkpoint(m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+    """A signed record of the chain head for the auditor to keep outside the platform. Nothing is stored here."""
+    key = ledger_service.load_checkpoint_key()
+    if key is None:
+        raise HTTPException(status_code=503, detail=f"Checkpoints are off: set {ledger_service.CHECKPOINT_KEY_ENV} on the server")
+    try:
+        return {"checkpoint": ledger_service.checkpoint(db, m.org_id, key), "publicKey": ledger_service.public_jwk(key)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+class CheckpointsBody(BaseModel):
+    checkpoints: List[Dict[str, Any]] = Field(max_length=10_000)
+    publicKey: Dict[str, str]
+
+
+@router.post("/ledger/verify")
+def verify_ledger_against_checkpoints(body: CheckpointsBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+    """The stored chain checked against the auditor's checkpoints and the public key the auditor pinned."""
+    return ledger_service.verify(db, m.org_id, body.checkpoints, body.publicKey)
+
+
 # --- the organisation's model (bring your own key) -------------------------
 
 
