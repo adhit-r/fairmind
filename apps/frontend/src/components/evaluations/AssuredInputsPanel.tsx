@@ -237,7 +237,9 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   // The system file and its inputs load after the initial hash navigation.
   // Position the finished panel once, without moving focus on subsequent retries.
   const anchored = useRef(false)
-  const settled = Boolean(setupError || (targets && plans && (!preflight.plans.length || preflight.checks)))
+  // Scan labels can make the file list taller and push the controls below the viewport.
+  const scansSettled = !digests || states !== null || scanFailed
+  const settled = Boolean(setupError || (targets && plans && scansSettled && (!preflight.plans.length || preflight.checks)))
   useEffect(() => {
     if (hiddenByPage || !settled || anchored.current || window.location.hash !== '#sandboxed-tests') return
     const frame = requestAnimationFrame(() => {

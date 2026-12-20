@@ -211,6 +211,8 @@ test('server preflight gates the selected phase and can recover without posting 
   const preflights: string[] = []
   const started: unknown[] = []
   let mode: 'blocked' | 'error' | 'pass' = 'blocked'
+  let releaseScan!: () => void
+  const scan = new Promise<void>((resolve) => { releaseScan = resolve })
   await installGridFixtures(page)
   await page.route('**/api/v1/**', (route) => {
     const request = route.request()
@@ -226,7 +228,7 @@ test('server preflight gates the selected phase and can recover without posting 
     }])
     if (path.endsWith('/evaluation-v2/suite-versions')) return json(route, [{ id: 'sv-1', requiredInputRoles: ['predictions'] }])
     if (path.endsWith('/evaluation-v2/runs')) return json(route, [])
-    if (path.endsWith('/evaluation-v2/artifacts')) return json(route, [stored(sha('a'), 'available')])
+    if (path.endsWith('/evaluation-v2/artifacts')) return scan.then(() => json(route, [stored(sha('a'), 'available')]))
     if (path.endsWith('/plans/after/preflight')) {
       preflights.push(path + url.search)
       if (mode === 'error') return json(route, { detail: 'Unavailable' }, 503)
@@ -251,6 +253,10 @@ test('server preflight gates the selected phase and can recover without posting 
   const retry = panel.getByRole('button', { name: 'Recheck plans' })
   await expect(panel.getByText(/worker API is not enabled/)).toBeVisible({ timeout: 15000 })
   await expect(panel.getByText(/This suite is inactive/)).toBeVisible()
+  // Let the short placeholders paint before the file scan expands all four rows.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  releaseScan()
+  await expect(panel.getByText('1 of 4 ready')).toBeVisible()
   await expect(panel).toBeInViewport()
   await expect(run).toBeInViewport()
   await expect(run).toBeDisabled()
