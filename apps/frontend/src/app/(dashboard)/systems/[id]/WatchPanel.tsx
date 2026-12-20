@@ -257,7 +257,7 @@ export function WatchPanel({
 
   return (
     <div className="grid min-w-0 gap-4 sm:col-span-2 xl:col-span-3">
-    <div className="grid min-w-0 gap-4 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
+    <div className="grid min-w-0 grid-cols-1 gap-4 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-[13.5px] font-semibold">Watch</div>
@@ -281,7 +281,7 @@ export function WatchPanel({
       {error && <p role="alert" className="rounded-[10px] bg-[#fde9ea] px-3 py-2 text-[12.5px] text-[#b4232c]">{error}</p>}
 
       {trend.length > 0 && (
-        <div>
+        <div className="min-w-0">
           <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--fm-ink3)]">Snapshot history, oldest to newest</div>
           <div className="mt-2 flex items-start gap-2 overflow-x-auto">
             {trend.map((t) => (

@@ -78,9 +78,9 @@ test('monitoring distinguishes the first snapshot from a drift comparison and se
     if (path === '/ai-governance/evidence/sys-b/summary') return route.fulfill({ status: 404, json: { detail: 'No evidence summary' } })
     if (path === '/ai-governance/dashboard/risk') return route.fulfill({ json: { risks: [], suggested: [], summary: { total: 0, open: 0, automated: 0, suggested: 0, bySeverity: { low: 0, medium: 0, high: 0, critical: 0 } } } })
     if (path === '/packs/ai-systems/sys-b/traces/summary') return route.fulfill({ json: null })
-    if (path === sys + '/monitoring-runs') return route.fulfill({ json: [{
-      evidenceId: 'first', attributes: [], createdAt: date, allChecksPass: true, driftStatus: 'unknown',
-    }] })
+    if (path === sys + '/monitoring-runs') return route.fulfill({ json: ['first', 'second', 'third'].map((evidenceId) => ({
+      evidenceId, attributes: [], createdAt: date, allChecksPass: true, driftStatus: 'unknown',
+    })) })
     if (path === sys + '/monitoring-policy') return route.fulfill({ json: { cadenceHours: 24, driftWindow: 3 } })
     if (path === sys + '/autopilot') return route.fulfill({ json: {
       systemId: 'sys-b', mode: 'off', gate: { verdict: 'no_go', confidence: 0.2 }, steps: [], notes: [], sources: {}, events: [], canConnect: true,
@@ -100,6 +100,18 @@ test('monitoring distinguishes the first snapshot from a drift comparison and se
   await expect(drawer).toBeVisible({ timeout: 15_000 })
   await expect(drawer.getByText(/Drift unknown/)).toBeVisible()
   await expect(drawer.getByLabel('Expected cadence')).toHaveValue('24')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(drawer.getByRole('button', { name: 'Copy workflow' })).toBeInViewport()
+  await expect(drawer).toBeInViewport({ ratio: 0.99 })
+  // History and the workflow code scroll inside their own bounds.
+  expect(await drawer.locator('pre').first().evaluate((el) => el.getBoundingClientRect().right)).toBeLessThanOrEqual(390)
+  expect(await drawer.locator('.fm-sf-embed').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  // Changing the fragment keeps the same system page mounted.
+  await page.goto(new URL('#operate', page.url()).href)
+  await expect(page.getByRole('dialog', { name: 'Record a monitoring snapshot' })).toBeVisible()
+  await page.goBack()
+  await expect(drawer.getByLabel('Expected cadence')).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto('/monitoring')
   await row.getByRole('link', { name: 'Set up Autopilot' }).click()
   await expect(page).toHaveURL(/systems\/sys-b\?stage=assess#autopilot$/)

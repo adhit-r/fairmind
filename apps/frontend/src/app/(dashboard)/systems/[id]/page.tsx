@@ -186,15 +186,20 @@ function SystemFileBody({ id }: { id: string }) {
     if (anchor.startsWith('check-')) document.getElementById(anchor)?.focus()
   }, [gateSystemId, tab, urlStage])
 
-  // An evaluation page links here with #target when the model is not connected yet.
+  // Switching between Watch and upload changes only the fragment, so the page stays mounted.
   useEffect(() => {
-    if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
-    if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
-    if (window.location.hash === '#operate') {
-      setPicked('operate')
-      const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
-      setPanel({ kind: 'monitoring', findingId })
+    function openLinkedPanel() {
+      if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
+      if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
+      if (window.location.hash === '#operate') {
+        setPicked('operate')
+        const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
+        setPanel({ kind: 'monitoring', findingId })
+      }
     }
+    openLinkedPanel()
+    window.addEventListener('hashchange', openLinkedPanel)
+    return () => window.removeEventListener('hashchange', openLinkedPanel)
   }, [])
 
   // The Autopilot section is mounted only after the system file has loaded.
