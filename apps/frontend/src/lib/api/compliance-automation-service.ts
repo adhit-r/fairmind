@@ -71,6 +71,8 @@ export interface ComplianceViolation {
 
 export interface ComplianceReport {
     id: string
+    system_id?: string | null
+    system_name?: string | null
     framework: string
     schedule_id?: string
     overall_score: number

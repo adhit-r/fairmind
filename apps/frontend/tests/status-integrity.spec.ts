@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request, type Route } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
 test.beforeEach(async ({ page }) => installGridFixtures(page))
@@ -50,18 +50,51 @@ const legacySchedule = {
   id: 'legacy', framework: 'GDPR', frequency: 'weekly', recipients: ['owner@example.org'], is_active: true,
   created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', next_run: '2026-10-05T00:00:00Z',
 }
+const unconfirmedFrameworks = 'Framework availability could not be confirmed.'
+const noMappedFrameworks = 'No mapped frameworks are available for new schedules.'
+
+function fulfillSchedules(
+  route: Route,
+  schedules: (typeof legacySchedule)[],
+  metadata: { mapped_frameworks?: unknown } = { mapped_frameworks: mappedFrameworks },
+) {
+  return route.fulfill({ json: { schedules, total: schedules.length, offset: 0, limit: 25, ...metadata } })
+}
+
+function creationKey(request: Request) {
+  expect(request.method()).toBe('POST')
+  const key = request.headers()['idempotency-key']
+  expect(key).toBeTruthy()
+  return key
+}
+
+for (const { reason, metadata } of [
+  { reason: 'missing', metadata: {} },
+  { reason: 'unknown to this client', metadata: { mapped_frameworks: ['FUTURE_FRAMEWORK'] } },
+  { reason: 'a non-array value', metadata: { mapped_frameworks: 'EU_AI_ACT' } },
+  { reason: 'an array with invalid entries', metadata: { mapped_frameworks: ['EU_AI_ACT', 42] } },
+]) {
+  test(`compliance schedules remain visible but creation is disabled when framework metadata is ${reason}`, async ({ page }) => {
+    let available = false
+    await page.route('**/compliance/schedules?**', (route) => fulfillSchedules(route, [legacySchedule], available ? undefined : metadata))
+    await page.goto('/compliance-automation')
+    await expect(page.getByRole('heading', { name: 'GDPR' })).toBeVisible()
+    const create = page.getByRole('button', { name: /new schedule/i })
+    await expect(create).toBeDisabled()
+    const warning = page.getByRole('alert').filter({ hasText: unconfirmedFrameworks })
+    await expect(warning).toBeVisible()
+    await expect(page.getByText(noMappedFrameworks)).toHaveCount(0)
+    available = true
+    await warning.getByRole('button', { name: 'Try again' }).click()
+    await expect(create).toBeEnabled()
+    await expect(warning).toHaveCount(0)
+  })
+}
 
 test('compliance schedules show legacy records and restrict creation to mapped frameworks', async ({ page }) => {
-  let available = false
-  await page.route('**/compliance/schedules?**', (route) => route.fulfill({ json: {
-    schedules: [legacySchedule], total: 1, offset: 0, limit: 25,
-    ...(available ? { mapped_frameworks: mappedFrameworks } : {}),
-  } }))
+  await page.route('**/compliance/schedules?**', (route) => fulfillSchedules(route, [legacySchedule]))
   await page.goto('/compliance-automation')
   await expect(page.getByRole('heading', { name: /GDPR/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: /new schedule/i, disabled: false })).toHaveCount(0)
-  available = true
-  await page.reload()
   await expect(page.locator('a[href="/reports/schedules"]')).toHaveAccessibleName(/assurance/i)
   await expect(page.getByText(/^Not assessed/i).first()).toBeVisible()
   await page.getByRole('button', { name: /new schedule/i }).click()
@@ -72,11 +105,11 @@ test('compliance schedules show legacy records and restrict creation to mapped f
 })
 
 test('an empty compliance register does not invite creation without any mapped frameworks', async ({ page }) => {
-  await page.route('**/compliance/schedules?**', (route) => route.fulfill({ json: {
-    schedules: [], total: 0, offset: 0, limit: 25, mapped_frameworks: [],
-  } }))
+  await page.route('**/compliance/schedules?**', (route) => fulfillSchedules(route, [], { mapped_frameworks: [] }))
   await page.goto('/compliance-automation')
   await expect(page.getByRole('button', { name: /new schedule/i })).toBeDisabled()
+  await expect(page.getByText(noMappedFrameworks, { exact: true })).toBeVisible()
+  await expect(page.getByText(unconfirmedFrameworks)).toHaveCount(0)
   await expect(page.getByText('No schedules configured.', { exact: true })).toBeVisible()
   await expect(page.getByText(/Create one to get started/)).toHaveCount(0)
 })
@@ -91,14 +124,10 @@ test('a compliance schedule retries the same creation after reload and refreshes
   await page.route('**/compliance/schedules?**', (route) => {
     const request = route.request()
     expect(new URL(request.url()).searchParams.get('org_id')).toBe('org-1')
-    if (request.method() === 'GET') return route.fulfill({ json: {
-      schedules, total: schedules.length, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks,
-    } })
-    expect(request.method()).toBe('POST')
+    if (request.method() === 'GET') return fulfillSchedules(route, schedules)
+    const key = creationKey(request)
     const body = request.postDataJSON()
     expect(body).toMatchObject({ framework: 'NIST_AI_RMF', frequency: 'weekly', recipients: ['owner@example.org'] })
-    const key = request.headers()['idempotency-key']
-    expect(key).toBeTruthy()
     if (!keys.includes(key)) schedules.push({ ...legacySchedule, ...body, id: key })
     keys.push(key)
     // The server saved the row, but the first response never reached the browser.
@@ -135,7 +164,7 @@ test('a compliance schedule retries the same creation after reload and refreshes
 test('a denied schedule request shows the permission error without advising a retry', async ({ page }) => {
   await page.route('**/compliance/schedules?**', (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 403, json: { detail: 'Editor role required' } })
-    : route.fulfill({ json: { schedules: [], total: 0, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks } }))
+    : fulfillSchedules(route, []))
   await page.goto('/compliance-automation')
   await page.getByRole('button', { name: /new schedule/i }).click()
   await page.getByRole('button', { name: /create schedule/i }).click()
@@ -149,14 +178,9 @@ test('a deleted compliance schedule requires a fresh request and allows saving w
   const saved = { ...legacySchedule, id: 'new', framework: 'EU_AI_ACT', recipients: [] }
   await page.route('**/compliance/schedules?**', (route) => {
     const request = route.request()
-    if (request.method() === 'GET') {
-      const schedules = keys.length === 2 ? [saved] : []
-      return route.fulfill({ json: { schedules, total: schedules.length, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks } })
-    }
-    expect(request.method()).toBe('POST')
+    if (request.method() === 'GET') return fulfillSchedules(route, keys.length === 2 ? [saved] : [])
+    const key = creationKey(request)
     expect(request.postDataJSON()).toMatchObject({ framework: 'EU_AI_ACT', frequency: 'weekly', recipients: [] })
-    const key = request.headers()['idempotency-key']
-    expect(key).toBeTruthy()
     keys.push(key)
     if (keys.length === 1) return route.fulfill({ status: 409, json: { detail: conflict } })
     return route.fulfill({ status: 201, json: saved })

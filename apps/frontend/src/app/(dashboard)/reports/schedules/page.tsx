@@ -276,7 +276,7 @@ function Schedules() {
   return <div className="fm-page rs-page">
     <header className="rs-head">
       <Link href="/reports">Reports</Link>
-      <h1>Report schedules</h1>
+      <h1>System assurance schedules</h1>
       <p>Prepare drafts from saved system assurance reports on a recurring schedule. Each draft needs human approval.</p>
       <Link href="/compliance-automation">Schedule compliance reports by framework</Link>
     </header>
@@ -327,5 +327,5 @@ function Schedules() {
 }
 
 export default function ReportSchedulesPage() {
-  return <Suspense fallback={<div className="fm-page rs-page"><h1>Report schedules</h1><p role="status">Loading schedules…</p></div>}><Schedules /></Suspense>
+  return <Suspense fallback={<div className="fm-page rs-page"><h1>System assurance schedules</h1><p role="status">Loading schedules…</p></div>}><Schedules /></Suspense>
 }

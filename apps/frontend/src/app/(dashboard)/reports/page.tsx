@@ -155,7 +155,7 @@ function ReportsHub() {
             <div className="rp-scope">
               <Selector label="Scope" options={options} value={system || 'org'} onChange={(v) => go({ system: String(v) === 'org' ? '' : String(v) })} />
             </div>
-            <Button label="Schedules" variant="secondary" href="/reports/schedules" />
+            <Button label="System assurance schedules" variant="secondary" href="/reports/schedules" />
             <Button label="Download report" variant="secondary" isDisabled={!shown} onClick={() => setDrawer({ item: LIBRARY[role][0], format: LIBRARY[role][0].formats[0] })} />
             <Button label="Prepare system assurance report" variant="primary" href={assuranceReportHref}>
               System assurance report

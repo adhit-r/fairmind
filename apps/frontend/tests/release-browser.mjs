@@ -403,6 +403,8 @@ try {
   await owner.getByRole('heading', { name: 'ISO/IEC 42001' }).waitFor()
   const run = await submit('Run Now', 'POST', schedules + '/' + schedule.id + '/run')
   assert.equal(run.schedule_id, schedule.id)
+  await button(owner, 'Reports').click()
+  await owner.getByRole('heading', { name: 'Generated Reports' }).waitFor()
   const deadline = Date.now() + 120_000
   let reports = []
   while (Date.now() < deadline) {
@@ -411,13 +413,22 @@ try {
     if (reports.length) break
     await sleep(5000)
   }
-  assert.equal(reports.length, systems.length)
-  await button(owner, 'Reports').click()
-  const download = owner.getByRole('row').filter({ hasText: 'ISO/IEC 42001' }).first().getByRole('button', { name: 'Download' })
+  assert.deepEqual(reports.map((r) => r.system_id).sort(), systems.map((s) => s.id).sort())
+  step = 'refresh report history and match each system to its PDF'
+  await button(owner, 'Refresh').click()
+  for (const system of systems) {
+    const report = reports.find((r) => r.system_id === system.id)
+    assert.equal(report.system_name, system.name)
+    const row = owner.getByRole('row').filter({ hasText: system.id })
+    await row.getByRole('rowheader').filter({ hasText: system.name }).waitFor()
+    await row.getByText('ISO/IEC 42001', { exact: true }).waitFor()
+  }
+  const selectedReport = reports.find((r) => r.system_id === fixture.systemId)
+  const download = owner.getByRole('row').filter({ hasText: fixture.systemId }).getByRole('button', { name: /Download/ })
   const [pdf] = await Promise.all([owner.waitForEvent('download'), download.click()])
-  assert.ok(reports.some((r) => pdf.suggestedFilename() === 'compliance-' + r.id + '.pdf'))
+  assert.equal(pdf.suggestedFilename(), 'compliance-' + selectedReport.id + '.pdf')
   assert.equal((await readFile(await pdf.path())).subarray(0, 5).toString(), '%PDF-')
-  console.log('Compliance schedule replay, one report per matching system and PDF download verified')
+  console.log('Compliance schedule replay, history refresh, system names and exact PDF download verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')
