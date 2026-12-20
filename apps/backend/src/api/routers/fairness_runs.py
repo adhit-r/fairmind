@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 from src.application.services.plan_assignment_service import plan_frameworks
 from src.application.services.clause_map_service import POLICY_CONTROL, _catalogue, clause_map, statement_of_applicability, tracked_requirements
 from src.application.services.decision_seal_service import list_seals
-from src.application.services.system_lifecycle_service import drop_superseded, reopened_by_system
+from src.application.services.system_lifecycle_service import drop_superseded, reopened_by_system, reopened_since
 from src.application.services.fairness_run_service import (
     point_estimate_status,
     ATTESTABLE_CHECKS,
@@ -63,7 +63,11 @@ from src.application.services.fairness_run_service import (
     gate_check,
     gate_explain,
     inspect_csv,
-    monitoring_drift_status,
+    DEFAULT_CADENCE_HOURS,
+    RUN_SOURCE,
+    MONITORING_SOURCE,
+    MonitoringContext,
+    measured_source,
     path_forward,
     release_gate,
     run_fairness,
@@ -96,10 +100,8 @@ def _system_row(db: Session, system_id: str) -> Any:
     return row
 
 
-DEFAULT_CADENCE_HOURS = 168
 DEFAULT_DRIFT_WINDOW = 3
 WATCH_SOURCE = "fairmind.watch"
-RUN_SOURCE = "fairmind.fairness_library"  # the source this router stamps on a fairness run
 
 
 def _monitoring_policy(db: Session, system_id: str) -> Dict[str, Any]:
@@ -332,6 +334,28 @@ def _gate_inputs(db: Session, ids: list[str], *, with_decision: bool = True) -> 
     }
 
 
+def _latest_measured(records: list[dict], kind: str, source: str) -> dict | None:
+    # Batch gate inputs are newest first.
+    return next((r for r in records if r["type"] == kind and r.get("source") == source
+                 and measured_source(source, r.get("metadata") or {})), None)
+
+
+def _gate_monitoring_snapshot(inputs: _GateInputs, baseline: dict | None) -> dict | None:
+    # Include the last historical snapshot even if a change reopened monitoring.
+    latest = _latest_measured(inputs.records, "monitoring", MONITORING_SOURCE)
+    if not latest:
+        return None
+    context = MonitoringContext(
+        baseline_id=baseline["id"] if baseline else None, baseline=baseline["content"] if baseline else None,
+        reopened_at=inputs.reopened.get("monitoring", (None,))[0], cadence_hours=inputs.cadence, now=datetime.now(timezone.utc),
+    )
+    snapshot, _ = context.compare(
+        evidence_id=latest["id"], created_at=latest["timestamp"], content=latest["content"],
+        baseline_id=latest["metadata"].get("baseline_evidence_id"),
+    )
+    return snapshot
+
+
 def _gate_payload(
     db: Session, system_id: str, risk_tier: str, *, with_decision: bool = True,
     summary: bool = False, inputs: _GateInputs | None = None,
@@ -368,6 +392,14 @@ def _gate_payload(
         tier, records, environmental_assessed=assessed, monitoring_cadence_hours=cadence,
         include_environmental=with_env, reopened_by=reopened_by,
     )
+    baseline = _latest_measured(records, "fairness_test", RUN_SOURCE)
+    gate["monitoringBaselineId"] = baseline["id"] if baseline else None
+    snapshot = _gate_monitoring_snapshot(inputs, baseline)
+    gate["monitoringSnapshot"] = snapshot
+    if snapshot:
+        for check in gate["checks"]:
+            if check["key"] == "monitoring" and check.get("evidenceId") == snapshot["evidenceId"] and check.get("detail"):
+                check["detail"].update(drift_status=snapshot["driftStatus"], comparison_status=snapshot["comparisonStatus"])
     gate["reasons"] += tier_reasons(risk_tier, applicability)
     _apply_policy_rules(inputs.policy, gate)
     _apply_prohibited_screen(inputs.metadata, gate)
@@ -938,15 +970,36 @@ def _insert_evidence(db: Session, http: Request, current_user: TokenData, system
     return evidence_id
 
 
-def _latest_fairness_run(db: Session, system_id: str) -> Optional[Dict[str, Any]]:
-    row = db.execute(
-        text("SELECT id, content_json, created_at FROM governance_evidence WHERE system_id = :id AND evidence_type = 'fairness_test' ORDER BY created_at DESC LIMIT 1"),
-        {"id": system_id},
-    ).fetchone()
-    if not row:
+def _measured_runs(db: Session, system_id: str, kind: str, source: str, limit: int) -> list:
+    """Apply the history limit after excluding imports that share a source name."""
+    query = text(
+        "SELECT id, title, content_json, confidence, created_at, metadata_json FROM governance_evidence "
+        "WHERE system_id = :id AND evidence_type = :kind AND source = :source "
+        "ORDER BY created_at DESC, id DESC"
+    ).execution_options(stream_results=True, max_row_buffer=50)
+    runs = []
+    with db.execute(query, {"id": system_id, "kind": kind, "source": source}) as rows:
+        for row in rows:
+            if measured_source(source, _load_json_value(row.metadata_json, {})):
+                runs.append(row)
+                if len(runs) >= limit:
+                    break
+    return runs
+
+
+def _latest_fairness_run(db: Session, system_id: str, *, reopened: dict | None = None) -> Optional[Dict[str, Any]]:
+    rows = _measured_runs(db, system_id, "fairness_test", RUN_SOURCE, 1)
+    if not rows:
         return None
-    content = json.loads(row[1] or "{}")
-    content["_evidence_id"], content["_created_at"] = row[0], row[2]
+    row = rows[0]
+    if reopened is None:
+        reopened = reopened_since(db, system_id)
+    if "fairness" in reopened and not drop_superseded(
+        [{"type": "fairness_test", "createdAt": row.created_at}], {"fairness": reopened["fairness"][0]}
+    ):
+        return None
+    content = json.loads(row.content_json or "{}")
+    content["_evidence_id"], content["_created_at"] = row.id, row.created_at
     return content
 
 
@@ -981,11 +1034,35 @@ def create_monitoring_run(
     title = f"Monitoring snapshot on {', '.join(attribute_list)} ({result['rows']} rows)"
     evidence_id = _insert_evidence(
         db, http, current_user, system_id,
-        evidence_type="monitoring", title=title, source="fairmind.monitoring", content=result, confidence=result["evidence_confidence"],
+        evidence_type="monitoring", title=title, source=MONITORING_SOURCE, content=result, confidence=result["evidence_confidence"],
         metadata={"provenance_class": "measured", "file_name": file.filename, "mapping": result["mapping"], "baseline_evidence_id": (baseline or {}).get("_evidence_id")},
     )
     watch = _watch(db, system_id)
     return {"evidenceId": evidence_id, "systemId": system_id, "title": title, "result": result, "watch": watch, "gate": _gate_payload(db, system_id, system.risk_tier)}
+
+
+def _monitoring_history(db: Session, system_id: str, cadence_hours: int, limit: int, *, for_watch: bool = False) -> list[tuple[dict, dict]]:
+    rows = _measured_runs(db, system_id, "monitoring", MONITORING_SOURCE, limit)
+    if not rows:
+        return []
+    reopened = reopened_since(db, system_id)
+    baseline = _latest_fairness_run(db, system_id, reopened=reopened)
+    context = MonitoringContext(
+        baseline_id=(baseline or {}).get("_evidence_id"), baseline=baseline,
+        reopened_at=reopened.get("monitoring", (None,))[0], cadence_hours=cadence_hours, now=datetime.now(timezone.utc),
+    )
+    history = []
+    for row in rows:
+        # Only reopening monitoring resets the entire window. Reopening
+        # fairness alone invalidates the reference, not measured disparity.
+        if for_watch and context.predates_reopening(row.created_at):
+            break
+        snapshot, measured = context.compare(
+            evidence_id=row.id, created_at=row.created_at, content=json.loads(row.content_json or "{}"),
+            baseline_id=_load_json_value(row.metadata_json, {}).get("baseline_evidence_id"),
+        )
+        history.append(({**snapshot, "title": row.title, "confidence": row.confidence}, measured))
+    return history
 
 
 def _watch(db: Session, system_id: str) -> Dict[str, Any]:
@@ -994,16 +1071,20 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
     Never opens a second finding while one from the watch is still open, and never closes one.
     """
     policy = _monitoring_policy(db, system_id)
-    rows = db.execute(
-        text("SELECT id, content_json FROM governance_evidence WHERE system_id = :id AND evidence_type = 'monitoring' AND source = 'fairmind.monitoring' ORDER BY created_at DESC LIMIT 50"),
-        {"id": system_id},
-    ).fetchall()
-    snapshots = [(row[0], json.loads(row[1] or "{}")) for row in rows]
+    snapshots = _monitoring_history(db, system_id, policy["cadenceHours"], 50, for_watch=True)
     consecutive = drifting = 0
-    for _, content in snapshots:
+    for snapshot, content in snapshots:
         if content.get("all_checks_pass") is not False:
             break
-        if drifting == consecutive and monitoring_drift_status(content.get("attributes") or []) == "drifting":
+        # Replacing a baseline invalidates prior drift comparisons, but each
+        # snapshot's disparity is measured independently of the reference.
+        attributes = content.get("attributes") or []
+        same_baseline = snapshot["baselineEvidenceId"] == snapshots[0][0]["baselineEvidenceId"]
+        drift_failure = same_baseline and content.get("drift_status") == "drifting"
+        disparity_failure = any((a.get("checks") or {}).get("disparate_impact") is False for a in attributes)
+        if not drift_failure and not disparity_failure:
+            break
+        if drift_failure and drifting == consecutive:
             drifting += 1
         consecutive += 1
     open_finding = db.execute(
@@ -1012,7 +1093,8 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
     ).fetchone()
     finding_id, opened = (open_finding[0] if open_finding else None), False
     if finding_id is None and consecutive >= policy["driftWindow"]:
-        latest_id, latest = snapshots[0]
+        first, latest = snapshots[0]
+        latest_id = first["evidenceId"]
         sustained_drift = drifting >= policy["driftWindow"]
         title = "Sustained drift" if sustained_drift else "Repeated monitoring failures"
         failing = [a for a in latest.get("attributes", []) if not all((a.get("checks") or {}).values())]
@@ -1035,7 +1117,7 @@ def _watch(db: Session, system_id: str) -> Dict[str, Any]:
                 "mitigation": "Find what changed in the production population or the model, retrain or recalibrate, then record a fresh fairness run and monitoring snapshot.",
                 "likelihood": "likely", "risk_score": _risk_score("high", "likely"), "source": WATCH_SOURCE,
                 "categories_json": json.dumps(["monitoring", "drift"] if sustained_drift else ["monitoring"]),
-                "metadata_json": json.dumps({"watch": True, "window": policy["driftWindow"], "snapshot_ids": [sid for sid, _ in snapshots[:consecutive]], "latest_snapshot_id": latest_id}),
+                "metadata_json": json.dumps({"watch": True, "window": policy["driftWindow"], "snapshot_ids": [snap["evidenceId"] for snap, _ in snapshots[:consecutive]], "latest_snapshot_id": latest_id}),
                 "created_at": now, "updated_at": now,
             },
         )
@@ -1104,19 +1186,12 @@ def list_monitoring_runs(
     db: Session = Depends(get_db),
 ):
     _require_system_access(db, system_id, current_user)
-    rows = db.execute(
-        text("SELECT id, title, content_json, confidence, created_at FROM governance_evidence WHERE system_id = :id AND evidence_type = 'monitoring' AND source = 'fairmind.monitoring' ORDER BY created_at DESC LIMIT 20"),
-        {"id": system_id},
-    ).fetchall()
+    cadence = _monitoring_policy(db, system_id)["cadenceHours"]
     out = []
-    for row in rows:
-        content = json.loads(row[2] or "{}")
+    for snapshot, content in _monitoring_history(db, system_id, cadence, 20):
         out.append({
-            "evidenceId": row[0], "title": row[1], "rows": content.get("rows"), "allChecksPass": content.get("all_checks_pass"),
-            "overallPsi": content.get("overall_psi"),
-            "driftStatus": monitoring_drift_status(content.get("attributes") or []),
+            **snapshot, "rows": content.get("rows"), "overallPsi": content.get("overall_psi"),
             "attributes": [{"attribute": a.get("attribute"), "disparateImpactRatio": a.get("disparate_impact_ratio"), "maxRateDrift": a.get("max_rate_drift"), "worstPsi": a.get("worst_psi"), "checks": a.get("checks")} for a in content.get("attributes", [])],
-            "confidence": row[3], "createdAt": row[4],
         })
     return out
 

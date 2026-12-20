@@ -23,6 +23,13 @@ async function withSystemFile(page: Page) {
         { evidenceId: 'f2', title: 'Fairness run, Nov', rows: 950, allChecksPass: false, attributes: [{ attribute: 'gender', disparateImpactRatio: 0.78, checks: { di: false }, passedOnSignificance: [] }], confidence: 0.9, createdAt: '2026-11-20T10:00:00Z' },
       ])
     }
+    if (p.endsWith('/monitoring-runs')) {
+      return json(route, [{
+        evidenceId: 'm1', title: 'Snapshot before the new baseline', overallPsi: 0.019, allChecksPass: true,
+        recordedDriftStatus: 'stable', comparisonStatus: 'baseline_changed', driftStatus: 'unknown',
+        baselineEvidenceId: 'f1', createdAt: '2026-11-16T10:00:00Z',
+      }])
+    }
     if (p.endsWith('/evaluation-runs')) {
       return json(route, [
         { id: 'e1', evaluationId: 'EV-DAT-01', systemId: 'sys-a', systemName: 'Grid system A', status: 'passed', summary: 'Data checks passed', metrics: {}, files: {}, source: 'upload', createdAt: '2026-11-05T10:00:00Z', createdBy: null },
@@ -121,6 +128,9 @@ test.describe('Ask FairMind board', () => {
     await expect(fairness).toContainText('0.91')
     await expect(fairness).toContainText('0.78')
     await expect(fairness).toContainText('Failed')
+    const monitoring = board.getByRole('row', { name: /Overall PSI/ })
+    await expect(monitoring).toContainText('Drift unknown · Baseline changed')
+    await expect(monitoring).not.toContainText(/Passed|Stable|0\.02/)
     const evaluation = board.getByRole('row', { name: /EV-DAT-01/ })
     await expect(evaluation).toContainText('Passed')
     await expect(evaluation).toContainText('Failed')
@@ -131,6 +141,7 @@ test.describe('Ask FairMind board', () => {
     const items = page.getByRole('region', { name: 'System history' }).getByRole('listitem')
     await expect(items.first()).toContainText('Release decision: approved')
     await expect(items.nth(1)).toContainText('EV-DAT-01: failed')
+    await expect(items.nth(3)).toContainText('Monitoring at upload · stable against the baseline')
     await expect(items.last()).toContainText('Fairness run: passed')
   })
 

@@ -93,7 +93,7 @@ export interface GateCheck {
   evidenceId: string | null
   /** Records that still cause this check to fail. Its newest record (evidenceId) can be a pass. */
   failureEvidenceIds?: string[]
-  detail: { all_checks_pass?: boolean | null; drift_status?: DriftStatus; rows?: number; attributes?: string[] } | null
+  detail: { all_checks_pass?: boolean | null; drift_status?: DriftStatus; comparison_status?: ComparisonStatus; rows?: number; attributes?: string[] } | null
   /** The provenance class of the record the check read; null when nothing current is on file. Absent in payloads older than the field. */
   evidenceClass?: string | null
   /** The monitoring snapshot is older than its cadence allows; the check reads open. */
@@ -111,6 +111,8 @@ export interface ReleaseGate {
   confidence: number
   band: 'measured' | 'estimated' | 'unknown'
   checks: GateCheck[]
+  monitoringBaselineId?: string | null
+  monitoringSnapshot?: MonitoringSnapshot | null
   reasons: string[]
   /** Checks proven and passing; a failing check is counted in failing instead. */
   proven: number
@@ -294,16 +296,27 @@ export interface FairnessRunResult {
 
 export type DriftStatus = 'stable' | 'drifting' | 'unknown'
 
-export interface MonitoringRunSummary {
+export type ComparisonStatus = 'current' | 'no_baseline' | 'baseline_changed' | 'superseded' | 'stale' | 'incomplete'
+
+export interface MonitoringSnapshot {
   evidenceId: string
+  createdAt: string
+  baselineEvidenceId?: string | null
+  allChecksPass: boolean | null
+  /** The original threshold result and drift judgment stay with the evidence. */
+  recordedDriftStatus?: DriftStatus
+  recordedAllChecksPass?: boolean | null
+  /** What this snapshot can say about the system and its baseline today. */
+  driftStatus?: DriftStatus
+  comparisonStatus?: ComparisonStatus
+}
+
+export interface MonitoringRunSummary extends MonitoringSnapshot {
   title: string
   rows: number | null
-  allChecksPass: boolean | null
-  driftStatus?: DriftStatus
   overallPsi: number | null
   attributes: Array<{ attribute: string; disparateImpactRatio: number; maxRateDrift: number | null; worstPsi: number | null; checks: Record<string, boolean> }>
   confidence: number
-  createdAt: string
 }
 
 export interface MonitoringMapping {

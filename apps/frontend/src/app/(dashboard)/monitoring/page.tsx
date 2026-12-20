@@ -18,14 +18,14 @@ import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { checkCell, type CellState } from '@/components/ui/matrix'
-import { snapshotStatus } from '@/lib/monitoring'
+import { historicalSnapshot, snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useSystemMonitoring } from '@/astryx/data/monitoring'
 
 type Coverage = CellState | 'unknown'
 
 const STATE: Record<string, { word: string; color: 'green' | 'blue' | 'orange' | 'red' | 'default' }> = {
   unknown: { word: 'Gate status unknown', color: 'default' },
-  proven: { word: 'Proven', color: 'green' },
+  proven: { word: 'Evidence recorded', color: 'blue' },
   attested: { word: 'Attested', color: 'green' },
   estimated: { word: 'Estimated', color: 'blue' },
   stale: { word: 'Out of date', color: 'orange' },
@@ -42,6 +42,8 @@ const cadence = (hours: number) => (hours % 24 === 0 ? `every ${hours / 24 === 1
 function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: string; state: Coverage }) {
   const { runs, policy, loading, error, policyError, reload } = useSystemMonitoring(id)
   const latest = runs[0]
+  const comparison = latest?.comparisonStatus ?? (state === 'stale' ? 'stale' : undefined)
+  const nextStep = snapshotNextStep(comparison)
   const drift = latest ? (latest.attributes ?? []).map((a) => a.maxRateDrift).filter((d): d is number => d != null) : []
   const worst = drift.length ? Math.max(...drift) : null
   const s = STATE[state] ?? STATE.unknown
@@ -61,17 +63,16 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
         ) : latest ? (
           <>
             <span>
-              Latest snapshot <b>{when(latest.createdAt)}</b>
+              Snapshot received <b>{when(latest.createdAt)}</b>
             </span>
-            <span>
-              Overall PSI <b>{latest.overallPsi == null ? 'not scored' : latest.overallPsi.toFixed(3)}</b>
-            </span>
-            <span>
-              Worst attribute drift <b>{worst == null ? 'not scored' : worst.toFixed(3)}</b>
-            </span>
-            <span>
-              <b>{snapshotStatus(latest.driftStatus, latest.allChecksPass)}</b>
-            </span>
+            <b>{snapshotStatus(latest.driftStatus, latest.allChecksPass, comparison)}</b>
+            {nextStep && <span>{nextStep}</span>}
+            {!historicalSnapshot(comparison) && (
+              <>
+                <span>Overall PSI <b>{latest.overallPsi == null ? 'not scored' : latest.overallPsi.toFixed(3)}</b></span>
+                <span>Worst attribute drift <b>{worst == null ? 'not scored' : worst.toFixed(3)}</b></span>
+              </>
+            )}
           </>
         ) : (
           <span>No snapshot uploaded yet. {tier} risk.</span>
@@ -128,7 +129,7 @@ export default function MonitoringPage() {
         <HStack gap={3} justify="between" align="start" wrap="wrap">
           <VStack gap={1}>
             <Heading level={1}>Monitoring</Heading>
-            <Text color="secondary">Run a fairness test to establish a baseline. Upload snapshots manually, schedule them in CI or connect a monitoring source in Autopilot. The expected cadence controls when evidence becomes stale.</Text>
+            <Text color="secondary">The counts show evidence for each release gate. To measure drift, compare a recent snapshot with a fairness test. Upload snapshots here, schedule them in CI or connect Autopilot.</Text>
           </VStack>
           <Button label="Schedule compliance reports" variant="secondary" href="/compliance-automation" />
         </HStack>
@@ -150,7 +151,7 @@ export default function MonitoringPage() {
               <ul className="fm-mon-counts" aria-label="Monitoring across active registered systems">
                 <li>
                   <b>{count('proven', 'attested')}</b>
-                  <span>Proven or attested</span>
+                  <span>Measured or attested</span>
                 </li>
                 <li>
                   <b>{count('estimated')}</b>

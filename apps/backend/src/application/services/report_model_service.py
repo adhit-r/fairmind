@@ -244,6 +244,7 @@ def systems_section(e: Estate) -> List[Dict[str, Any]]:
         out.append({
             "id": s["id"], "name": s["name"], "tier": s["tier"], "verdict": g.get("verdict"), "approvalStatus": g.get("approvalStatus"),
             "confidence": g.get("confidence"),
+            "monitoringSnapshot": g.get("monitoringSnapshot"),
             "checks": [{"key": c["key"], "label": c.get("label"), "state": c["state"], "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))} for c in g.get("checks", [])],
         })
     return out
@@ -410,23 +411,25 @@ def engineering_section(e: Estate) -> Dict[str, Any]:
             if isinstance(r, dict) and r.get("tool"):
                 tools.append({"systemId": s["id"], "systemName": s["name"], "agent": r.get("agent"), "tool": r["tool"], "policy": r.get("policy"),
                               "gated": bool(r.get("gated")), "effect": r.get("effect")})
-    drift = []
+    history = []
     for s in gate_systems(e):
         rows = e.db.execute(
-            text("SELECT content_json, created_at FROM governance_evidence WHERE system_id = :sid AND evidence_type = 'fairness_test' ORDER BY created_at LIMIT 26"),
+            text("SELECT id, content_json, created_at FROM governance_evidence "
+                 "WHERE system_id = :sid AND evidence_type = 'fairness_test' ORDER BY created_at DESC, id DESC LIMIT 26"),
             {"sid": s["id"]},
         ).fetchall()
         points, threshold = [], None
-        for content, at in rows:
+        for evidence_id, content, at in reversed(rows):
             body = _json(content, {})
             attributes = body.get("attributes") if isinstance(body.get("attributes"), list) else []
             ratios = [a["disparate_impact_ratio"] for a in attributes if isinstance(a, dict) and isinstance(a.get("disparate_impact_ratio"), (int, float))]
             if ratios:
-                points.append({"at": at, "value": round(min(ratios), 3)})
-                threshold = (body.get("thresholds") or {}).get("disparate_impact_ratio", threshold)
-        if len(points) >= 2:
-            drift.append({"systemId": s["id"], "systemName": s["name"], "threshold": threshold, "points": points})
-    return {"toolExposure": tools, "fairnessDrift": drift, "fixes": fixes_section(e)}
+                points.append({"evidenceId": evidence_id, "at": at, "value": round(min(ratios), 3)})
+                threshold = (body.get("thresholds") or {}).get("disparate_impact_ratio")
+        if points:
+            history.append({"systemId": s["id"], "systemName": s["name"], "threshold": threshold, "points": points})
+    # Keep the stored field name for existing readers. Only the gate compares monitoring snapshots.
+    return {"toolExposure": tools, "fairnessDrift": history, "fixes": fixes_section(e)}
 
 
 PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
