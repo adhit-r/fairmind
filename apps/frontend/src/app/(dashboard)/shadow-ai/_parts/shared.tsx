@@ -37,6 +37,18 @@ export const CHECKS: { type: FindingType; needs: string; on: (c: ShadowAI['cover
   { type: 'unregistered_mcp', needs: 'an MCP registry, and GitHub, the agent or the laptop script', on: (c) => c.mcpRegistry && (observed(c, 'github') || !!c.laptopScript || observed(c, 'osquery_agent')) },
 ]
 
+// Older backends only report historical coverage. Never count those inputs as current.
+export function currentChecks(coverage: ShadowAI['coverage']) {
+  if (!coverage.current || !coverage.sources) return []
+  const inputs = { ...coverage, ...coverage.current }
+  return CHECKS.filter((check) => check.on(inputs))
+}
+
+export function timestamp(value?: string | null) {
+  if (!value || !Number.isFinite(Date.parse(value))) return 'Unknown'
+  return new Date(value).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+}
+
 export function nudgeText(f: Finding): string {
   const tool = f.title.replace(/^Personal | account$/g, '')
   return `Hi,\n\nIt looks like ${tool} on your account is being used with a personal login rather than your company account. Please sign in with your company account, so your work stays under the company's agreement with the vendor.\n\nIf this is wrong, reply to this email and let us know.`

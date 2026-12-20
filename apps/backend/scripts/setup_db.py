@@ -99,6 +99,7 @@ ALWAYS = (
     "043_integration_discovery.sql",
     "044_compliance_automation.sql",
     "045_compliance_report_system.sql",
+    "046_shadow_ai_timestamps.sql",
 )
 
 

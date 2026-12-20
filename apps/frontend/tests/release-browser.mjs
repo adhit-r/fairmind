@@ -105,6 +105,7 @@ try {
       button(owner, label).click(),
     ])
     assert.ok(response.ok())
+    if (path.startsWith('/shadow-ai/')) assert.equal(new URL(response.url()).searchParams.get('org_id'), fixture.orgId)
     return response.json()
   }
 
@@ -437,6 +438,84 @@ try {
   assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
   assert.ok(bytes.equals(await response.body()))
   console.log('Compliance schedule replay, history refresh, system names and exact PDF download verified')
+
+  // Keep the page loads and repeat reads outside the scheduler's proxy window.
+  await sleep(proxyWindowMs)
+  step = 'check Shadow AI before the first manual upload'
+  const shadow = '/shadow-ai'
+  const inventory = owner.getByRole('navigation', { name: 'Inventory', exact: true })
+  const sourceName = 'Release proxy logs'
+  const connector = await owner.request.post(api + '/integrations' + scope, {
+    headers, failOnStatusCode: true, data: { kind: 'proxy_logs', name: sourceName, config: {} },
+  })
+  const { id: connectorId } = await connector.json()
+  const beforeUpload = await get(shadow + scope)
+  const source = beforeUpload.coverage.sources.find((s) => s.name === sourceName)
+  assert.equal(source.kind, 'proxy_logs')
+  assert.equal(source.status, 'never')
+  assert.equal(source.lastSyncedAt, null)
+  assert.equal(source.lastObservedAt, null)
+  assert.equal(beforeUpload.coverage.proxyLogs, false)
+  await owner.goto(shadow)
+  await owner.getByRole('button', { name: /^What it reads/ }).click()
+  await owner.getByText('Source freshness', { exact: true }).waitFor()
+  await owner.getByText('Never scanned', { exact: true }).waitFor()
+
+  step = 'verify the manual snapshot and repeated reads of its finding'
+  await owner.request.put(api + shadow + '/tools/deepseek' + scope, {
+    headers, failOnStatusCode: true, data: { status: 'not_allowed' },
+  })
+  const upload = await owner.request.post(api + '/integrations/' + connectorId + '/upload' + scope, {
+    headers, failOnStatusCode: true, data: { text: 'user,url\nrelease-user,https://deepseek.com/\n' },
+  })
+  const { at, created: discoveries } = await upload.json()
+  assert.equal(discoveries, 1)
+  assert.ok(Number.isFinite(Date.parse(at)))
+  async function readFinding(status) {
+    const { coverage, findings } = await get(shadow + scope)
+    const snapshot = coverage.sources.find((s) => s.name === sourceName)
+    assert.equal(coverage.proxyLogs, true)
+    assert.equal(coverage.current.proxyLogs, false)
+    assert.equal(snapshot.status, 'snapshot')
+    assert.equal(snapshot.lastSyncedAt, at)
+    assert.equal(snapshot.lastObservedAt, at)
+    const item = findings.find((f) => f.key === 'not_allowed:deepseek')
+    assert.equal(item.status, status)
+    assert.equal(item.firstSeen, at)
+    assert.equal(item.lastSeen, at)
+    return item
+  }
+  assert.equal((await readFinding('open')).reviewedAt, null)
+  for (let reload = 0; reload < 2; reload++) {
+    await owner.reload()
+    await owner.getByText('Manual snapshot', { exact: true }).waitFor()
+    assert.equal((await readFinding('open')).reviewedAt, null)
+  }
+
+  step = 'mark the Shadow AI finding as expected and reopen it'
+  await button(owner, 'Open 1').click()
+  assert.match(await inventory.innerText(), /Shadow AI\s*1/)
+  await owner.getByText(/No review recorded/).waitFor()
+  await owner.getByText('1 request by 1 person', { exact: true }).waitFor()
+  const reason = 'Approved for this isolated evaluation'
+  await owner.getByLabel('Why it is expected').fill(reason)
+  await submit('Mark as expected', 'POST', shadow + '/findings/expected')
+  await button(owner, 'Expected 1').click()
+  assert.match(await inventory.innerText(), /Shadow AI\s*0/)
+  await owner.getByText(reason, { exact: true }).waitFor()
+  const reviewed = await readFinding('expected')
+  assert.equal(reviewed.reason, reason)
+  assert.ok(Date.parse(reviewed.reviewedAt) > Date.parse(at))
+  const utc = (time) => new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  await owner.getByText('Last reviewed ' + utc(reviewed.reviewedAt)).waitFor()
+  await owner.getByText('Last seen ' + utc(at)).waitFor()
+  await submit('Reopen', 'POST', shadow + '/findings/reopen')
+  await button(owner, 'Open 1').click()
+  await button(owner, 'Mark as expected').waitFor()
+  const reopened = await readFinding('open')
+  assert.equal(reopened.reason, null)
+  assert.ok(Date.parse(reopened.reviewedAt) > Date.parse(reviewed.reviewedAt))
+  console.log('Shadow AI source freshness, observation dates and review timestamps verified')
 } catch (error) {
   // Browser errors can include the one-time address. Keep it out of CI output.
   console.error('Browser check failed during ' + step + ' (' + error.name + ')')

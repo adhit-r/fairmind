@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -52,26 +53,27 @@ function sawText(s: UnknownApp['sources'][number]): string {
 
 /** Apps the catalogue does not know that look like AI: count each as a known tool, add it, or mark it not AI. */
 export function UnknownAppsTab({ picked, onPick, onChanged }: { picked: string | null; onPick: (key: string) => void; onChanged: () => void }) {
+  const orgId = useOrgId()
   const [data, setData] = useState<{ open: UnknownApp[]; notAi: UnknownApp[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
-  const load = () =>
-    listUnknownApps()
+  const load = useCallback(() =>
+    listUnknownApps(orgId)
       .then((d) => {
         setData(d)
         setError(null)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load unknown apps'))
+      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load unknown apps')), [orgId])
   useEffect(() => {
     void load()
-  }, [])
+  }, [load])
   const sel = data?.open.find((u) => u.key === picked) ?? data?.open[0] ?? null
   async function decide(key: string, decision: Parameters<typeof decideUnknownApp>[1]) {
     setBusy(true)
     setError(null)
     try {
-      await decideUnknownApp(key, decision)
+      await decideUnknownApp(key, decision, orgId)
       await load()
       onChanged()
     } catch (e) {

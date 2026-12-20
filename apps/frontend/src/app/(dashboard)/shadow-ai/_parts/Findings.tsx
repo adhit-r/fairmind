@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
@@ -18,7 +19,7 @@ import {
   type ShadowAI,
 } from '@/astryx/data/review'
 import { ReadingCard, PersonTools } from './ReadsTab'
-import { TYPE_LABEL, TYPES, SEV_LABEL, CONF, STANCE_LABEL, nudgeText, size } from './shared'
+import { TYPE_LABEL, TYPES, SEV_LABEL, CONF, STANCE_LABEL, nudgeText, size, timestamp } from './shared'
 
 function Scale({ value }: { value: Finding['confidence'] }) {
   return (
@@ -163,6 +164,7 @@ export function FindingList({ findings, selected, onPick }: { findings: Finding[
 }
 
 export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Promise<void> }) {
+  const orgId = useOrgId()
   const [message, setMessage] = useState(() => nudgeText(f))
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -202,8 +204,10 @@ export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Pr
               )}
             </HStack>
             <Text size="sm" color="secondary">
-              First seen {ago(f.firstSeen)} · last seen {ago(f.lastSeen)}
-              {f.nudgedAt ? ` · nudged ${ago(f.nudgedAt)}` : ''}
+              First seen {timestamp(f.firstSeen)} · Last seen {timestamp(f.lastSeen)}
+              <br />
+              {f.reviewedAt ? `Last reviewed ${timestamp(f.reviewedAt)}` : f.status === 'expected' ? 'Review date unknown' : 'No review recorded'}
+              {f.nudgedAt ? ` · Nudged ${timestamp(f.nudgedAt)}` : ''}
             </Text>
           </VStack>
           <VStack gap={1}>
@@ -269,7 +273,7 @@ export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Pr
               </Heading>
               <TextArea label="Message" rows={8} value={message} onChange={(v) => setMessage(v)} description="Sent by email. Edit it before you send." />
               <HStack gap={2}>
-                <Button variant="primary" label={busy ? 'Sending' : f.nudgedAt ? 'Send again' : 'Send nudge'} isDisabled={busy || !message.trim()} onClick={() => void act(() => nudgePerson(f.key, message), `Sent to ${f.person}`)} />
+                <Button variant="primary" label={busy ? 'Sending' : f.nudgedAt ? 'Send again' : 'Send nudge'} isDisabled={busy || !message.trim()} onClick={() => void act(() => nudgePerson(f.key, message, orgId), `Sent to ${f.person}`)} />
               </HStack>
             </VStack>
           </section>
@@ -290,14 +294,14 @@ export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Pr
               <>
                 <Text size="sm">{f.reason}</Text>
                 <HStack>
-                  <Button variant="secondary" label="Reopen" isDisabled={busy} onClick={() => void act(() => reopenFinding(f.key), 'Reopened')} />
+                  <Button variant="secondary" label="Reopen" isDisabled={busy} onClick={() => void act(() => reopenFinding(f.key, orgId), 'Reopened')} />
                 </HStack>
               </>
             ) : (
               <>
                 <TextInput label="Why it is expected" value={reason} onChange={setReason} description="Kept with the finding, so the next person sees why." />
                 <HStack>
-                  <Button variant="secondary" label="Mark as expected" isDisabled={busy || !reason.trim()} onClick={() => void act(() => markExpected(f.key, reason.trim()), 'Marked as expected')} />
+                  <Button variant="secondary" label="Mark as expected" isDisabled={busy || !reason.trim()} onClick={() => void act(() => markExpected(f.key, reason.trim(), orgId), 'Marked as expected')} />
                 </HStack>
               </>
             )}
