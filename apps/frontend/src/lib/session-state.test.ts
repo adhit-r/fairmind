@@ -11,6 +11,7 @@ import {
   resolveSessionTransition,
   SESSION_CLEARED_EVENT,
   SESSION_CLEARED_STORAGE_KEY,
+  SYSTEM_IMPORTS_KEY,
 } from './session-state'
 
 class MemoryStorage {
@@ -33,12 +34,13 @@ class MemoryStorage {
   }
 }
 
-test('clears browser authentication, organization, and PKCE state', () => {
+test('clears browser authentication, organization, import and PKCE state', () => {
   const localStorage = new MemoryStorage()
   const sessionStorage = new MemoryStorage()
   localStorage.setItem('access_token', 'access-token')
   localStorage.setItem('refresh_token', 'refresh-token')
   localStorage.setItem('selected_org_id', 'organization-1')
+  sessionStorage.setItem(SYSTEM_IMPORTS_KEY, 'saved progress')
   sessionStorage.setItem('oauth_state', 'oauth-state')
   sessionStorage.setItem('code_verifier', 'code-verifier')
 
@@ -49,7 +51,8 @@ test('clears browser authentication, organization, and PKCE state', () => {
     'refresh_token',
     'selected_org_id',
   ])
-  assert.deepEqual(sessionStorage.removed, ['oauth_state', 'code_verifier'])
+  assert.deepEqual(sessionStorage.removed, ['oauth_state', 'code_verifier', SYSTEM_IMPORTS_KEY])
+  assert.equal(sessionStorage.getItem(SYSTEM_IMPORTS_KEY), null)
 })
 
 test('lets a current-session 401 use the stored refresh token once', () => {

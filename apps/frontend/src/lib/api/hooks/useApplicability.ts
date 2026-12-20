@@ -139,23 +139,32 @@ export function tierBasis(record: ApplicabilityRecord | null): string {
 
 const GOV = API_ENDPOINTS.aiGovernance
 
-export async function suggestApplicability(answers: Partial<ApplicabilityAnswers>) {
+// Suggestions, decisions and override reviews all use the selected membership.
+// Never fall back to the account’s first organisation while the selection loads.
+type OrgId = string | null | undefined
+
+function scoped(path: string, orgId: OrgId) {
+  if (!orgId) throw new Error('Select an organisation before reviewing the tier and rules.')
+  return withOrg(path, orgId)
+}
+
+export async function suggestApplicability(answers: Partial<ApplicabilityAnswers>, orgId: OrgId) {
   // Stateless lookup, so safe to retry like a GET.
-  const res = await apiClient.post<ApplicabilitySuggestion>(GOV.applicabilitySuggest, answers, { enableRetry: true })
+  const res = await apiClient.post<ApplicabilitySuggestion>(scoped(GOV.applicabilitySuggest, orgId), answers, { enableRetry: true })
   if (!res.success || !res.data) throw new Error(res.error || 'the server sent no suggestion')
   return res.data
 }
 
-export async function confirmApplicability(systemId: string, body: ApplicabilityConfirmBody, orgId?: string) {
+export async function confirmApplicability(systemId: string, body: ApplicabilityConfirmBody, orgId: OrgId) {
   const path = GOV.systemApplicability(systemId)
-  const res = await apiClient.put<ApplicabilityResult>(orgId ? withOrg(path, orgId) : path, body, { enableRetry: false })
+  const res = await apiClient.put<ApplicabilityResult>(scoped(path, orgId), body, { enableRetry: false })
   if (!res.success || !res.data) throw new Error(res.error || 'Could not record the tier and rules')
   return res.data
 }
 
 /** evidenceId is the record on screen; the server refuses with 409 if the tier changed since. */
-export async function acceptOverride(systemId: string, evidenceId: string) {
-  const res = await apiClient.post<ApplicabilityResult>(GOV.systemApplicabilityAcceptOverride(systemId), { evidenceId }, { enableRetry: false })
+export async function acceptOverride(systemId: string, evidenceId: string, orgId: OrgId) {
+  const res = await apiClient.post<ApplicabilityResult>(scoped(GOV.systemApplicabilityAcceptOverride(systemId), orgId), { evidenceId }, { enableRetry: false })
   if (!res.success || !res.data) throw new Error(res.error || 'Could not accept the lower tier')
   return res.data
 }

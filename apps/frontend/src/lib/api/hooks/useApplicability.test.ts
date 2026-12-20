@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 
 import { apiClient } from '../api-client'
-import { EMPTY_ANSWERS, acceptOverride, draftOf, shortFrameworkName, tierBasis, type ApplicabilityRecord, type ApplicabilitySuggestion } from './useApplicability'
+import { EMPTY_ANSWERS, acceptOverride, confirmApplicability, suggestApplicability, draftOf, shortFrameworkName, tierBasis, type ApplicabilityRecord, type ApplicabilitySuggestion } from './useApplicability'
 
 const answered = { ...EMPTY_ANSWERS, use: 'credit', decidesAboutPeople: true, markets: ['IN' as const] }
 
@@ -71,12 +71,22 @@ test('after a failed suggest nothing is sent, so no tier or framework comes from
   assert.equal(draftOf({ ...keep, answers: answered, tier: 'high' }, null, failed).body, null)
 })
 
+test('no suggestion, confirmation or override request can fall back to a default organisation', async (t) => {
+  const post = t.mock.method(apiClient, 'post', async () => ({ success: true, data: {} }))
+  const put = t.mock.method(apiClient, 'put', async () => ({ success: true, data: {} }))
+  await assert.rejects(suggestApplicability(answered, undefined), /Select an organisation/)
+  await assert.rejects(confirmApplicability('sys-1', { answers: answered, tier: 'high', frameworks: [] }, ''), /Select an organisation/)
+  await assert.rejects(acceptOverride('sys-1', 'ev-42', null), /Select an organisation/)
+  assert.equal(post.mock.callCount(), 0)
+  assert.equal(put.mock.callCount(), 0)
+})
+
 test('accepting a lower tier names the record the person is looking at', async () => {
   const post = mock.method(apiClient, 'post', async () => ({ success: true, data: { applicability: {}, gate: {} } }))
   try {
-    await acceptOverride('sys-1', 'ev-42')
+    await acceptOverride('sys-1', 'ev-42', 'org-2')
     const [url, body] = post.mock.calls[0].arguments as unknown as [string, unknown]
-    assert.match(url, /\/systems\/sys-1\/applicability\/accept-override$/)
+    assert.equal(url, '/api/v1/ai-governance/systems/sys-1/applicability/accept-override?org_id=org-2')
     assert.deepEqual(body, { evidenceId: 'ev-42' })
   } finally {
     post.mock.restore()
@@ -87,7 +97,7 @@ test('a 409 from accepting a lower tier surfaces the server message', async () =
   const message = 'The tier changed since you looked; review it again'
   const post = mock.method(apiClient, 'post', async () => ({ success: false, error: message }))
   try {
-    await assert.rejects(acceptOverride('sys-1', 'ev-old'), { message })
+    await assert.rejects(acceptOverride('sys-1', 'ev-old', 'org-2'), { message })
   } finally {
     post.mock.restore()
   }

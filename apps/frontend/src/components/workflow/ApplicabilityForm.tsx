@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useOrg } from '@/context/OrgContext'
 import { useJourneys } from '@/lib/api/hooks/usePacks'
 import {
   EMPTY_ANSWERS,
@@ -82,6 +83,7 @@ export function ApplicabilityForm({
 }) {
   const ids = useId()
   const journeys = useJourneys()
+  const orgId = useOrg().selectedOrg?.id
   // intendedPurpose is kept apart so typing in it does not ask for a new suggestion.
   const [answers, setAnswers] = useState<ApplicabilityAnswers>({ ...(record?.answers ?? EMPTY_ANSWERS), intendedPurpose: null })
   const [purpose, setPurpose] = useState(record?.answers.intendedPurpose ?? '')
@@ -93,6 +95,7 @@ export function ApplicabilityForm({
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
   // Bumped by "Try again" to ask for the same answers' suggestion once more.
   const [attempt, setAttempt] = useState(0)
   const seq = useRef(0)
@@ -103,7 +106,7 @@ export function ApplicabilityForm({
   useEffect(() => {
     const n = ++seq.current
     setLoading(true)
-    suggestApplicability(answers)
+    suggestApplicability(answers, orgId)
       .then((s) => {
         if (n !== seq.current) return
         setSuggestion(s)
@@ -111,7 +114,7 @@ export function ApplicabilityForm({
       })
       .catch((e: unknown) => n === seq.current && setFailed(e instanceof Error ? e.message : 'Request failed'))
       .finally(() => n === seq.current && setLoading(false))
-  }, [answers, attempt])
+  }, [answers, attempt, orgId])
 
   // The use select is disabled until suggestions arrive, so focus waits for them.
   useEffect(() => {
@@ -161,10 +164,13 @@ export function ApplicabilityForm({
   const canConfirm = !busy && draft.ready
 
   async function submit() {
-    if (!onSubmit || !draft.body) return
+    if (!onSubmit || !canConfirm || !draft.body) return
     setBusy(true)
+    setSubmitError(null)
     try {
       await onSubmit(draft.body)
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Could not record the tier and rules.')
     } finally {
       setBusy(false)
     }
@@ -368,6 +374,7 @@ export function ApplicabilityForm({
         </div>
       )}
 
+      {submitError && <p role="alert" className="text-sm text-[#b4232c]">{submitError}</p>}
       {onSubmit && (
         <div className="flex gap-2">
           <button type="button" disabled={!canConfirm} onClick={() => void submit()} className={BTN_P}>

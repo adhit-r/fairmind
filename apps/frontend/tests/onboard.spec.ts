@@ -2,8 +2,11 @@ import { expect, test } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
 test.beforeEach(async ({ page }) => {
-  await installGridFixtures(page)
-  // installGridFixtures restores org-1. Its membership is deliberately second.
+  await installGridFixtures(page, undefined, { preserveOrg: true })
+  // Start with the second membership and let the real organisation switcher persist changes.
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('selected_org_id')) localStorage.setItem('selected_org_id', 'org-1')
+  })
   await page.route('**/api/v1/organizations', route => route.fulfill({ json: { organizations: [
     { id: 'other', name: 'Other organisation', role: 'admin' },
     { id: 'org-1', name: 'Selected organisation', role: 'admin' },
@@ -46,6 +49,8 @@ test('registration explains missing answers and jumps to each field, including a
 
   // A failed tier confirmation must retry on the same system and organisation.
   const writes: string[] = []
+  let workspaceId = ''
+  let systemId = ''
   await page.route('**/api/v1/ai-governance/**', async route => {
     const req = route.request()
     if (!['POST', 'PUT'].includes(req.method())) return route.fallback()
@@ -54,45 +59,174 @@ test('registration explains missing answers and jumps to each field, including a
     if (path === 'applicability/suggest') return route.fallback()
     expect(url.searchParams.get('org_id')).toBe('org-1')
     writes.push(path)
-    if (path === 'workspaces') return route.fulfill({ json: { id: 'ws-1' } })
-    if (path === 'systems') return route.fulfill({ json: {
-      id: 'sys-a', workspaceId: 'ws-1', name: 'Ticket routing', riskTier: 'high', owner: 'Support', lifecycleStage: 'onboard',
-    } })
+    if (path === 'workspaces') {
+      workspaceId = req.postDataJSON().id
+      expect(workspaceId).toBeTruthy()
+      return route.fulfill({ json: { id: workspaceId } })
+    }
+    if (path === 'systems') {
+      const body = req.postDataJSON()
+      systemId = body.id
+      expect(systemId).toBeTruthy()
+      expect(body.workspace_id).toBe(workspaceId)
+      return route.fulfill({ json: {
+        id: systemId, workspaceId, name: body.name, riskTier: body.risk_tier, owner: body.owner, lifecycleStage: body.lifecycle_stage,
+      } })
+    }
     if (writes.length === 3) return route.fulfill({ status: 422, json: { detail: 'Retry the confirmation' } })
     return route.fulfill({ json: {} })
   })
   await register.click()
   await page.getByRole('button', { name: 'Record tier and rules' }).click()
-  await page.waitForURL('**/systems/sys-a')
-  expect(writes).toEqual(['workspaces', 'systems', 'systems/sys-a/applicability', 'systems/sys-a/applicability'])
+  await page.waitForURL(`**/systems/${systemId}`)
+  expect(writes).toEqual(['workspaces', 'systems', `systems/${systemId}/applicability`, `systems/${systemId}/applicability`])
 })
 
-test('CSV import pins the selected organisation, explains confirmation and retries only failed rows', async ({ page }) => {
-  const writes: Array<{ org: string | null, name: string, id: string }> = []
+test('CSV retry survives reload and organisation switches without duplicating successful rows', async ({ page }) => {
+  type Write = { id: string; name: string; owner: string; workspace_id?: string; metadata?: Record<string, string> }
+  const writes: Write[] = []
+  const systems = new Map<string, Record<string, unknown>>()
+  let firstConfirmed = false
   await page.route('**/api/v1/ai-governance/{systems,workspaces}**', async route => {
     const req = route.request()
+    const url = new URL(req.url())
+    const org = url.searchParams.get('org_id')
+    if (req.method() === 'GET' && url.pathname.endsWith('/systems')) {
+      const rows = [...systems.values()].map(row => ({
+        ...row, applicability: firstConfirmed && row.name === 'First' ? { tier: 'medium', evidenceId: 'ev-first' } : null,
+      }))
+      return route.fulfill({ json: org === 'org-1' ? rows : [] })
+    }
     if (req.method() !== 'POST') return route.fallback()
-    const { name, id } = req.postDataJSON()
-    writes.push({ org: new URL(req.url()).searchParams.get('org_id'), name, id })
-    if (name === 'Second' && writes.length === 3) return route.fulfill({ status: 422, json: { detail: 'Try this row again' } })
-    return route.fulfill({ json: { id } })
+    expect(org).toBe('org-1')
+    const body = req.postDataJSON()
+    writes.push(body)
+    expect(body.id).toBeTruthy()
+    if (url.pathname.endsWith('/workspaces')) return route.fulfill({ json: body })
+    if (body.name === 'Second' && writes.length === 3) {
+      return route.fulfill({ status: 422, json: { detail: 'Try this row again' } })
+    }
+    const row = {
+      id: body.id, workspaceId: body.workspace_id, name: body.name, owner: body.owner,
+      riskTier: body.risk_tier, lifecycleStage: body.lifecycle_stage, metadata: body.metadata,
+    }
+    systems.set(row.id, row)
+    return route.fulfill({ json: row })
   })
   await page.goto('/onboard#import')
-  await page.getByLabel('CSV file').setInputFiles({
-    name: 'systems.csv', mimeType: 'text/csv', buffer: Buffer.from('name,risk_tier\nFirst,medium\nSecond,low\n'),
-  })
   const form = page.locator('#import')
-  await expect(form.getByText('Selected organisation', { exact: true })).toBeVisible()
-  await expect(form.getByText(/confirm the tier and rules on each system file/i)).toBeVisible()
+  const organisation = page.getByRole('combobox', { name: 'Organisation' })
+  const retry = form.getByRole('button', { name: 'Retry 1 system' })
+  const pending = form.getByRole('link', { name: 'Confirm tier and rules' })
+  const row = (name: string) => form.getByRole('listitem').filter({ hasText: name })
+  const url = (id: string) => `/systems/${encodeURIComponent(id)}?stage=onboard&from=csv-import`
+  await expect(form).toContainText('Selected organisation')
+  await page.getByLabel('CSV file').setInputFiles({
+    name: 'systems.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,risk_tier,owner,version\nFirst,medium,,1.10\nBad,unknown,,\nSecond,low,Reviewer,2\n'),
+  })
+  await expect(form).toContainText('1 row excluded')
+  await expect(form).toContainText('Line 3')
+  await expect(form).toContainText(/risk tier/i)
   await form.getByLabel('Workspace for these systems').fill('Support')
   await form.getByLabel('Owner when a row names none').fill('Owner')
   await form.getByRole('button', { name: 'Register 2 systems' }).click()
-  await form.getByRole('button', { name: 'Retry 1 failed' }).click()
-  await expect(form.getByRole('link', { name: 'Second' })).toHaveAttribute('href', /^\/systems\//)
-  expect(writes.map(w => w.name)).toEqual(['Support', 'First', 'Second', 'Support', 'Second'])
-  expect(writes.every(w => w.org === 'org-1')).toBe(true)
-  expect(writes[3].id).toBe(writes[0].id)
-  expect(writes[4].id).toBe(writes[2].id)
+  await expect(retry).toBeEnabled()
+  expect(writes.map(w => w.name)).toEqual(['Support', 'First', 'Second'])
+  expect(writes[1]).toMatchObject({
+    workspace_id: writes[0].id, owner: 'Owner', metadata: { created_from: 'csv_import', system_version: '1.10' },
+  })
+  expect(writes[2]).toMatchObject({ workspace_id: writes[0].id, owner: 'Reviewer' })
+  await expect(pending).toHaveAttribute('href', url(writes[1].id))
+
+  await page.reload()
+  await expect(retry).toBeEnabled()
+  await expect(form.getByLabel('Workspace for these systems')).toHaveCount(0)
+  await expect(form).toContainText('Support')
+  await expect(pending).toHaveAttribute('href', url(writes[1].id))
+  await organisation.selectOption('other')
+  await expect(form).toContainText('Other organisation')
+  await expect(form).not.toContainText('systems.csv')
+  await expect(pending).toHaveCount(0)
+  await expect(retry).toHaveCount(0)
+  await organisation.selectOption('org-1')
+  await expect(form).toContainText('Selected organisation')
+  await expect(retry).toBeEnabled()
+  expect(writes).toHaveLength(3)
+  await retry.click()
+  await expect(form).toContainText('2 of 2 registered')
+  expect(writes).toHaveLength(4)
+  expect(writes[3]).toEqual(writes[2])
+  await expect(pending).toHaveCount(2)
+  await expect(row('First').getByRole('link', { name: 'Confirm tier and rules' })).toHaveAttribute('href', url(writes[1].id))
+  await expect(row('Second').getByRole('link', { name: 'Confirm tier and rules' })).toHaveAttribute('href', url(writes[2].id))
+
+  // The register, rather than the saved batch, determines which systems still need confirmation.
+  firstConfirmed = true
+  await page.reload()
+  await expect(row('First')).toContainText('Confirmed')
+  await expect(pending).toHaveAttribute('href', url(writes[2].id))
+  await form.getByRole('button', { name: 'Start another import' }).click()
+  await expect(form).toContainText(/can create duplicates/)
+  await page.getByRole('button', { name: 'Clear import progress' }).click()
+  await expect(form.getByLabel('CSV file')).toBeEnabled()
+  await page.reload()
+  await expect(form.getByLabel('CSV file')).toBeEnabled()
+  await expect(pending).toHaveCount(0)
+  await expect(form).not.toContainText('systems.csv')
+  expect(writes).toHaveLength(4)
+})
+
+test('a workspace retry retains its ID and rate limiting pauses the batch at the affected row', async ({ page }) => {
+  const writes: { name: string, id: string }[] = []
+  await page.route('**/api/v1/ai-governance/{systems,workspaces}**', async route => {
+    const req = route.request()
+    if (req.method() !== 'POST') return route.fallback()
+    const body = req.postDataJSON()
+    writes.push({ name: body.name, id: body.id })
+    if (writes.length === 1) return route.abort('failed')
+    if (writes.length === 4) return route.fulfill({ status: 429, json: { detail: 'Limit reached' } })
+    return route.fulfill({ json: { id: body.id, workspaceId: body.workspace_id } })
+  })
+  await page.goto('/onboard#import')
+  const form = page.locator('#import')
+  await form.getByLabel('CSV file').setInputFiles({
+    name: 'systems.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,risk_tier\nFirst,medium\nSecond,low\nThird,low\n'),
+  })
+  await form.getByLabel('Workspace for these systems').fill('Support')
+  await form.getByLabel('Owner when a row names none').fill('Owner')
+  await form.getByRole('button', { name: 'Register 3 systems' }).click()
+  await expect(form.getByRole('alert')).toContainText('did not confirm')
+  await page.reload()
+  await form.getByRole('button', { name: 'Retry 3 systems' }).click()
+  await expect(form).toContainText('Request limit reached')
+  await expect(form.getByRole('button', { name: 'Retry 2 systems' })).toBeEnabled()
+  expect(writes.map(w => w.name)).toEqual(['Support', 'Support', 'First', 'Second'])
+  expect(writes[0]).toEqual(writes[1])
+  await page.reload()
+  await form.getByRole('button', { name: 'Retry 2 systems' }).click()
+  await expect(form).toContainText('3 of 3 registered')
+  expect(writes.map(w => w.name)).toEqual(['Support', 'Support', 'First', 'Second', 'Second', 'Third'])
+  expect(writes[3]).toEqual(writes[4])
+})
+
+test('CSV files above the batch limit cannot register a partial inventory', async ({ page }) => {
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/ai-governance\/(systems|workspaces)$/.test(new URL(request.url()).pathname)) {
+      writes.push(request.url())
+    }
+  })
+  await page.goto('/onboard#import')
+  const form = page.locator('#import')
+  const rows = Array.from({ length: 1001 }, (_, i) => `System ${i},low`)
+  await form.getByLabel('CSV file').setInputFiles({
+    name: 'overflow.csv', mimeType: 'text/csv', buffer: Buffer.from(['name,risk_tier', ...rows].join('\n')),
+  })
+  await expect(form).toContainText(/split.*1,000 data rows/i)
+  await expect(form.getByRole('button', { name: /^Register/, disabled: false })).toHaveCount(0)
+  expect(writes).toEqual([])
 })
 
 test('registration cannot write without an organisation', async ({ page }) => {

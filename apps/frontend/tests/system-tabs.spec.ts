@@ -58,6 +58,63 @@ test.describe('System page tabs', () => {
     })
   })
 
+  test('an imported system confirms in the selected organisation and refreshes the import register', async ({ page }) => {
+    // The grid fixture selects org-1, which is deliberately the second membership.
+    await page.route('**/api/v1/organizations', (route) => json(route, { organizations: [
+      { id: 'other', name: 'First membership', role: 'admin' },
+      { id: 'org-1', name: 'Selected membership', role: 'admin' },
+    ] }))
+    let writes = 0
+    let refreshed = false
+    let suggestions = 0
+    await page.route('**/api/v1/ai-governance/**', (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const path = url.pathname.split('/ai-governance/')[1]
+      if (path === 'applicability/suggest') {
+        expect(url.searchParams.getAll('org_id')).toEqual(['org-1'])
+        suggestions++
+        const answers = request.postDataJSON()
+        return json(route, {
+          rulesVersion: '2026-12', tier: answers.use && answers.decidesAboutPeople !== null ? 'low' : null,
+          uses: [{ key: 'internal', label: 'Internal operations' }], tierRules: [], frameworks: [], rules: [],
+        })
+      }
+      if (path === 'systems/sys-a/applicability') {
+        expect(url.searchParams.getAll('org_id')).toEqual(['org-1'])
+        expect(request.method()).toBe('PUT')
+        expect(request.postDataJSON()).toMatchObject({ answers: { use: 'internal', decidesAboutPeople: false }, tier: 'low' })
+        if (++writes === 1) return route.fulfill({ status: 409, json: { detail: 'Retry this confirmation' } })
+        return json(route, { applicability: {}, gate })
+      }
+      if (writes === 2 && (path === 'systems' || path === 'systems/sys-a')) {
+        expect(url.searchParams.getAll('org_id')).toEqual(['org-1'])
+        const record = { ...system, riskTier: 'low', applicability: { tier: 'low', suggestedTier: 'low', frameworks: [], tierRules: [] } }
+        if (path === 'systems') refreshed = true
+        return json(route, path === 'systems' ? [record] : record)
+      }
+      return route.fallback()
+    })
+    await page.goto('/systems/sys-a?stage=onboard&from=csv-import')
+    const back = page.getByRole('link', { name: 'Back to CSV import' })
+    await expect(back).toHaveAttribute('href', '/onboard#import')
+    await page.getByRole('button', { name: 'Confirm tier and rules', exact: true }).click()
+    await page.getByLabel('What does it decide or do?').selectOption('internal')
+    await page.getByRole('group', { name: /decisions about individual people/ }).getByRole('button', { name: 'No', exact: true }).click()
+    const confirm = page.getByRole('button', { name: 'Confirm', exact: true })
+    await confirm.click()
+    await expect(page.getByRole('alert').filter({ hasText: 'Retry this confirmation' })).toBeVisible()
+    await confirm.click()
+    await expect(page.getByRole('button', { name: 'Change tier or rules' })).toBeVisible()
+    await expect.poll(() => refreshed).toBe(true)
+    expect(suggestions).toBeGreaterThan(0)
+    expect(writes).toBe(2)
+    await expect(back).toHaveAttribute('href', '/onboard#import')
+    await page.goto('/systems/sys-a?stage=onboard&from=csv-import&from=another')
+    await expect(page.locator('.fm-sf-crumb')).toHaveAttribute('href', '/systems')
+    await expect(back).toHaveCount(0)
+  })
+
   for (const example of [
     { zone: 'Asia/Kolkata', at: '2026-12-19T19:00:00Z', day: '2026-12-20', label: '20 Dec 2026', until: '2029-12-20', through: '20 Dec 2029' },
     { zone: 'America/Los_Angeles', at: '2028-03-01T00:30:00Z', day: '2028-02-29', label: '29 Feb 2028', until: '2031-02-28', through: '28 Feb 2031' },
