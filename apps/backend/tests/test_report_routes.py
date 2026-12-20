@@ -466,6 +466,90 @@ def test_engineering_lists_in_scope_systems_and_its_headline_matches_the_verdict
     assert facts["fixes.evaluations"] == "1"
 
 
+def test_engineering_seals_the_monitoring_comparison_separately_from_fairness_tests():
+    from io import BytesIO
+
+    from docx import Document
+    from tests.test_fairness_runs import _csv
+
+    client = _client()
+    sid = _system(client, "Acme scoring", "low")
+    base = f"{AIG}/systems/{sid}"
+    scores = {"file": ("scores.csv", _csv(n=400, seed=11), "text/csv")}
+    columns = {"prediction": "prediction", "attributes": "gender"}
+    scope = {"role": "engineering", "system_id": sid}
+
+    def measure():
+        return client.post(f"{base}/fairness-runs", files=scores, data={**columns, "outcome": "label"}).raise_for_status().json()["evidenceId"]
+
+    def monitor():
+        return client.post(f"{base}/monitoring-runs", files=scores, data=columns).raise_for_status().json()["evidenceId"]
+
+    baseline = measure()
+    first = client.get(f"{AIG}/reports/overview", params=scope).raise_for_status().json()
+    assert first["systems"][0]["monitoringSnapshot"] is None
+    assert [p["evidenceId"] for p in first["engineering"]["fairnessDrift"][0]["points"]] == [baseline]
+    snapshot = monitor()
+    latest = measure()
+    view = client.get(f"{AIG}/reports/overview", params=scope).raise_for_status().json()
+    comparison = view["systems"][0]["monitoringSnapshot"]
+    assert comparison["baselineEvidenceId"] == baseline and comparison["evidenceId"] == snapshot
+    assert comparison["comparisonStatus"] == "baseline_changed" and comparison["driftStatus"] == "unknown"
+    sealed = client.post(f"{AIG}/reports/snapshots", json=scope).raise_for_status().json()
+    newer_snapshot = monitor()
+    exports = f"/api/v1/reports/snapshots/{sealed['id']}"
+    pdf = client.get(f"{exports}/pdf").raise_for_status().content
+    assert b"Monitoring drift" in pdf and b"Fairness test history" in pdf and b"Drift unknown" in pdf
+    doc = Document(BytesIO(client.get(f"{exports}/docx").raise_for_status().content))
+    doc_text = " ".join(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
+    csv = client.get(f"{exports}/csv").raise_for_status().content.decode("utf-8-sig")
+    for text in (doc_text, csv):
+        assert "Baseline changed" in text and "Record a new snapshot" in text
+        assert comparison["createdAt"] in text and newer_snapshot not in text
+        assert all(value in text for value in (sealed["sha256"], baseline, snapshot, latest))
+
+
+def test_engineering_shows_the_latest_26_fairness_tests_in_chronological_order():
+    client = _client()
+    sid = _system(client, "Acme scoring", "low")
+    org = _org_of(sid)
+    ids = [str(uuid.uuid4()) for _ in range(27)]
+    for day, evidence_id in enumerate(ids, 1):
+        _exec("INSERT INTO governance_evidence (id, system_id, org_id, evidence_type, content_json, metadata_json, confidence, status, created_at) "
+              "VALUES (:id, :sid, :org, 'fairness_test', :body, '{}', 1, 'collected', :at)",
+              id=evidence_id, sid=sid, org=org, at=f"2026-01-{day:02d}", body=json.dumps({"attributes": [{"disparate_impact_ratio": day / 30}]}))
+    report = client.get(f"{AIG}/reports/overview", params={"role": "engineering", "system_id": sid}).raise_for_status().json()
+    series, = report["engineering"]["fairnessDrift"]
+    assert [p["evidenceId"] for p in series["points"]] == ids[1:]
+    assert series["points"][-1]["value"] == 0.9
+
+
+def test_legacy_technical_report_does_not_infer_monitoring_from_fairness_tests():
+    from src.application.services.report_generator import generate_snapshot_csv
+
+    series = {"systemName": "Acme", "threshold": 0.8, "points": [{"at": "2026-01-01", "value": 0.9}]}
+    data = {"role": "engineering", "systems": [{"name": "Acme", "verdict": "go", "checks": []}],
+            "engineering": {"toolExposure": [], "fairnessDrift": [series], "fixes": []}}
+    csv = generate_snapshot_csv({"id": "old", "reportType": "role:engineering", "data": data}, "old-seal")
+    assert b"Monitoring drift" not in csv
+    assert b"Fairness test history,Acme,2026-01-01,0.9,0.8,1" in csv
+
+
+@pytest.mark.parametrize("comparison,drift,passes,expected", [
+    ("no_baseline", "unknown", False, "Outside thresholds. Drift unknown. No baseline. Run a fairness test"),
+    ("incomplete", "unknown", True, "Drift unknown. Incomplete comparison. Check the groups"),
+    ("stale", "unknown", False, "Drift unknown. Snapshot stale. Record a new snapshot"),
+    ("superseded", "unknown", True, "Drift unknown. System changed. Check the fairness baseline"),
+    ("current", "stable", False, "Disparity outside thresholds"),
+    ("current", "stable", True, "Stable against the baseline"),
+    ("current", "drifting", False, "Drift detected"),
+])
+def test_technical_report_comparison_labels(comparison, drift, passes, expected):
+    from src.application.services.report_generator import _monitoring_result
+
+    assert _monitoring_result({"comparisonStatus": comparison, "driftStatus": drift, "allChecksPass": passes}).startswith(expected)
+
+
 def test_compliance_crosswalk_shows_only_followed_frameworks():
     client = _client()
     loan = _system(client, "Acme loan scoring", "high")

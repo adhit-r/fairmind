@@ -38,7 +38,7 @@ import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
 import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
-import { snapshotStatus } from '@/lib/monitoring'
+import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
@@ -72,12 +72,16 @@ const CHECK_STATE = {
   stale: 'Out of date', open: 'Nothing on file', partial: 'Partial evidence', excluded: 'Out of scope',
   planned: 'Planned', atorg: 'Covered by the organisation',
 } as const
-function checkStatus(check: GateCheck) {
+function CheckStatus({ check }: { check: GateCheck }) {
   const cell = checkCell(check)
-  if (cell === 'proven' && check.key === 'monitoring' && check.detail?.drift_status === 'unknown') {
-    return 'Recorded · Drift unknown'
-  }
-  return CHECK_STATE[cell]
+  const comparison = check.detail?.comparison_status
+  const unknownDrift = check.key === 'monitoring' && cell === 'proven' &&
+    (check.detail?.drift_status === 'unknown' || (comparison && comparison !== 'current'))
+  return (
+    <span className="fm-sf-check-state" data-state={unknownDrift ? 'recorded' : cell}>
+      {unknownDrift ? 'Recorded · Drift unknown' : CHECK_STATE[cell]}
+    </span>
+  )
 }
 const READINESS_LABEL: Record<string, string> = {
   empty: 'No evidence yet',
@@ -144,6 +148,10 @@ function SystemFileBody({ id }: { id: string }) {
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
+  const hasBaseline = gate?.monitoringBaselineId === undefined ? fairnessRuns.length > 0 : Boolean(gate.monitoringBaselineId)
+  const latestSnapshot = gate?.monitoringSnapshot ?? monitoringRuns[0]
+  const drift = latestSnapshot && snapshotStatus(latestSnapshot.driftStatus, latestSnapshot.allChecksPass, latestSnapshot.comparisonStatus)
+  const monitoringStep = snapshotNextStep(latestSnapshot?.comparisonStatus)
   // Only start the auxiliary readers once the selected system has been confirmed.
   const changes = useSystemChanges(system?.id)
   const retirement = useRetirement(system?.id)
@@ -178,15 +186,20 @@ function SystemFileBody({ id }: { id: string }) {
     if (anchor.startsWith('check-')) document.getElementById(anchor)?.focus()
   }, [gateSystemId, tab, urlStage])
 
-  // An evaluation page links here with #target when the model is not connected yet.
+  // Switching between Watch and upload changes only the fragment, so the page stays mounted.
   useEffect(() => {
-    if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
-    if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
-    if (window.location.hash === '#operate') {
-      setPicked('operate')
-      const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
-      setPanel({ kind: 'monitoring', findingId })
+    function openLinkedPanel() {
+      if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
+      if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
+      if (window.location.hash === '#operate') {
+        setPicked('operate')
+        const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
+        setPanel({ kind: 'monitoring', findingId })
+      }
     }
+    openLinkedPanel()
+    window.addEventListener('hashchange', openLinkedPanel)
+    return () => window.removeEventListener('hashchange', openLinkedPanel)
   }, [])
 
   // The Autopilot section is mounted only after the system file has loaded.
@@ -388,7 +401,7 @@ function SystemFileBody({ id }: { id: string }) {
           {gate && visibleChecks.length > 0 ? (
             <ul>
               {visibleChecks.map((check) => <li key={check.key}><span>{check.label}</span>
-                <span className="fm-sf-check-state" data-state={checkCell(check)}>{checkStatus(check)}</span></li>)}
+                <CheckStatus check={check} /></li>)}
             </ul>
           ) : <p className="fm-sf-context">Check results are unavailable for this system.</p>}
         </div>
@@ -482,7 +495,7 @@ function SystemFileBody({ id }: { id: string }) {
               </Text>
             ) : <Text type="body">None run</Text>}
           </MetadataListItem>
-          <MetadataListItem label="Monitoring"><Text type="body">{monitoringRuns.length ? `${snapshotStatus(monitoringRuns[0].driftStatus, monitoringRuns[0].allChecksPass)} on ${when(monitoringRuns[0].createdAt)}` : 'None recorded'}</Text></MetadataListItem>
+          <MetadataListItem label="Monitoring"><Text type="body">{latestSnapshot ? `${drift} · Snapshot received ${when(latestSnapshot.createdAt)}` : 'None recorded'}</Text></MetadataListItem>
           <MetadataListItem label="Live runs">
             {file.liveRuns?.lastRunAt
               ? <Link onClick={() => setPanel({ kind: 'watch' })}>{`${file.liveRuns.week.runs.toLocaleString()} this week, last run ${when(file.liveRuns.lastRunAt)}`}</Link>
@@ -520,7 +533,7 @@ function SystemFileBody({ id }: { id: string }) {
       case 'fairness': return <FairnessRunPanel inspect={file.inspectCsv} run={file.runFairness} onDecide={reviewId || canRequest ? () => openFromExplainer('#decision') : undefined} decideLabel={canRequest ? (status === 'rejected' ? 'Request a new decision' : 'Request release decision') : undefined} />
       case 'monitoring': {
         if (retired) return <Text>This system is retired.</Text>
-        const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={fairnessRuns.length > 0} />
+        const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={hasBaseline} />
         return panel.findingId === undefined ? form : (
           <FindingRetestDraft systemId={id} findingId={panel.findingId} source="fairmind.watch">{form}</FindingRetestDraft>
         )
@@ -602,7 +615,7 @@ function SystemFileBody({ id }: { id: string }) {
     assess: gate ? `${gate.open} open${gate.failing ? `, ${gate.failing} failing` : ''}` : 'Checks unavailable',
     decide: { not_requested: 'No decision requested', pending: 'Waiting on a person', approved: 'Approved', rejected: 'Rejected' }[status],
     remediate: risks ? `${recordedOpen.length} open ${recordedOpen.length === 1 ? 'finding' : 'findings'}` : 'Findings unavailable',
-    operate: monitoringRuns.length ? `${monitoringRuns.length} ${monitoringRuns.length === 1 ? 'snapshot' : 'snapshots'}` : 'No snapshots yet',
+    operate: monitoringRuns.length ? `${monitoringRuns.length} ${monitoringRuns.length === 1 ? 'snapshot' : 'snapshots'}` : latestSnapshot ? 'Snapshot received' : 'No snapshots yet',
   }
   const stageRail = (
     <nav className="fm-sf-rail" aria-label="Lifecycle stages">
@@ -650,8 +663,10 @@ function SystemFileBody({ id }: { id: string }) {
         <section className="fm-card" aria-labelledby="sf-operate">
           <VStack gap={3}>
             <Heading level={2} id="sf-operate">Monitoring</Heading>
-            <Text type="body" color="secondary">{monitoringRuns.length ? `${stageNote.operate} recorded, latest ${when(monitoringRuns[0].createdAt)}. ${snapshotStatus(monitoringRuns[0].driftStatus, monitoringRuns[0].allChecksPass)}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
+            <Text type="body" color="secondary">{latestSnapshot ? `Snapshot received ${when(latestSnapshot.createdAt)}. ${drift}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
+            {monitoringStep && <Text type="body">{monitoringStep}</Text>}
             <HStack gap={2} wrap="wrap">
+              {!hasBaseline && <Button label="Run a fairness test" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'fairness' })} />}
               <Button label="Record a monitoring snapshot" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'monitoring' })} />
               <Button label="Monitoring and live runs" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'watch' })} />
               <Button label="Monitoring" variant="secondary" size="sm" onClick={() => open('/monitoring')} />
@@ -676,7 +691,8 @@ function SystemFileBody({ id }: { id: string }) {
                         {c.evidenceClass && <p>{classLabel(c.evidenceClass)}{c.stale ? ' · Out of date' : ''}</p>}
                         {(c.evidenceId || cell === 'fails') && <CheckEvidenceLinks systemId={gateSystemId} check={c} failed={cell === 'fails'} showRecordId={false} />}
                       </div>
-                      <span className="fm-sf-check-state" data-state={cell}>{checkStatus(c)}</span>
+                      <CheckStatus check={c} />
+                      {c.key === 'monitoring' && monitoringStep && <p className="fm-sf-check-more">{monitoringStep}</p>}
                       {c.key === 'human_oversight' && reasons && (
                         <div className="fm-sf-check-more">
                           <ReasonStack held={Number(reasons.reasonHeld ?? 0)} notHeld={Number(reasons.reasonTested ?? 0) - Number(reasons.reasonHeld ?? 0)}

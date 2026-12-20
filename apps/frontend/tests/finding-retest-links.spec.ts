@@ -189,7 +189,7 @@ test('closing and reopening the last task refreshes the finding, open count and 
   await expect(retest).toBeVisible()
   await status.click()
   await page.getByRole('option', { name: 'Closed', exact: true }).click()
-  await expect(drawer.getByText('Resolved', { exact: true })).toBeVisible()
+  await expect(drawer.getByRole('definition').filter({ hasText: /^Resolved$/ })).toBeVisible()
   await expect(count).toHaveText('0')
   await expect(retest).toHaveCount(0)
   await expect(mitigate).toHaveCount(0)

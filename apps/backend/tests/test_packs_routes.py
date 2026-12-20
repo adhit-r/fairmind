@@ -5,7 +5,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -685,16 +685,22 @@ def test_pack_and_workflow_read_latest_run_for_the_requested_system(tmp_database
             assert client.get(f"{PACKS}/{path}", params={"system": bad_id}).status_code == 404
 
 
-def _store(engine, org_id, system_id, evidence_type, content, at):
+def _store(engine, org_id, system_id, evidence_type, content, at, *, source=None, baseline_id=None, provenance=None):
     from database.governance_models import GovernanceEvidence
 
+    evidence_id = str(uuid.uuid4())
+    metadata = {"provenance_class": provenance} if provenance else {}
+    if baseline_id:
+        metadata["baseline_evidence_id"] = baseline_id
     with engine.begin() as conn:
         conn.execute(
             GovernanceEvidence.__table__.insert().values(
-                id=str(uuid.uuid4()), system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
-                content_json=json.dumps(content), status="collected", created_at=at,
+                id=evidence_id, system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
+                content_json=json.dumps(content), status="collected", created_at=at, source=source,
+                metadata_json=json.dumps(metadata),
             )
         )
+    return evidence_id
 
 
 def _decisions(fair: bool, attribute="gender") -> bytes:
@@ -748,7 +754,7 @@ def test_a_failing_system_fails_the_evaluation_and_the_latest_run_counts(tmp_dat
 
 
 def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_database):
-    from src.application.services.fairness_run_service import run_monitoring
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, run_monitoring
 
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
@@ -758,11 +764,131 @@ def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_data
     assert client.get(f"{PACKS}/evaluations/EV-FAI-06").json()["results"]["status"] == "passed"
 
     monitoring = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], favorable_label=1)
-    _store(tmp_database, org_id, system, "monitoring", monitoring, "2026-11-01T12:00:00")
+    unpaired = _system(tmp_database, org_id, "Unpaired monitoring")
+    _store(tmp_database, org_id, unpaired, "monitoring", monitoring, datetime.now(timezone.utc).isoformat(),
+           source=MONITORING_SOURCE, provenance="measured")
     drift = client.get(f"{PACKS}/evaluations/EV-FAI-07").json()["results"]
     assert drift["status"] == "insufficient" and drift["systems"][0]["detail"] == "No baseline run to compare against"
     assert client.get(f"{PACKS}/evaluations/EV-SEC-22").json()["results"]["status"] == "not_run"  # engine since Nov 2026, not run yet
     assert client.get(f"{PACKS}/evaluations/EV-TST-01").json()["results"]["status"] == "not_run"  # has an engine, not run yet
+
+
+@pytest.fixture
+def drift_catalogue(tmp_database):
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE
+
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    now = datetime.now(timezone.utc)
+
+    def store(kind, content, age, baseline_id=None, **kwargs):
+        kwargs.setdefault("source", {"fairness_test": RUN_SOURCE, "monitoring": MONITORING_SOURCE}[kind])
+        kwargs.setdefault("provenance", "measured")
+        return _store(tmp_database, org_id, system, kind, content, (now - timedelta(days=age)).isoformat(),
+                      baseline_id=baseline_id, **kwargs)
+
+    def result():
+        return client.get(f"{PACKS}/evaluations/EV-FAI-07").raise_for_status().json()["results"]
+
+    def snapshot():
+        return client.get(f"/api/v1/ai-governance/systems/{system}/gate").raise_for_status().json()["monitoringSnapshot"]
+
+    return store, result, snapshot
+
+
+def test_drift_catalogue_needs_a_current_snapshot_and_the_same_measured_baseline(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, _ = drift_catalogue
+    baseline = _fairness(True)
+    stable = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+    first = store("fairness_test", baseline, 14)
+    store("monitoring", stable, 12, first)
+    assert result()["status"] == "insufficient"  # outside 1.5 cadences
+    store("monitoring", stable, 4, first)
+    assert result()["status"] == "passed"
+    replacement = store("fairness_test", baseline, 3)
+    assert result()["status"] == "insufficient"  # old result cannot prove today's baseline
+    store("monitoring", stable, 2, replacement)
+    assert result()["status"] == "passed"
+    shifted = run_monitoring(_decisions(False), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+    newest = store("monitoring", shifted, 1, replacement)
+    assert result()["status"] == "failed"
+    assert result()["systems"][0]["evidenceId"] == newest
+
+
+def test_drift_catalogue_explains_a_rate_alert_when_the_impact_ratio_passes(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 2)
+    # Both groups move from 50% to 45%. The impact ratio remains 1.
+    data = "gender,y_pred\n" + "".join(f"{g},{int(i < 45)}\n" for g in ("a", "b") for i in range(100))
+    measured = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    newest = store("monitoring", measured, 1, first)
+    gate = snapshot()
+    system, = result()["systems"]
+    assert gate["evidenceId"] == system["evidenceId"] == newest
+    assert gate["driftStatus"] == "drifting" and system["status"] == "passed"
+    assert "impact-ratio change 0.000" in system["detail"]
+    assert "Monitoring detected drift in selection rates" in system["detail"]
+
+
+def test_drift_catalogue_requires_every_attribute_to_pass_even_during_a_rate_alert(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    baseline["attributes"].append({**baseline["attributes"][0], "attribute": "region"})
+    first = store("fairness_test", baseline, 3)
+    for age, count_b, expected in [(2, 45, "insufficient"), (1, 50, "failed")]:
+        data = "gender,y_pred\n" + "".join(f"{g},{int(i < n)}\n" for g, n in [("a", 45), ("b", count_b)] for i in range(100))
+        measured = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+        store("monitoring", measured, age, first)
+        system, = result()["systems"]
+        assert snapshot()["driftStatus"] == "drifting"
+        assert system["status"] == expected
+        assert "Monitoring detected drift in selection rates" in system["detail"]
+
+
+def test_drift_catalogue_ignores_imports_and_keeps_the_latest_incomplete_measurement(drift_catalogue):
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE, run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 7)
+    stable = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    newest = store("monitoring", stable, 6, first)
+    store("fairness_test", baseline, 5, provenance=None)
+    store("fairness_test", baseline, 4, source=MONITORING_SOURCE)
+    store("monitoring", stable, 3, first, provenance=None)
+    store("monitoring", stable, 2, first, source=RUN_SOURCE)
+    system, = result()["systems"]
+    assert system["evidenceId"] == snapshot()["evidenceId"] == newest
+    assert system["status"] == "passed" and "no drift" in system["detail"]
+    incomplete = store("monitoring", {"attributes": []}, 1, first)
+    system, = result()["systems"]
+    assert system["evidenceId"] == incomplete and system["status"] == "insufficient"
+
+
+def test_drift_catalogue_rejects_a_legacy_ratio_over_different_groups(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, _ = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 2)
+    # The shared group's rate changed. Early monitoring also stored a numeric ratio
+    # for a/c against a/b, before the engine checked that both populations matched.
+    data = "gender,y_pred\n" + "".join(f"{g},{int(i < 45)}\n" for g in ("a", "c") for i in range(100))
+    legacy = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    legacy.pop("drift_status")
+    attr, = legacy["attributes"]
+    attr["impact_ratio_change"] = 0.0
+    attr["checks"].pop("impact_ratio_stable", None)
+    newest = store("monitoring", legacy, 1, first)
+    system, = result()["systems"]
+    assert system["evidenceId"] == newest and system["status"] == "insufficient"
 
 
 def test_deciding_on_your_own_proposal_is_recorded_not_blocked(tmp_database):

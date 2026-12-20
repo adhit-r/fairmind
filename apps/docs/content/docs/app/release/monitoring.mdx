@@ -38,9 +38,15 @@ The recording above, one screen at a time.
 
 For each system, the row shows the latest snapshot time, the overall PSI, the worst attribute drift and whether checks pass. A value that was not computed reads "not scored". PSI is the population stability index: a measure of how far the new data has moved from the baseline. The row also shows the expected cadence, marked "(default)" when you have not set one. A system with no snapshot says "No snapshot uploaded yet" and its risk tier.
 
-**Proven** and **Attested** describe evidence for monitoring being in place. A first snapshot measures current rates and can detect disparity. **Drift unknown** means that a comparable fairness baseline is missing or the groups do not support a complete comparison. Record a fairness test with matching attributes and groups, then take another snapshot.
+**Proven** and **Attested** describe evidence for monitoring being in place. A first snapshot measures current rates and can detect disparity. **Drift unknown** means that a comparable fairness baseline is missing or the groups do not support a complete comparison. Include every protected attribute and group from the latest fairness test. For predictions, FairMind uses the same favorable label as that test. A partial snapshot can still show drift in a measured group, but it cannot establish stability.
 
 **Outside thresholds** means a monitoring check failed. This can indicate a current disparity even if drift is unknown. **Out of date** means the latest measured snapshot is older than one and a half times the expected interval.
+
+## How to read drift
+
+**Snapshot received** means FairMind recorded the upload. Stable comparisons require matching attributes and groups in a current fairness test. A change of five percentage points in either direction triggers a selection-rate alert. For example, a drop from 50% to 45% triggers the alert even when both groups move together. The catalogue evaluation **EV-FAI-07** specifically checks the change in impact ratio. It can pass when both groups move together because their ratio stays the same.
+
+**Baseline changed** means the last snapshot used a different reference. Upload a new snapshot. If a system change reopened fairness, run the fairness test again first. **Snapshot stale** means the snapshot is older than one and a half expected intervals. An old comparison stays in the history. It cannot establish current stability. A new baseline restarts the count for drift alerts. Repeated disparity failures still count across baselines, and existing findings stay open for review. The catalogue check EV-FAI-07 measures changes in impact ratio. If both groups’ selection rates fall equally from 50% to 45%, their ratio stays at 1 and that check passes. Monitoring still flags the five-point drop.
 
 **Alerts** combines two sources: open policy rule alerts, each with policy name, severity and opening time, and open findings raised by the monitoring watch. The count says how many are open. A watch finding links to [Findings](./findings.mdx) filtered to that system.
 
