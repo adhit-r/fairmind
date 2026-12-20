@@ -24,19 +24,18 @@ import { useAIProvider, useRuns } from '@/lib/api/hooks/usePacks'
 import { useNeedsYou } from './data/needsYou'
 import { UNAVAILABLE_ID, createPaletteSource, renderPaletteItem } from './data/paletteSearch'
 import { useRisks } from '@/lib/api/hooks/useRisks'
-import { CandidateQueueContext, useCandidateQueue, useShadowAI } from './data/review'
+import { CandidateQueueContext, ShadowContext, useCandidateQueue, useShadowResults } from './data/review'
 import { fairmindTheme } from './theme'
 import { ALL, NAV, SETTINGS, groupOf, isOn, type Place } from './nav'
 import { PageHelp } from './PageHelp'
 import { WhatsNewButton } from '@/components/whatsnew/WhatsNew'
 
 /** Live counts for the menu, read from the API. A count the API cannot give is left out, never guessed. */
-function useNavCounts(waitingCandidates: number | undefined): Partial<Record<NonNullable<Place['count']>, number>> {
+function useNavCounts(waitingCandidates: number | undefined, shadow: ReturnType<typeof useShadowResults>): Partial<Record<NonNullable<Place['count']>, number>> {
   const { systems } = useSystemContext()
   const needsYou = useNeedsYou()
   const runs = useRuns().data ?? []
   const { summary: risks } = useRisks()
-  const shadow = useShadowAI()
   return {
     // The same list the Review queue shows, so the badge and the page agree.
     ...(needsYou.total === undefined ? {} : { needs: needsYou.total }),
@@ -44,7 +43,7 @@ function useNavCounts(waitingCandidates: number | undefined): Partial<Record<Non
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
     waitingCandidates,
     ...(risks ? { findings: risks.open } : {}),
-    ...(shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
+    ...(!shadow.error && shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }
 
@@ -220,13 +219,16 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? '/dashboard'
   const router = useRouter()
   const queue = useCandidateQueue()
-  const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length)
+  const shadow = useShadowResults()
+  const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length, shadow)
   const previousPath = useRef(pathname)
   const refreshQueue = queue.refresh
+  const refreshShadow = shadow.refresh
   useEffect(() => {
     if (pathname === '/discovery' && previousPath.current !== pathname) refreshQueue()
+    if (pathname === '/shadow-ai' && previousPath.current !== pathname) void refreshShadow()
     previousPath.current = pathname
-  }, [pathname, refreshQueue])
+  }, [pathname, refreshQueue, refreshShadow])
   const { systems } = useSystemContext()
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const [isPaletteOpen, setPaletteOpen] = useState(false)
@@ -388,7 +390,11 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
             <LayoutContent padding={0}>
               <main id="fm-main" tabIndex={-1} className="fm-main">
                 <DemoNotice key={pathname} />
-                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : <CandidateQueueContext.Provider value={queue}>{children}</CandidateQueueContext.Provider>}
+                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : (
+                  <CandidateQueueContext.Provider value={queue}>
+                    <ShadowContext.Provider value={shadow}>{children}</ShadowContext.Provider>
+                  </CandidateQueueContext.Provider>
+                )}
               </main>
             </LayoutContent>
           }

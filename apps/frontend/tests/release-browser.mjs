@@ -105,6 +105,7 @@ try {
       button(owner, label).click(),
     ])
     assert.ok(response.ok())
+    if (path.startsWith('/shadow-ai/')) assert.equal(new URL(response.url()).searchParams.get('org_id'), fixture.orgId)
     return response.json()
   }
 
@@ -442,6 +443,7 @@ try {
   await sleep(proxyWindowMs)
   step = 'check Shadow AI before the first manual upload'
   const shadow = '/shadow-ai'
+  const inventory = owner.getByRole('navigation', { name: 'Inventory', exact: true })
   const sourceName = 'Release proxy logs'
   const connector = await owner.request.post(api + '/integrations' + scope, {
     headers, failOnStatusCode: true, data: { kind: 'proxy_logs', name: sourceName, config: {} },
@@ -492,12 +494,14 @@ try {
 
   step = 'mark the Shadow AI finding as expected and reopen it'
   await button(owner, 'Open 1').click()
+  assert.match(await inventory.innerText(), /Shadow AI\s*1/)
   await owner.getByText(/No review recorded/).waitFor()
   await owner.getByText('1 request by 1 person', { exact: true }).waitFor()
   const reason = 'Approved for this isolated evaluation'
   await owner.getByLabel('Why it is expected').fill(reason)
   await submit('Mark as expected', 'POST', shadow + '/findings/expected')
   await button(owner, 'Expected 1').click()
+  assert.match(await inventory.innerText(), /Shadow AI\s*0/)
   await owner.getByText(reason, { exact: true }).waitFor()
   const reviewed = await readFinding('expected')
   assert.equal(reviewed.reason, reason)

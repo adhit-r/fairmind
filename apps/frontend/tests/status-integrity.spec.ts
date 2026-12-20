@@ -1,4 +1,4 @@
-import { expect, test, type Request, type Route } from '@playwright/test'
+import { expect, test, type Page, type Request, type Route } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
 test.beforeEach(async ({ page }) => installGridFixtures(page))
@@ -332,13 +332,22 @@ test('review queue keeps available items, identifies missing feeds and distingui
   await expect(page.getByText('Review rollout', { exact: true })).toBeVisible()
 })
 
+function routeShadowAI(page: Page, respond: (route: Route) => Promise<void>) {
+  return page.route(/\/api\/v1\/shadow-ai(?:\?.*)?$/, (route) => {
+    expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
+    return respond(route)
+  })
+}
+
 test('Shadow AI distinguishes a connected source with no data from an active check with no findings', async ({ page }) => {
   let synced = false
-  await page.route('**/api/v1/shadow-ai', (route) => route.fulfill({ json: {
+  let pendingStep: string | undefined
+  let directoryFailed = false
+  await routeShadowAI(page, (route) => route.fulfill({ json: {
     findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
     coverage: {
       sourceKinds: ['entra'], observedKinds: synced ? ['entra'] : [], entra: synced,
-      sources: [{ id: 'work', kind: 'entra', name: 'Company directory', status: synced ? 'current' : 'never' }],
+      sources: [{ id: 'work', kind: 'entra', name: 'Company directory', status: synced || pendingStep ? 'current' : 'never', pendingStep, directoryFailed }],
       current: { observedKinds: synced ? ['entra'] : [], entra: synced },
       proxyLogs: false, gateway: false, okta: false, mcpRegistry: false, people: 0,
       approvedTools: 0, blockedTools: 0, ssoTools: 0, laptops: 0, seatLists: [],
@@ -348,7 +357,17 @@ test('Shadow AI distinguishes a connected source with no data from an active che
   await expect(page.getByText('No checks are running', { exact: true })).toBeVisible()
   await expect(page.getByText(/No open findings/)).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Review sources' })).toHaveAttribute('href', '/discovery?view=sources')
+  pendingStep = 'apps'
+  await page.reload()
+  await expect(page.getByText(/Some steps still need a scan/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Coverage is incomplete' })).toBeVisible()
+  pendingStep = undefined
   synced = true
+  directoryFailed = true
+  await page.reload()
+  await expect(page.getByText(/Directory refresh failed/)).toBeVisible()
+  await expect(page.getByText(/No open findings/)).toHaveCount(0)
+  directoryFailed = false
   await page.reload()
   await expect(page.getByText('No open findings in active checks', { exact: true })).toBeVisible()
   await expect(page.getByText('This result covers 1 of 7 checks.', { exact: true })).toBeVisible()
@@ -357,7 +376,7 @@ test('Shadow AI distinguishes a connected source with no data from an active che
 test('Shadow AI separates overdue, failed, manual and unverified sources from current checks', async ({ page }) => {
   let legacy = false
   const success = '2026-01-02T08:30:00+05:30'
-  await page.route('**/api/v1/shadow-ai', (route) => route.fulfill({ json: {
+  await routeShadowAI(page, (route) => route.fulfill({ json: {
     findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
     coverage: {
       sourceKinds: ['entra', 'okta', 'proxy_logs'], observedKinds: ['entra', 'okta', 'proxy_logs'],
@@ -393,4 +412,96 @@ test('Shadow AI separates overdue, failed, manual and unverified sources from cu
   await page.goto('/shadow-ai')
   await expect(page.getByText(/Freshness unavailable/)).toBeVisible()
   await expect(page.getByText(/No open findings/)).toHaveCount(0)
+})
+
+test('Shadow AI keeps a draft through a failed poll, hides unverified coverage and clears results on access loss', async ({ page }) => {
+  await page.clock.install()
+  let status = 200
+  let showFinding = false
+  const finding = {
+    key: 'consent:demo', type: 'self_consent', title: 'Unapproved app consent', subject: 'Demo app',
+    status: 'open', severity: 'medium', confidence: 'confirmed', evidence: [], verdict: 'Review the consent.',
+    firstSeen: '2026-01-02T00:00:00Z', lastSeen: '2026-01-02T00:00:00Z',
+  }
+  await routeShadowAI(page, (route) => status !== 200
+    ? route.fulfill({ status, json: { detail: status === 403 ? 'Access denied' : 'Try later' } })
+    : route.fulfill({ json: {
+      findings: showFinding ? [finding] : [], resolved: [], map: { tools: [], teams: [], cells: {} },
+      coverage: {
+        sourceKinds: ['entra'], observedKinds: ['entra'], entra: true, blockedTools: 0,
+        sources: [{ id: 'work', kind: 'entra', name: 'Company directory', status: 'current' }],
+        current: { observedKinds: ['entra'], entra: true },
+      },
+    } }))
+  await page.goto('/shadow-ai')
+  const warning = page.getByText('Shadow AI could not refresh', { exact: true })
+  const active = page.getByRole('button', { name: /What it reads.*1 active/ })
+  const retry = page.getByRole('button', { name: 'Try again', exact: true })
+  const reason = page.getByLabel('Why it is expected')
+  await expect(page.getByRole('heading', { name: 'No open findings in active checks' })).toBeVisible()
+  status = 429
+  await page.clock.fastForward(60_000)
+  await expect(warning).toBeVisible()
+  await expect(page.locator('#fm-main').getByText(/No open findings|current scheduled data|Scheduled coverage/)).toHaveCount(0)
+  await expect(active).toHaveCount(0)
+
+  status = 200
+  showFinding = true
+  await retry.click()
+  await expect(active).toBeVisible()
+  await reason.fill('Approved for the pilot')
+  status = 429
+  await page.clock.fastForward(60_000)
+  await expect(warning).toBeVisible()
+  await expect(reason).toHaveValue('Approved for the pilot')
+  status = 200
+  await retry.click()
+  await expect(active).toBeVisible()
+  await expect(reason).toHaveValue('Approved for the pilot')
+
+  status = 403
+  await page.clock.fastForward(60_000)
+  await expect(page.getByRole('heading', { name: 'Shadow AI could not load' })).toBeVisible()
+  await expect(page.getByText('Unapproved app consent')).toHaveCount(0)
+  await expect(reason).toHaveCount(0)
+  await expect(active).toHaveCount(0)
+})
+
+test('Shadow AI reads and reviews in the selected organisation and updates the navigation count', async ({ page }) => {
+  // Grid fixtures save org-1. List it second so the default membership differs.
+  await page.route('**/api/v1/organizations', (route) => route.fulfill({ json: {
+    organizations: ['org-2', 'org-1'].map((id) => ({ id, name: id, slug: id, role: 'admin', owner_id: 'user-1' })),
+  } }))
+  let expected = false
+  const requests: string[] = []
+  await page.route(/\/api\/v1\/shadow-ai(?:[/?].*)?$/, (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    expect(url.searchParams.get('org_id')).toBe('org-1')
+    requests.push(request.method() + ' ' + url.pathname.split('/shadow-ai')[1])
+    if (url.pathname.endsWith('/findings/expected')) {
+      expect(request.postDataJSON()).toEqual({ key: 'consent:test', reason: 'Approved exception' })
+      expected = true
+      return route.fulfill({ json: { status: 'expected' } })
+    }
+    if (url.pathname.endsWith('/reading')) return route.fulfill({ json: { reading: null, modelConnected: false } })
+    return route.fulfill({ json: {
+      findings: [{
+        key: 'consent:test', type: 'self_consent', title: 'Test consent', subject: 'Test app',
+        status: expected ? 'expected' : 'open', severity: 'medium', confidence: 'confirmed', evidence: [],
+        verdict: 'Review the consent.', firstSeen: '2026-01-01T00:00:00Z', lastSeen: '2026-01-01T00:00:00Z',
+      }],
+      resolved: [], map: { tools: [], teams: [], cells: {} }, coverage: { sourceKinds: [], sources: [] },
+    } })
+  })
+  await page.goto('/shadow-ai')
+  const inventory = page.getByRole('navigation', { name: 'Inventory', exact: true })
+  await expect(inventory).toContainText(/Shadow AI\s*1/)
+  await expect(page.getByLabel('Organisation', { exact: true })).toHaveValue('org-1')
+  await page.getByLabel('Why it is expected').fill('Approved exception')
+  await page.getByRole('button', { name: 'Mark as expected', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Expected 1', exact: true })).toBeVisible()
+  await expect(inventory).toContainText(/Shadow AI\s*0/)
+  expect(requests).toContain('POST /findings/expected')
+  expect(requests.filter((path) => path === 'GET ')).toHaveLength(2)
 })

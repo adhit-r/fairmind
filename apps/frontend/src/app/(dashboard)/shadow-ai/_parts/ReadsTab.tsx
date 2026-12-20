@@ -1,6 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { Button as Action } from '@/components/ui/button'
+import { Pill } from '@/components/packs/parts'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
@@ -22,22 +26,22 @@ import { TYPE_LABEL, STANCE_LABEL, CHECKS, currentChecks, size, timestamp } from
 
 const STEP_LABEL = { apps: 'App discovery', sso: 'Single sign-on', mcp: 'MCP discovery' }
 
-const SOURCE_STATUS: Record<ShadowSource['status'], string> = {
-  current: 'On schedule',
-  stale: 'Stale',
-  failed: 'Last sync failed',
-  never: 'Never scanned',
-  snapshot: 'Manual snapshot',
-  report: 'Report only',
-  unknown: 'Sync time unknown',
-}
+const SOURCE_STATUS = {
+  current: ['On schedule', 'done'],
+  stale: ['Stale', 'warn'],
+  failed: ['Last sync failed', 'block'],
+  never: ['Never scanned', 'plain'],
+  snapshot: ['Manual snapshot', 'info'],
+  report: ['Report only', 'info'],
+  unknown: ['Sync time unknown', 'plain'],
+} as const
 
 export function SourceFreshness({ sources }: { sources?: ShadowSource[] }) {
   return (
     <section className="fm-card">
       <VStack gap={3}>
         <Heading level={2}>Source freshness</Heading>
-        <Text size="sm" color="secondary">
+        <Text size="sm" color="secondary" className="max-w-[70ch]">
           Only scheduled sources count toward active checks. A sync is stale 15 minutes after it was due.
           Uploads and device reports provide snapshots. A sync or check-in can succeed without seeing new activity.
           Laptop and browser reports expire after 30 days. Agent contact is stale after 3 days.
@@ -45,12 +49,14 @@ export function SourceFreshness({ sources }: { sources?: ShadowSource[] }) {
         {!sources ? <Text>Freshness is unavailable. Refresh to check again.</Text> : !sources.length ? (
           <Text>No sources connected yet.</Text>
         ) : sources.map((source) => {
-          const dot = source.status === 'current' ? 'live' : source.status === 'failed' ? 'failing' : source.status === 'stale' ? 'overdue' : ''
+          const [label, tone] = SOURCE_STATUS[source.status] ?? SOURCE_STATUS.unknown
           return (
             <div key={source.id} className="sh-source">
               <div>
                 <strong>{source.name}</strong>
-                <span><i className={`dv-dot ${dot}`} aria-hidden="true" />{SOURCE_STATUS[source.status]}</span>
+                <span><Pill tone={tone} dot>{label}</Pill></span>
+                {source.pendingStep && <span>{STEP_LABEL[source.pendingStep]} needs its first sync</span>}
+                {source.directoryFailed && <span>Directory read failed</span>}
                 {source.disabledStep && <span>{STEP_LABEL[source.disabledStep]} is off</span>}
               </div>
               <div>
@@ -69,7 +75,7 @@ export function SourceFreshness({ sources }: { sources?: ShadowSource[] }) {
             </div>
           )
         })}
-        <HStack><Button variant="secondary" label="Manage sources" href="/discovery?view=sources" /></HStack>
+        <HStack><Action asChild variant="outline" size="sm"><Link href="/discovery?view=sources">Manage sources</Link></Action></HStack>
       </VStack>
     </section>
   )
@@ -150,23 +156,24 @@ function Refs({ cites, evidence }: { cites: number[]; evidence: Reading['evidenc
 
 /** FairMind's reading: written by the organisation's own model, kept until the evidence changes. */
 export function ReadingCard({ subjectKey, onUseNudge }: { subjectKey: string; onUseNudge?: (text: string) => void }) {
+  const orgId = useOrgId()
   const [state, setState] = useState<{ reading: Reading | null; modelConnected: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let cancelled = false
-    getReading(subjectKey)
+    getReading(subjectKey, orgId)
       .then((r) => !cancelled && setState(r))
       .catch((e) => !cancelled && setError(e instanceof Error ? e.message : 'Could not load the reading'))
     return () => {
       cancelled = true
     }
-  }, [subjectKey])
+  }, [orgId, subjectKey])
   async function write() {
     setBusy(true)
     setError(null)
     try {
-      setState(await writeReading(subjectKey))
+      setState(await writeReading(subjectKey, orgId))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'FairMind could not read it')
     } finally {
@@ -303,7 +310,7 @@ export function CoverageStrip({ kinds, browsers }: { kinds: string[]; browsers: 
         </Text>
       )}
       <span className="sh-strip-end">
-        <Button size="sm" variant="ghost" label="Sources" href="/discovery?view=sources" />
+        <Action asChild size="sm" variant="outline"><Link href="/discovery?view=sources">Sources</Link></Action>
       </span>
     </div>
   )
