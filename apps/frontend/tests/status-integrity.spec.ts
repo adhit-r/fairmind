@@ -338,6 +338,8 @@ test('Shadow AI distinguishes a connected source with no data from an active che
     findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
     coverage: {
       sourceKinds: ['entra'], observedKinds: synced ? ['entra'] : [], entra: synced,
+      sources: [{ id: 'work', kind: 'entra', name: 'Company directory', status: synced ? 'current' : 'never' }],
+      current: { observedKinds: synced ? ['entra'] : [], entra: synced },
       proxyLogs: false, gateway: false, okta: false, mcpRegistry: false, people: 0,
       approvedTools: 0, blockedTools: 0, ssoTools: 0, laptops: 0, seatLists: [],
     },
@@ -345,9 +347,50 @@ test('Shadow AI distinguishes a connected source with no data from an active che
   await page.goto('/shadow-ai')
   await expect(page.getByText('No checks are running', { exact: true })).toBeVisible()
   await expect(page.getByText(/No open findings/)).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Review sources' })).toHaveAttribute('href', '/discovery/connect')
+  await expect(page.getByRole('link', { name: 'Review sources' })).toHaveAttribute('href', '/discovery?view=sources')
   synced = true
   await page.reload()
   await expect(page.getByText('No open findings in active checks', { exact: true })).toBeVisible()
   await expect(page.getByText('This result covers 1 of 7 checks.', { exact: true })).toBeVisible()
+})
+
+test('Shadow AI separates overdue, failed, manual and unverified sources from current checks', async ({ page }) => {
+  let legacy = false
+  const success = '2026-01-02T08:30:00+05:30'
+  await page.route('**/api/v1/shadow-ai', (route) => route.fulfill({ json: {
+    findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
+    coverage: {
+      sourceKinds: ['entra', 'okta', 'proxy_logs'], observedKinds: ['entra', 'okta', 'proxy_logs'],
+      entra: true, okta: true, proxyLogs: true, people: 2, ssoTools: 1, seatLists: [], laptops: 0,
+      ...(!legacy && {
+        sources: [
+          { id: '1', kind: 'entra', name: 'Company directory', status: 'stale', lastSyncedAt: success, nextSyncAt: '2026-01-02T04:00:00Z' },
+          { id: '2', kind: 'okta', name: 'SSO', status: 'failed', lastSyncedAt: success, lastAttemptAt: '2026-01-02T05:00:00Z' },
+          { id: '3', kind: 'proxy_logs', name: 'Proxy export', status: 'snapshot', lastObservedAt: success },
+        ],
+        current: { observedKinds: [], entra: false, okta: false, proxyLogs: false, people: 0 },
+      }),
+    },
+  } }))
+  await page.goto('/shadow-ai')
+  await expect(page.getByText('Coverage is incomplete', { exact: true })).toBeVisible()
+  await expect(page.getByText(/No open findings/)).toHaveCount(0)
+  await expect(page.getByText(/1 stale .*1 failed/)).toBeVisible()
+  await page.getByRole('button', { name: 'Check source freshness' }).click()
+  await expect(page.getByText('Stale', { exact: true })).toBeVisible()
+  await expect(page.getByText('Last sync failed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Manual snapshot', { exact: true })).toBeVisible()
+  await expect(page.getByText('Last successful sync 2026-01-02 03:00:00 UTC')).toHaveCount(2)
+  await expect(page.getByText('Last observation 2026-01-02 03:00:00 UTC')).toBeVisible()
+  await expect(page.getByText('Last attempt 2026-01-02 05:00:00 UTC')).toBeVisible()
+  await expect(page.getByText('Next sync due 2026-01-02 04:00:00 UTC')).toBeVisible()
+  await expect(page.getByText('Running on scheduled data.')).toHaveCount(0)
+  await expect(page.getByText(/Stored evidence only/).first()).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Manage sources', exact: true })).toHaveAttribute('href', '/discovery?view=sources')
+  await page.getByRole('button', { name: 'No longer seen' }).click()
+  await expect(page.getByText(/Expired or missing data/)).toBeVisible()
+  legacy = true
+  await page.goto('/shadow-ai')
+  await expect(page.getByText(/Freshness unavailable/)).toBeVisible()
+  await expect(page.getByText(/No open findings/)).toHaveCount(0)
 })

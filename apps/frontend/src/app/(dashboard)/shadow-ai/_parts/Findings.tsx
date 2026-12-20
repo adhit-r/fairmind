@@ -18,7 +18,7 @@ import {
   type ShadowAI,
 } from '@/astryx/data/review'
 import { ReadingCard, PersonTools } from './ReadsTab'
-import { TYPE_LABEL, TYPES, SEV_LABEL, CONF, STANCE_LABEL, nudgeText, size } from './shared'
+import { TYPE_LABEL, TYPES, SEV_LABEL, CONF, STANCE_LABEL, nudgeText, size, timestamp } from './shared'
 
 function Scale({ value }: { value: Finding['confidence'] }) {
   return (
@@ -202,8 +202,10 @@ export function FindingPanel({ f, onChanged }: { f: Finding; onChanged: () => Pr
               )}
             </HStack>
             <Text size="sm" color="secondary">
-              First seen {ago(f.firstSeen)} · last seen {ago(f.lastSeen)}
-              {f.nudgedAt ? ` · nudged ${ago(f.nudgedAt)}` : ''}
+              First seen {timestamp(f.firstSeen)} · Last seen {timestamp(f.lastSeen)}
+              <br />
+              Last reviewed {f.reviewedAt || f.status === 'expected' ? timestamp(f.reviewedAt) : 'No review recorded'}
+              {f.nudgedAt ? ` · Nudged ${timestamp(f.nudgedAt)}` : ''}
             </Text>
           </VStack>
           <VStack gap={1}>

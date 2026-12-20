@@ -171,6 +171,36 @@ export interface Finding {
   firstSeen: string
   lastSeen: string
   nudgedAt: string | null
+  reviewedAt?: string | null
+}
+
+export interface ShadowSource {
+  id: string
+  name: string
+  kind: string
+  status: 'current' | 'never' | 'stale' | 'failed' | 'snapshot' | 'report' | 'unknown'
+  lastSyncedAt: string | null
+  lastAttemptAt: string | null
+  lastObservedAt: string | null
+  nextSyncAt: string | null
+  lastContactAt?: string | null
+  lastFactsAt?: string | null
+  factsStale?: boolean
+  disabledStep?: 'apps' | 'sso' | 'mcp'
+}
+
+interface ShadowInputs {
+  proxyLogs: boolean
+  okta: boolean
+  entra: boolean
+  gateway: boolean
+  mcpRegistry: boolean
+  people: number
+  seatLists: string[]
+  laptops: number
+  observedKinds?: string[]
+  laptopScript?: boolean
+  browsers?: number
 }
 
 export type Stance = 'approved' | 'limited' | 'not_allowed' | 'not_reviewed'
@@ -185,7 +215,14 @@ export interface ShadowAI {
     teams: string[]
     cells: Record<string, Record<string, { company: number; personal: number; unapproved: number }>>
   }
-  coverage: { proxyLogs: boolean; okta: boolean; entra: boolean; gateway: boolean; mcpRegistry: boolean; people: number; approvedTools: number; ssoTools: number; seatLists: string[]; laptops: number; sourceKinds: string[]; observedKinds?: string[]; blockedTools?: number; laptopScript?: boolean; browsers?: number }
+  coverage: ShadowInputs & {
+    approvedTools: number
+    ssoTools: number
+    blockedTools?: number
+    sourceKinds: string[]
+    sources?: ShadowSource[]
+    current?: ShadowInputs
+  }
 }
 
 export interface ToolStance {

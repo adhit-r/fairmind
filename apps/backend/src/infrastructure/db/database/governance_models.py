@@ -4175,6 +4175,7 @@ class GovernanceDiscoveredAsset(Base):
     status = Column(String, nullable=False, default="new")  # new | promoted | ignored
     system_id = Column(String, nullable=True)
     discovered_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
+    observed_at = Column(String, nullable=True)  # Only a source read can advance this.
     updated_at = Column(String, nullable=False, default=lambda: _utc_now().isoformat())
 
     __table_args__ = (
@@ -4305,6 +4306,7 @@ class GovernanceShadowState(Base):
     first_seen = Column(String, nullable=False)
     last_seen = Column(String, nullable=False)
     nudged_at = Column(String, nullable=True)
+    reviewed_at = Column(String, nullable=True)
     updated_by = Column(String, nullable=True)
     updated_at = Column(String, nullable=False)
 

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
@@ -314,6 +314,191 @@ def test_shadow_dates_follow_source_observations_and_ignore_reads(env):
         db.commit()
     assert read_dates() == (seen, refreshed, read, refreshed)
     assert read_dates() == (seen, refreshed, read, refreshed)
+
+
+@pytest.fixture
+def coverage_clock(monkeypatch):
+    class Clock(datetime):
+        instant = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    for module in (shadow_ai, integrations, laptop_reports, browser_reports, agent):
+        monkeypatch.setattr(module, "datetime", Clock)
+    return Clock
+
+
+def test_shadow_scheduled_coverage_keeps_findings_through_failure_and_recovery(env, coverage_clock, monkeypatch):
+    c, factory, _ = env
+    shadow = "/api/v1/shadow-ai"
+    iid = _integration(c, "litellm", schedule_minutes=60, base_url="https://private.example.com")
+    sync = f"/api/v1/integrations/{iid}/sync"
+    failing = False
+
+    async def read(config, token):
+        if failing:
+            raise HTTPException(502, "private vendor details")
+        return []
+
+    monkeypatch.setitem(integrations._CONNECTORS, "litellm", read)
+
+    def check(status):
+        body = c.get(shadow).json()
+        coverage = body["coverage"]
+        [source] = coverage["sources"]
+        assert source["status"] == status and source["id"] == iid
+        assert coverage["current"]["gateway"] is (status == "current")
+        assert "private" not in json.dumps(coverage)
+        return source, body["findings"]
+
+    assert check("never")[0]["lastSyncedAt"] is None
+    first = coverage_clock.instant
+    assert c.post(sync).json()["found"] == 0
+    source, _ = check("current")
+    assert source["lastObservedAt"] is None
+    assert source["nextSyncAt"] == (first + timedelta(hours=1)).isoformat()
+    _asset(factory, iid, "litellm", "service:deepseek", "DeepSeek", "ai_service", {}, minutes_ago=200)
+    assert c.put(f"{shadow}/tools/deepseek", json={"status": "not_allowed"}).status_code == 200
+    coverage_clock.instant += timedelta(minutes=75)
+    source, [finding] = check("current")
+    seen = source["lastObservedAt"]
+    assert finding["key"] == "not_allowed:deepseek" and finding["lastSeen"] == seen < first.isoformat()
+    coverage_clock.instant += timedelta(seconds=1)
+    check("stale")
+    failing = True
+    assert c.post(sync).status_code == 502
+    source, [finding] = check("failed")
+    assert source["lastSyncedAt"] == first.isoformat()
+    assert source["lastAttemptAt"] == coverage_clock.instant.isoformat()
+    assert finding["lastSeen"] == seen
+    failing = False
+    coverage_clock.instant += timedelta(minutes=1)
+    assert c.post(sync).status_code == 200
+    source, [finding] = check("current")
+    assert source["lastSyncedAt"] == coverage_clock.instant.isoformat()
+    assert source["lastObservedAt"] == finding["lastSeen"] == seen
+
+
+def test_shadow_coverage_filters_directory_facts_per_connection_and_org(env, coverage_clock, monkeypatch):
+    c, factory, _ = env
+    scheduled = _integration(c, "okta", domain="scheduled.example.com", schedule_minutes=60)
+    manual = _integration(c, "okta", domain="manual.example.com")
+    foreign = _integration(c, "github")
+    with factory() as db:
+        db.execute(text("UPDATE governance_integrations SET org_id='other' WHERE id=:id"), {"id": foreign})
+        db.commit()
+
+    async def no_apps(config, token):
+        return []
+
+    async def people(config, token):
+        if config["domain"] == "scheduled.example.com" and unavailable:
+            raise TimeoutError()
+        return {"people": {"user@" + config["domain"]: {"team": "Ops"}}}
+
+    monkeypatch.setitem(integrations._CONNECTORS, "okta", no_apps)
+    monkeypatch.setitem(integrations._FACTS, "okta", people)
+    unavailable = False
+    sync = f"/api/v1/integrations/{scheduled}/sync"
+    assert c.post(sync).status_code == 200
+    coverage_clock.instant += timedelta(hours=2)
+    unavailable = True  # The apps read succeeds, but the previous directory is retained.
+    assert c.post(sync).status_code == 200
+    assert c.post(f"/api/v1/integrations/{manual}/sync").status_code == 200
+    coverage = c.get("/api/v1/shadow-ai").json()["coverage"]
+    assert {s["id"]: s["status"] for s in coverage["sources"]} == {scheduled: "current", manual: "snapshot"}
+    assert coverage["sourceKinds"] == coverage["current"]["observedKinds"] == ["okta"]
+    assert coverage["people"] == 2 and coverage["current"]["people"] == 0
+    assert next(s for s in coverage["sources"] if s["id"] == scheduled)["factsStale"] is True
+    unavailable = False
+    assert c.post(sync).status_code == 200
+    assert c.get("/api/v1/shadow-ai").json()["coverage"]["current"]["people"] == 1
+
+
+def test_shadow_coverage_separates_report_contacts_from_observations(env, coverage_clock):
+    c, _, _ = env
+    shadow = "/api/v1/shadow-ai"
+
+    def reports():
+        coverage = c.get(shadow).json()["coverage"]
+        assert coverage["current"]["observedKinds"] == []
+        assert all(s["lastSyncedAt"] is None and s["nextSyncAt"] is None for s in coverage["sources"])
+        return {s["kind"]: s for s in coverage["sources"]}
+
+    assert c.put(f"{shadow}/laptop-script", json={"domains": "example.com"}).status_code == 200
+    script = c.post(f"{shadow}/laptop-script/token").json()["token"]
+    browser = c.post(f"{shadow}/browser-extension/token").json()["token"]
+    assert reports()["browser_extension"]["status"] == "never"
+    report = {"serial": "LT1", "apps": [{"name": "Cursor", "bundle_id": "com.todesktop.230313mzl4w4u92"}]}
+    assert c.post("/api/v1/public/laptop-report", json=report, headers={"Authorization": f"Bearer {script}"}).status_code == 200
+    uploaded = coverage_clock.instant.isoformat()
+    coverage_clock.instant += timedelta(days=1)
+    visit = {"token": browser, "person": "a@example.com", "browser": "chrome", "sites": [{"site": "chatgpt", "class": "unknown"}]}
+    assert c.post("/api/v1/public/browser-report", json=visit).status_code == 200
+    assert c.put(f"{shadow}/agent").status_code == 200
+    secret = c.post(f"{shadow}/agent/secret").json()["secret"]
+    node = c.post("/api/v1/public/osquery/enroll", json={"enroll_secret": secret}).json()["node_key"]
+    sources = reports()
+    assert {s["status"] for s in sources.values()} == {"report"}
+    assert sources["laptop_script"]["lastObservedAt"] == uploaded
+    assert sources["browser_extension"]["lastObservedAt"] == coverage_clock.instant.isoformat()
+    coverage_clock.instant += timedelta(days=4)
+    assert reports()["osquery_agent"]["status"] == "stale"
+    assert c.post("/api/v1/public/osquery/config", json={"node_key": node}).json()["node_invalid"] is False
+    heartbeat = reports()["osquery_agent"]
+    assert heartbeat["status"] == "report" and heartbeat["lastContactAt"] == coverage_clock.instant.isoformat()
+    assert heartbeat["lastObservedAt"] is None
+    coverage_clock.instant += timedelta(days=27)
+    sources = reports()
+    assert sources["laptop_script"]["status"] == sources["browser_extension"]["status"] == "stale"
+    assert sources["laptop_script"]["lastContactAt"] == uploaded
+
+
+def test_shadow_coverage_excludes_disabled_steps_and_empty_registry(env, coverage_clock):
+    c, factory, _ = env
+    entra = _integration(c, "entra", disabled_steps=["apps"], schedule_minutes=60)
+    _integration(c, "github", disabled_steps=["mcp"], schedule_minutes=60)
+    _integration(c, "mcp_registry", schedule_minutes=60)
+    _facts(factory, entra, "entra", {"user@example.com": {"team": "Ops"}}, [])
+    with factory() as db:
+        db.execute(text("UPDATE governance_integrations SET last_synced_at=:now"), {"now": coverage_clock.instant.isoformat()})
+        db.commit()
+    inputs = c.get("/api/v1/shadow-ai").json()["coverage"]["current"]
+    assert inputs["people"] == 1 and not inputs["entra"] and not inputs["mcpRegistry"]
+    assert "github" not in inputs["observedKinds"]
+    assert c.patch(f"/api/v1/integrations/{entra}", json={"disabled_steps": ["people"]}).status_code == 200
+    assert c.get("/api/v1/shadow-ai").json()["coverage"]["current"]["people"] == 0
+
+
+def test_shadow_asset_review_and_an_unrelated_sync_never_advance_a_sighting(env, coverage_clock):
+    c, _, _ = env
+    iid = _integration(c, "proxy_logs")
+    assert c.put("/api/v1/shadow-ai/tools/deepseek", json={"status": "not_allowed"}).status_code == 200
+
+    def upload(host):
+        coverage_clock.instant += timedelta(hours=1)
+        response = c.post(f"/api/v1/integrations/{iid}/upload", json={"text": f"user,url\nuser,https://{host}/\n"})
+        assert response.status_code == 200
+        return response.json()["at"]
+
+    def finding():
+        return c.get("/api/v1/shadow-ai").json()["findings"][0]
+
+    first = upload("deepseek.com")
+    assert finding()["firstSeen"] == first
+    second = upload("deepseek.com")
+    assert finding()["lastSeen"] == second
+    asset = c.get("/api/v1/integrations/discovered").json()[0]
+    coverage_clock.instant += timedelta(minutes=10)
+    assert c.post(f"/api/v1/integrations/discovered/{asset['id']}/ignore").status_code == 200
+    assert finding()["lastSeen"] == second
+    upload("chatgpt.com")
+    assert finding()["lastSeen"] == second
+    third = upload("deepseek.com")
+    assert finding()["lastSeen"] == third
+    assert finding()["firstSeen"] == first
 
 
 def test_shadow_ai_checks(env, monkeypatch):
@@ -871,3 +1056,43 @@ def test_browser_extension_reports_accounts(env):
     assert st["banner"] is True and st["browsers"] == 2 and st["hasToken"] is True
     assert c.post("/api/v1/shadow-ai/browser-extension/token").json()["token"] != token
     assert post(report).status_code == 401  # the old token stops working
+
+
+def test_shadow_review_date_tracks_only_expected_and_reopen(env, monkeypatch):
+    from config.settings import settings
+
+    c, factory, _ = env
+    shadow = "/api/v1/shadow-ai"
+    okta = _integration(c, "okta", domain="acme.okta.com")
+    logs = _integration(c, "proxy_logs")
+    _asset(factory, okta, "okta", "okta:1", "ChatGPT Enterprise", "ai_service",
+           {"service": "ChatGPT", "sso_users": ["alice@acme.com"], "distinct_users_30_days": 1})
+    aid = _asset(factory, logs, "proxy_logs", "service:chatgpt", "ChatGPT", "ai_service",
+                 {"hosts": ["chatgpt.com"], "requests_by_user": {"bob@acme.com": 7}}, minutes_ago=200)
+    with factory() as db:
+        seen = db.execute(text("SELECT updated_at FROM governance_discovered_assets WHERE id=:id"), {"id": aid}).scalar()
+    assert c.put(f"{shadow}/tools/chatgpt", json={"status": "approved", "sso_required": True}).status_code == 200
+    key = "personal:chatgpt:bob@acme.com"
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(shadow_ai, "_now", lambda: now.isoformat())
+    monkeypatch.setattr(settings, "resend_api_key", "test-key", raising=False)
+
+    def read_finding():
+        finding = next(f for f in c.get(shadow).json()["findings"] if f["key"] == key)
+        assert finding["firstSeen"] == finding["lastSeen"] == seen
+        return finding
+
+    assert read_finding()["reviewedAt"] is None
+    now += timedelta(minutes=1)
+    assert c.post(f"{shadow}/findings/expected", json={"key": key, "reason": "Approved exception"}).status_code == 200
+    marked = now.isoformat()
+    now += timedelta(minutes=1)
+    assert read_finding()["reviewedAt"] == marked
+    assert c.post(f"{shadow}/findings/reopen", json={"key": key}).status_code == 200
+    reopened = now.isoformat()
+    now += timedelta(minutes=1)
+    assert read_finding()["reviewedAt"] == reopened
+    assert c.post(f"{shadow}/findings/nudge", json={"key": key, "message": "Use SSO"}).status_code == 200
+    nudged = read_finding()
+    assert nudged["nudgedAt"] == now.isoformat()
+    assert nudged["reviewedAt"] == reopened

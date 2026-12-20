@@ -677,7 +677,7 @@ def _upsert(db: Session, org: str, integration_id: str, kind: str, found: List[D
             db.execute(
                 text(
                     "UPDATE governance_discovered_assets SET name = :name, kind = :kind, metadata_json = :meta, "
-                    "suggested_tier = :tier, suggested_stage = :stage, updated_at = :now WHERE id = :id"
+                    "suggested_tier = :tier, suggested_stage = :stage, updated_at = :now, observed_at = :now WHERE id = :id"
                 ),
                 {
                     "id": existing[0],
@@ -694,8 +694,8 @@ def _upsert(db: Session, org: str, integration_id: str, kind: str, found: List[D
             db.execute(
                 text(
                     "INSERT INTO governance_discovered_assets (id, org_id, integration_id, source, external_id, name, kind, "
-                    "metadata_json, suggested_tier, suggested_stage, status, discovered_at, updated_at) VALUES "
-                    "(:id, :org, :iid, :source, :ext, :name, :kind, :meta, :tier, :stage, 'new', :now, :now)"
+                    "metadata_json, suggested_tier, suggested_stage, status, discovered_at, updated_at, observed_at) VALUES "
+                    "(:id, :org, :iid, :source, :ext, :name, :kind, :meta, :tier, :stage, 'new', :now, :now, :now)"
                 ),
                 {
                     "id": str(uuid.uuid4()),

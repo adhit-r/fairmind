@@ -3,7 +3,7 @@
 import '@/astryx/pages/discovery.css'
 import '@/astryx/pages/shadow-ai.css'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -11,14 +11,14 @@ import { VStack } from '@astryxdesign/core/Layout'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import { ago } from '@/astryx/data/discovery'
+import { pollWhileVisible } from '@/lib/poll'
 import { useShadowAI, type FindingType } from '@/astryx/data/review'
 import { Tiles, UsageMap, FindingList, FindingPanel } from './_parts/Findings'
 import { LaptopsTab } from './_parts/LaptopsTab'
-import { ReadsTab, StoryCards, CoverageStrip } from './_parts/ReadsTab'
+import { ReadsTab, SourceFreshness, StoryCards, CoverageStrip } from './_parts/ReadsTab'
 import { ToolsTab } from './_parts/ToolsTab'
 import { UnknownAppsTab } from './_parts/UnknownAppsTab'
-import { CHECKS } from './_parts/shared'
+import { CHECKS, currentChecks, timestamp } from './_parts/shared'
 
 function ShadowView() {
   const router = useRouter()
@@ -35,8 +35,23 @@ function ShadowView() {
   const picked = params.get('f')
   const selected = list.find((f) => f.key === picked) ?? list[0] ?? null
   const go = (tab: string, f?: string) => router.replace(`/shadow-ai${tab === 'open' ? '' : `?view=${tab}`}${f ? `${tab === 'open' ? '?' : '&'}f=${encodeURIComponent(f)}` : ''}`)
-  const off = data ? CHECKS.filter((c) => !c.on(data.coverage)).length : 0
-  const active = CHECKS.length - off
+  useEffect(() => pollWhileVisible(refresh, 60_000), [refresh])
+  const active = data ? currentChecks(data.coverage).length : 0
+  const off = data ? CHECKS.length - active : 0
+  const sources = data?.coverage.sources
+  const stale = sources?.filter((s) => s.status === 'stale' || s.factsStale).length ?? 0
+  const failed = sources?.filter((s) => s.status === 'failed').length ?? 0
+  const never = sources?.filter((s) => s.status === 'never').length ?? 0
+  const sourceHref = data?.coverage.sourceKinds?.length ? '/discovery?view=sources' : '/discovery/connect'
+  const freshness = [
+    stale && `${stale} stale`,
+    failed && `${failed} failed`,
+    never && `${never} never scanned`,
+    sources?.some((s) => s.status === 'snapshot' || s.status === 'report') && 'Snapshot data available',
+    sources?.some((s) => s.disabledStep) && 'Some steps are off',
+    (!sources || !data?.coverage.current || sources.some((s) => s.status === 'unknown')) && 'Freshness unavailable',
+  ].filter(Boolean).join(' · ')
+  const firstSyncPending = sources?.length === never && active === 0
   const filtering = view === 'open' && open.length > 0 && list.length === 0
 
   return (
@@ -46,13 +61,13 @@ function ShadowView() {
           <Heading level={1}>Shadow AI</Heading>
           <Text color="secondary">AI used outside what you approved, worked out by comparing your connected sources with each other. It never reads prompts or file contents.</Text>
         </VStack>
-        {data && <CoverageStrip kinds={data.coverage.observedKinds ?? data.coverage.sourceKinds ?? []} browsers={data.coverage.browsers ?? 0} />}
+        {data && !error && <CoverageStrip kinds={data.coverage.current?.observedKinds ?? []} browsers={data.coverage.current?.browsers ?? 0} />}
         <TabList value={view} onChange={(t) => go(t)} hasDivider aria-label="Shadow AI view">
           <Tab value="open" label={`Open${open.length ? ` ${open.length}` : ''}`} />
           <Tab value="expected" label={`Expected${expected.length ? ` ${expected.length}` : ''}`} />
           <Tab value="laptops" label={`Laptops${data?.coverage.laptops ? ` ${data.coverage.laptops}` : ''}`} />
           <Tab value="unknown" label={`Unknown apps${data?.unknownApps ? ` ${data.unknownApps}` : ''}`} />
-          <Tab value="resolved" label="Resolved" />
+          <Tab value="resolved" label="No longer seen" />
           <Tab value="tools" label="Approved tools" />
           <Tab value="reads" label={`What it reads${off ? ` · ${off} off` : ''}`} />
         </TabList>
@@ -67,22 +82,25 @@ function ShadowView() {
         ) : view === 'tools' ? (
           <ToolsTab onSaved={() => void refresh()} />
         ) : view === 'reads' ? (
-          <ReadsTab coverage={data.coverage} />
+          <>
+            <SourceFreshness sources={sources} />
+            <ReadsTab coverage={data.coverage} />
+          </>
         ) : view === 'resolved' ? (
           <section className="fm-card">
             <VStack gap={2}>
-              <Heading level={2}>Resolved</Heading>
+              <Heading level={2}>No longer seen</Heading>
               <Text size="sm" color="secondary">
-                Findings that stopped showing up in your sources.
+                These findings stopped appearing in your sources. Expired or missing data can also cause this. Check source freshness before closing a review.
               </Text>
-              {data.resolved.length === 0 && <Text color="secondary">Nothing resolved yet.</Text>}
+              {data.resolved.length === 0 && <Text color="secondary">No findings have stopped appearing yet.</Text>}
               {data.resolved.map((r) => (
                 <div key={r.key} className="dv-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto' }}>
                   <span className="nm" style={{ overflowWrap: 'anywhere' }}>
                     {r.key.split(':').slice(1).join(':')}
                   </span>
                   <Text size="sm" color="secondary">
-                    last seen {ago(r.lastSeen)}
+                    Last seen {timestamp(r.lastSeen)}
                   </Text>
                 </div>
               ))}
@@ -90,12 +108,12 @@ function ShadowView() {
           </section>
         ) : (
           <>
-            {view === 'open' && off > 0 && (
+            {(freshness || off > 0) && (
               <Banner
-                status="info"
-                title={`${off} of ${CHECKS.length} checks are not running yet`}
-                description="See which source data and tool settings each check needs."
-                endContent={<Button size="sm" variant="secondary" label="See what it needs" onClick={() => go('reads')} />}
+                status={stale || failed ? 'warning' : 'info'}
+                title={`${active} of ${CHECKS.length} checks have current scheduled data`}
+                description={freshness ? `${freshness}. Findings can include older evidence.` : 'See which source data and tool settings each check needs.'}
+                endContent={<Button size="sm" variant="secondary" label="Check source freshness" onClick={() => go('reads')} />}
               />
             )}
             {view === 'open' && <Tiles findings={open} type={type} onType={setType} />}
@@ -109,11 +127,17 @@ function ShadowView() {
               />
             ) : list.length === 0 && view === 'expected' ? (
               <EmptyState title="Nothing marked as expected" description="Findings you mark as expected, with the reason, appear here." />
+            ) : list.length === 0 && freshness && !firstSyncPending ? (
+              <EmptyState
+                title="Coverage is incomplete"
+                description="An empty queue cannot rule out activity. Check the last successful sync and update any missing data."
+                actions={<Button label="Review sources" href={sourceHref} />}
+              />
             ) : list.length === 0 && active === 0 ? (
               <EmptyState
                 title="No checks are running"
                 description="Connect and sync the required sources before reviewing findings."
-                actions={<Button label="Review sources" href="/discovery/connect" />}
+                actions={<Button label="Review sources" href={sourceHref} />}
               />
             ) : list.length === 0 ? (
               <EmptyState title="No open findings in active checks" description={`This result covers ${active} of ${CHECKS.length} checks.`} />
