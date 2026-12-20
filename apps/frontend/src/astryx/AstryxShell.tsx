@@ -219,16 +219,14 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? '/dashboard'
   const router = useRouter()
   const queue = useCandidateQueue()
-  const shadow = useShadowResults()
+  const shadow = useShadowResults(pathname === '/shadow-ai')
   const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length, shadow)
   const previousPath = useRef(pathname)
   const refreshQueue = queue.refresh
-  const refreshShadow = shadow.refresh
   useEffect(() => {
     if (pathname === '/discovery' && previousPath.current !== pathname) refreshQueue()
-    if (pathname === '/shadow-ai' && previousPath.current !== pathname) void refreshShadow()
     previousPath.current = pathname
-  }, [pathname, refreshQueue, refreshShadow])
+  }, [pathname, refreshQueue])
   const { systems } = useSystemContext()
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const [isPaletteOpen, setPaletteOpen] = useState(false)

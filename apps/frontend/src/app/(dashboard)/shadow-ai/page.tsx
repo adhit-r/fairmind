@@ -36,7 +36,12 @@ function ShadowView() {
   const storyKeys = view === 'open' ? data?.stories?.find((s) => s.key === story)?.findingKeys : undefined
   const list = view === 'expected' ? expected : open.filter((f) => (!type || f.type === type) && (!storyKeys || storyKeys.includes(f.key)))
   const picked = params.get('f')
-  const selected = list.find((f) => f.key === picked) ?? list[0] ?? null
+  // Keep the implicit selection when a poll moves a more urgent finding
+  // ahead of it. Changing the panel key would discard the reviewer's draft.
+  const [lastSelected, setLastSelected] = useState<string | null>(null)
+  const selected = list.find((f) => f.key === picked) ?? list.find((f) => f.key === lastSelected) ?? list[0] ?? null
+  const selectedKey = selected?.key ?? null
+  if (lastSelected !== selectedKey) setLastSelected(selectedKey)
   const go = (tab: string, f?: string) => router.replace(`/shadow-ai${tab === 'open' ? '' : `?view=${tab}`}${f ? `${tab === 'open' ? '?' : '&'}f=${encodeURIComponent(f)}` : ''}`)
   useEffect(() => pollWhileVisible(refresh, 60_000), [refresh])
   const active = data ? currentChecks(data.coverage).length : 0
@@ -156,7 +161,7 @@ function ShadowView() {
               <EmptyState title="No open findings in active checks" description={`This result covers ${active} of ${CHECKS.length} checks.`} />
             ) : (
               <div className="dv-split">
-                <FindingList findings={list} selected={selected?.key ?? null} onPick={(k) => go(view, k)} />
+                <FindingList findings={list} selected={selectedKey} onPick={(k) => go(view, k)} />
                 {selected && <FindingPanel key={selected.key} f={selected} onChanged={refresh} />}
               </div>
             )}

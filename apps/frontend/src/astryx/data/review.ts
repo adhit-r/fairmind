@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { apiClient, type ApiResponse } from '@/lib/api/api-client'
 import { useOrgResource, withOrg } from '@/lib/api/hooks/usePacks'
@@ -248,13 +248,17 @@ export function useShadowAI() {
   return results
 }
 
-export function useShadowResults() {
+export function useShadowResults(onPage: boolean) {
   const { selectedOrg, isLoading } = useOrg()
   const orgId = selectedOrg?.id
-  const [state, setState] = useState<{ orgId: string; data: ShadowAI | null; error: string | null } | null>(null)
+  // A navigation count can be hours old. Require a new read on entry, while
+  // keeping same-page results (and unsaved notes) mounted during polls.
+  const scope = useMemo(() => ({ orgId, onPage }), [orgId, onPage])
+  const active = useRef(scope)
+  const [state, setState] = useState<{ scope: typeof scope; data: ShadowAI | null; error: string | null } | null>(null)
   const latest = useRef<Promise<ApiResponse<ShadowAI>> | null>(null)
   const refresh = useCallback(async () => {
-    if (!orgId) return
+    if (!orgId || active.current !== scope) return
     // A slow poll must not overwrite a later read after a review.
     const request = apiClient.get<ShadowAI>(withOrg(S, orgId))
     latest.current = request
@@ -266,22 +270,23 @@ export function useShadowResults() {
     }
     if (request !== latest.current) return
     if (result.success && result.data) {
-      setState({ orgId, data: result.data, error: null })
+      setState({ scope, data: result.data, error: null })
     } else {
       const lostAccess = [401, 403, 404].includes(result.apiError?.status ?? 0)
       setState((previous) => ({
-        orgId,
-        data: previous?.orgId === orgId && !lostAccess ? previous.data : null,
+        scope,
+        data: previous?.scope === scope && !lostAccess ? previous.data : null,
         error: result.error || 'Could not load Shadow AI',
       }))
     }
-  }, [orgId])
+  }, [orgId, scope])
   useEffect(() => {
+    active.current = scope
     void refresh()
     return () => { latest.current = null }
-  }, [refresh])
+  }, [refresh, scope])
   if (!orgId) return { data: null, loading: isLoading, error: isLoading ? null : 'Choose an organisation to review Shadow AI.', refresh }
-  if (state?.orgId !== orgId) return { data: null, loading: true, error: null, refresh }
+  if (state?.scope !== scope) return { data: null, loading: true, error: null, refresh }
   return { data: state.data, loading: false, error: state.error, refresh }
 }
 

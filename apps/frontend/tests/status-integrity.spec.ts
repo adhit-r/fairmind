@@ -414,10 +414,11 @@ test('Shadow AI separates overdue, failed, manual and unverified sources from cu
   await expect(page.getByText(/No open findings/)).toHaveCount(0)
 })
 
-test('Shadow AI keeps a draft through a failed poll, hides unverified coverage and clears results on access loss', async ({ page }) => {
+test('Shadow AI keeps drafts through failed and reordered polls, hides unverified coverage and clears results on access loss', async ({ page }) => {
   await page.clock.install()
   let status = 200
   let showFinding = false
+  let prependUrgent = false
   const finding = {
     key: 'consent:demo', type: 'self_consent', title: 'Unapproved app consent', subject: 'Demo app',
     status: 'open', severity: 'medium', confidence: 'confirmed', evidence: [], verdict: 'Review the consent.',
@@ -426,7 +427,10 @@ test('Shadow AI keeps a draft through a failed poll, hides unverified coverage a
   await routeShadowAI(page, (route) => status !== 200
     ? route.fulfill({ status, json: { detail: status === 403 ? 'Access denied' : 'Try later' } })
     : route.fulfill({ json: {
-      findings: showFinding ? [finding] : [], resolved: [], map: { tools: [], teams: [], cells: {} },
+      findings: prependUrgent
+        ? [{ ...finding, key: 'consent:urgent', severity: 'high', title: 'New priority consent' }, finding]
+        : showFinding ? [finding] : [],
+      resolved: [], map: { tools: [], teams: [], cells: {} },
       coverage: {
         sourceKinds: ['entra'], observedKinds: ['entra'], entra: true, blockedTools: 0,
         sources: [{ id: 'work', kind: 'entra', name: 'Company directory', status: 'current' }],
@@ -458,6 +462,13 @@ test('Shadow AI keeps a draft through a failed poll, hides unverified coverage a
   await retry.click()
   await expect(active).toBeVisible()
   await expect(reason).toHaveValue('Approved for the pilot')
+
+  // A new high-priority finding must not move the reviewer off their draft.
+  prependUrgent = true
+  await page.clock.fastForward(60_000)
+  await expect(page.getByRole('button', { name: /New priority consent/ })).toBeVisible()
+  await expect(reason).toHaveValue('Approved for the pilot')
+  await expect(page.getByRole('button', { name: /Unapproved app consent/ })).toHaveAttribute('aria-current', 'true')
 
   status = 403
   await page.clock.fastForward(60_000)
@@ -504,4 +515,37 @@ test('Shadow AI reads and reviews in the selected organisation and updates the n
   await expect(inventory).toContainText(/Shadow AI\s*0/)
   expect(requests).toContain('POST /findings/expected')
   expect(requests.filter((path) => path === 'GET ')).toHaveLength(2)
+})
+
+test('entering Shadow AI waits for a new read before showing coverage from the navigation cache', async ({ page }) => {
+  let hold = false
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  await routeShadowAI(page, async (route) => {
+    const delayed = hold
+    if (delayed) await pending
+    return route.fulfill({ json: {
+      findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
+      coverage: {
+        sourceKinds: ['entra'], observedKinds: ['entra'], entra: true, blockedTools: 0,
+        sources: [{ id: 'work', kind: 'entra', name: 'Directory', status: delayed ? 'stale' : 'current' }],
+        current: { observedKinds: delayed ? [] : ['entra'], entra: !delayed },
+      },
+    } })
+  })
+  await page.goto('/discovery')
+  const inventory = page.getByRole('navigation', { name: 'Inventory', exact: true })
+  await expect(inventory).toContainText(/Shadow AI\s*0/)
+  hold = true
+  try {
+    const request = page.waitForRequest((r) => new URL(r.url()).pathname.endsWith('/api/v1/shadow-ai'))
+    await inventory.getByRole('link', { name: 'Shadow AI', exact: true }).click()
+    await request
+    await expect(page.getByRole('heading', { name: 'Shadow AI', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /No open findings/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /What it reads.*active/ })).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('heading', { name: 'Coverage is incomplete' })).toBeVisible()
 })
