@@ -18,8 +18,13 @@ export const STAGE_LABEL: Record<string, string> = { onboard: 'Onboard', assess:
 
 export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ') : s)
 
-export const when = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : ''
+export const when = (iso?: string | null) => {
+  if (!iso) return ''
+  // Bare ISO dates have no time zone. Keep their calendar day and localize only timestamps.
+  return new Date(iso).toLocaleDateString('en-GB', {
+    day: 'numeric', month: 'short', year: 'numeric', timeZone: /^\d{4}-\d{2}-\d{2}$/.test(iso) ? 'UTC' : undefined,
+  })
+}
 
 /** The request status, with "not requested" when there is no request. */
 export const approvalStatusOf = (gate: ReleaseGate | null, approval: ApprovalStatus | null) =>

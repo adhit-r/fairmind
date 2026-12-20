@@ -5,7 +5,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -291,6 +291,13 @@ def test_evaluations_filter_by_pillar_and_engine(tmp_database):
     _, client = _org(tmp_database)
     everything = client.get(f"{PACKS}/evaluations").json()
     assert len(everything) == 109
+    sources = {e["id"]: e["derivedFrom"] for e in everything if e["derivedFrom"]}
+    assert sources == {
+        "EV-FAI-01": "fairness_test", "EV-FAI-02": "fairness_test", "EV-FAI-06": "fairness_test",
+        "EV-FAI-07": "monitoring", "EV-ENV-01": "environmental_impact",
+    }
+    assert all(not e["runnable"] for e in everything if e["derivedFrom"])
+    assert client.get(f"{PACKS}/evaluations/EV-FAI-01").json()["derivedFrom"] == "fairness_test"
     secure = client.get(f"{PACKS}/evaluations", params={"pillar": "SECURE", "engine": "Engine exists"}).json()
     assert secure and all(e["pillar"] == "SECURE" and e["engine"] == "Engine exists" for e in secure)
     assert client.get(f"{PACKS}/evaluations", params={"engine": "Partial"}).json() == []
@@ -678,16 +685,22 @@ def test_pack_and_workflow_read_latest_run_for_the_requested_system(tmp_database
             assert client.get(f"{PACKS}/{path}", params={"system": bad_id}).status_code == 404
 
 
-def _store(engine, org_id, system_id, evidence_type, content, at):
+def _store(engine, org_id, system_id, evidence_type, content, at, *, source=None, baseline_id=None, provenance=None):
     from database.governance_models import GovernanceEvidence
 
+    evidence_id = str(uuid.uuid4())
+    metadata = {"provenance_class": provenance} if provenance else {}
+    if baseline_id:
+        metadata["baseline_evidence_id"] = baseline_id
     with engine.begin() as conn:
         conn.execute(
             GovernanceEvidence.__table__.insert().values(
-                id=str(uuid.uuid4()), system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
-                content_json=json.dumps(content), status="collected", created_at=at,
+                id=evidence_id, system_id=system_id, org_id=str(org_id), evidence_type=evidence_type,
+                content_json=json.dumps(content), status="collected", created_at=at, source=source,
+                metadata_json=json.dumps(metadata),
             )
         )
+    return evidence_id
 
 
 def _decisions(fair: bool, attribute="gender") -> bytes:
@@ -741,7 +754,7 @@ def test_a_failing_system_fails_the_evaluation_and_the_latest_run_counts(tmp_dat
 
 
 def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_database):
-    from src.application.services.fairness_run_service import run_monitoring
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, run_monitoring
 
     org_id, client = _org(tmp_database)
     system = _system(tmp_database, org_id)
@@ -751,11 +764,131 @@ def test_india_bias_needs_an_india_attribute_and_drift_needs_a_baseline(tmp_data
     assert client.get(f"{PACKS}/evaluations/EV-FAI-06").json()["results"]["status"] == "passed"
 
     monitoring = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], favorable_label=1)
-    _store(tmp_database, org_id, system, "monitoring", monitoring, "2026-11-01T12:00:00")
+    unpaired = _system(tmp_database, org_id, "Unpaired monitoring")
+    _store(tmp_database, org_id, unpaired, "monitoring", monitoring, datetime.now(timezone.utc).isoformat(),
+           source=MONITORING_SOURCE, provenance="measured")
     drift = client.get(f"{PACKS}/evaluations/EV-FAI-07").json()["results"]
     assert drift["status"] == "insufficient" and drift["systems"][0]["detail"] == "No baseline run to compare against"
     assert client.get(f"{PACKS}/evaluations/EV-SEC-22").json()["results"]["status"] == "not_run"  # engine since Nov 2026, not run yet
     assert client.get(f"{PACKS}/evaluations/EV-TST-01").json()["results"]["status"] == "not_run"  # has an engine, not run yet
+
+
+@pytest.fixture
+def drift_catalogue(tmp_database):
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE
+
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    now = datetime.now(timezone.utc)
+
+    def store(kind, content, age, baseline_id=None, **kwargs):
+        kwargs.setdefault("source", {"fairness_test": RUN_SOURCE, "monitoring": MONITORING_SOURCE}[kind])
+        kwargs.setdefault("provenance", "measured")
+        return _store(tmp_database, org_id, system, kind, content, (now - timedelta(days=age)).isoformat(),
+                      baseline_id=baseline_id, **kwargs)
+
+    def result():
+        return client.get(f"{PACKS}/evaluations/EV-FAI-07").raise_for_status().json()["results"]
+
+    def snapshot():
+        return client.get(f"/api/v1/ai-governance/systems/{system}/gate").raise_for_status().json()["monitoringSnapshot"]
+
+    return store, result, snapshot
+
+
+def test_drift_catalogue_needs_a_current_snapshot_and_the_same_measured_baseline(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, _ = drift_catalogue
+    baseline = _fairness(True)
+    stable = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+    first = store("fairness_test", baseline, 14)
+    store("monitoring", stable, 12, first)
+    assert result()["status"] == "insufficient"  # outside 1.5 cadences
+    store("monitoring", stable, 4, first)
+    assert result()["status"] == "passed"
+    replacement = store("fairness_test", baseline, 3)
+    assert result()["status"] == "insufficient"  # old result cannot prove today's baseline
+    store("monitoring", stable, 2, replacement)
+    assert result()["status"] == "passed"
+    shifted = run_monitoring(_decisions(False), prediction="y_pred", attributes=["gender"], baseline=baseline, favorable_label=1)
+    newest = store("monitoring", shifted, 1, replacement)
+    assert result()["status"] == "failed"
+    assert result()["systems"][0]["evidenceId"] == newest
+
+
+def test_drift_catalogue_explains_a_rate_alert_when_the_impact_ratio_passes(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 2)
+    # Both groups move from 50% to 45%. The impact ratio remains 1.
+    data = "gender,y_pred\n" + "".join(f"{g},{int(i < 45)}\n" for g in ("a", "b") for i in range(100))
+    measured = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    newest = store("monitoring", measured, 1, first)
+    gate = snapshot()
+    system, = result()["systems"]
+    assert gate["evidenceId"] == system["evidenceId"] == newest
+    assert gate["driftStatus"] == "drifting" and system["status"] == "passed"
+    assert "impact-ratio change 0.000" in system["detail"]
+    assert "Monitoring detected drift in selection rates" in system["detail"]
+
+
+def test_drift_catalogue_requires_every_attribute_to_pass_even_during_a_rate_alert(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    baseline["attributes"].append({**baseline["attributes"][0], "attribute": "region"})
+    first = store("fairness_test", baseline, 3)
+    for age, count_b, expected in [(2, 45, "insufficient"), (1, 50, "failed")]:
+        data = "gender,y_pred\n" + "".join(f"{g},{int(i < n)}\n" for g, n in [("a", 45), ("b", count_b)] for i in range(100))
+        measured = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+        store("monitoring", measured, age, first)
+        system, = result()["systems"]
+        assert snapshot()["driftStatus"] == "drifting"
+        assert system["status"] == expected
+        assert "Monitoring detected drift in selection rates" in system["detail"]
+
+
+def test_drift_catalogue_ignores_imports_and_keeps_the_latest_incomplete_measurement(drift_catalogue):
+    from src.application.services.fairness_run_service import MONITORING_SOURCE, RUN_SOURCE, run_monitoring
+
+    store, result, snapshot = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 7)
+    stable = run_monitoring(_decisions(True), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    newest = store("monitoring", stable, 6, first)
+    store("fairness_test", baseline, 5, provenance=None)
+    store("fairness_test", baseline, 4, source=MONITORING_SOURCE)
+    store("monitoring", stable, 3, first, provenance=None)
+    store("monitoring", stable, 2, first, source=RUN_SOURCE)
+    system, = result()["systems"]
+    assert system["evidenceId"] == snapshot()["evidenceId"] == newest
+    assert system["status"] == "passed" and "no drift" in system["detail"]
+    incomplete = store("monitoring", {"attributes": []}, 1, first)
+    system, = result()["systems"]
+    assert system["evidenceId"] == incomplete and system["status"] == "insufficient"
+
+
+def test_drift_catalogue_rejects_a_legacy_ratio_over_different_groups(drift_catalogue):
+    from src.application.services.fairness_run_service import run_monitoring
+
+    store, result, _ = drift_catalogue
+    baseline = _fairness(True)
+    first = store("fairness_test", baseline, 2)
+    # The shared group's rate changed. Early monitoring also stored a numeric ratio
+    # for a/c against a/b, before the engine checked that both populations matched.
+    data = "gender,y_pred\n" + "".join(f"{g},{int(i < 45)}\n" for g in ("a", "c") for i in range(100))
+    legacy = run_monitoring(data.encode(), prediction="y_pred", attributes=["gender"], baseline=baseline)
+    legacy.pop("drift_status")
+    attr, = legacy["attributes"]
+    attr["impact_ratio_change"] = 0.0
+    attr["checks"].pop("impact_ratio_stable", None)
+    newest = store("monitoring", legacy, 1, first)
+    system, = result()["systems"]
+    assert system["evidenceId"] == newest and system["status"] == "insufficient"
 
 
 def test_deciding_on_your_own_proposal_is_recorded_not_blocked(tmp_database):
@@ -804,6 +937,35 @@ def test_without_a_provider_the_agent_does_steps_by_rules(tmp_database):
     while collected["waitingFor"] == "input":
         collected = _agent(client, collected)
     assert collected["waitingFor"] == "approval" and collected["proposalBy"] == "agent"
+
+
+def test_reviewing_a_draft_does_not_advance_or_choose_the_branch(tmp_database):
+    _, client = _org(tmp_database)
+    client.post(f"{PACKS}/{MONITORING}/install")
+    workflow = "agent_activity_monitoring"
+    steps = client.get(f"{PACKS}/workflows/{workflow}").json()["steps"]
+    assert {s["execution"] for s in steps} == {"input", "automatic", "decision"}
+    run = _submit(client, _submit(client, _start(client, workflow)))
+    url = f"{PACKS}/runs/{run['id']}"
+    step = f"{url}/steps/suggest"
+    draft = client.post(f"{step}/draft").json()
+    assert draft["mode"] == "rules" and draft["route"] == "exception" and draft["summary"]
+    assert client.get(url).json()["events"] == run["events"]
+    edited = {"summary": "Checked the record", "route": "routine", "draft_mode": "rules"}
+    accepted = client.post(f"{step}/output", json=edited).json()
+    assert accepted["currentStep"] == "record"
+    assert _completed(accepted, "suggest")["summary"] == edited["summary"]
+    assert _completed(accepted, "suggest")["source"] == "manual"
+    assert client.post(f"{step}/output", json=edited).status_code == 409
+    record = f"{url}/steps/record/output"
+    claim = {"summary": "Filed ticket", "external_completed": True, "external_reference": " "}
+    assert client.post(record, json=claim).status_code == 422
+    assert client.get(url).json()["events"] == accepted["events"]
+    claim["external_reference"] = "CASE-42"
+    filed = client.post(record, json=claim).json()
+    assert _completed(filed, "record")["externalReference"] == "CASE-42"
+    gate = _submit(client, _submit(client, _submit(client, _start(client, workflow))), route="exception")
+    assert client.post(f"{PACKS}/runs/{gate['id']}/steps/ask/draft").status_code == 409
 
 
 def test_rules_send_a_run_with_gaps_down_the_exception_branch(tmp_database):
@@ -973,6 +1135,48 @@ def test_the_agent_only_does_a_step_that_is_waiting_for_output(tmp_database):
     assert client.post(f"{PACKS}/runs/{gate['id']}/steps/{gate['currentStep']}/agent").status_code == 409
 
 
+def test_ask_counts_the_fleet_and_labels_limited_details(tmp_database, monkeypatch):
+    from api.routes import llm
+
+    org, client = _installed_org(tmp_database)
+    _save_provider(client)
+    for i in range(61):
+        _system(tmp_database, org, f"System {i:02d}")
+    for _ in range(31):
+        _start(client)
+    other, other_client = _installed_org(tmp_database)
+    _system(tmp_database, other, "Another organisation")
+    _start(other_client)
+    prompts = []
+
+    async def answer(conn, system_prompt, user, schema):
+        prompts.append(json.loads(user)["facts"])
+        return {"answer": "Some systems need review."}, {"model": conn.model}
+
+    monkeypatch.setattr(llm, "complete", answer)
+
+    def ask(question):
+        response = client.post(f"{PACKS}/ask", json={"question": question})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert ask("How many AI systems do we have?")["answer"] == "61 registered systems."
+    assert ask("How many workflow runs are waiting?")["answer"] == "31 waiting workflow runs."
+    combined = ask("How many systems and waiting runs are there?")
+    assert combined["scope"]["exactCounts"] and combined["answer"] == "61 registered systems and 31 waiting workflow runs."
+    assert ask("How many systems are in our portfolio?")["answer"] == "61 registered systems."
+    assert not prompts
+
+    body = ask("How many systems have missing evidence?")
+    assert body["answer"] == "Some systems need review."
+    assert body["systemsRead"] == 60 and body["runsRead"] == 30
+    assert body["scope"] == prompts[0]["scope"]
+    assert body["scope"]["systemsTotal"] == 61 and body["scope"]["waitingRunsTotal"] == 31
+    assert body["scope"]["systemsTruncated"] and body["scope"]["waitingRunsTruncated"]
+    assert [s["name"] for s in prompts[0]["systems"]] == [f"System {i:02d}" for i in range(60)]
+    assert len(prompts[0]["waitingRuns"]) == 30
+
+
 def test_ask_answers_from_the_estate_and_cites_only_this_orgs_systems(tmp_database, monkeypatch):
     from api.routes import llm
 
@@ -995,6 +1199,8 @@ def test_ask_answers_from_the_estate_and_cites_only_this_orgs_systems(tmp_databa
     assert body["answer"] == "Credit model fails fairness."
     assert body["systems"] == [{"id": system, "name": "Credit model", "reason": "Fairness fails"}]
     assert body["systemsRead"] == 1 and seen["prompt"]["question"] == "Which systems are blocked?"
+    assert body["scope"]["systemsTotal"] == 1 and body["scope"]["waitingRunsTotal"] == 0
+    assert not body["scope"]["systemsTruncated"] and not body["scope"]["waitingRunsTruncated"]
     assert body["board"] == 'root = Board([m])\nm = ReleaseMatrix("failing")'  # trimmed, passed on for the page to check
     assert "ReleaseMatrix(filter:" in seen["system"] and "board" in seen["schema"]["required"]  # the model is told the widgets
     assert "choose it even if the facts do not answer" in seen["system"]  # a widget may answer what the facts lack

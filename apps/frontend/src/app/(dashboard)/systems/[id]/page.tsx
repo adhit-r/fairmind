@@ -38,10 +38,11 @@ import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
 import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
+import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
-import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
+import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
 import {
   KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
 } from '@/astryx/data/system-file'
@@ -57,7 +58,7 @@ import { OwnerPanel } from './OwnerPanel'
 import { RequirementsTab } from './RequirementsTab'
 import { RecordTab } from './RecordTab'
 import { LeavesOpen } from './LeavesOpen'
-import { HASH_PANEL, VerdictExplainer, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
+import { HASH_PANEL, VerdictExplainer, releaseSummary, stepLine, stepTitle, tierOverride } from './VerdictExplainer'
 import { RetiredCard, VersionsCard } from './Lifecycle'
 import { useRetirement, useSystemChanges } from '@/lib/api/hooks/useLifecycle'
 import { SystemReviewHistory, SystemReviewTrail } from './SystemReviewTrail'
@@ -71,6 +72,17 @@ const CHECK_STATE = {
   stale: 'Out of date', open: 'Nothing on file', partial: 'Partial evidence', excluded: 'Out of scope',
   planned: 'Planned', atorg: 'Covered by the organisation',
 } as const
+function CheckStatus({ check }: { check: GateCheck }) {
+  const cell = checkCell(check)
+  const comparison = check.detail?.comparison_status
+  const unknownDrift = check.key === 'monitoring' && cell === 'proven' &&
+    (check.detail?.drift_status === 'unknown' || (comparison && comparison !== 'current'))
+  return (
+    <span className="fm-sf-check-state" data-state={unknownDrift ? 'recorded' : cell}>
+      {unknownDrift ? 'Recorded · Drift unknown' : CHECK_STATE[cell]}
+    </span>
+  )
+}
 const READINESS_LABEL: Record<string, string> = {
   empty: 'No evidence yet',
   needs_evidence: 'Needs evidence',
@@ -112,9 +124,12 @@ const DECIDE_LINE = {
 /** Remounts per organisation and system, so open forms, errors and busy flags never carry over to another system. */
 export default function SystemFilePage() {
   const { id } = useParams<{ id: string }>()
-  const { selectedOrg } = useOrg()
+  const { selectedOrg, isLoading } = useOrg()
+  const pending = <div className="fm-system-file"><Skeleton width="100%" height={280} /></div>
+  // Wait for the scope before mounting the lifecycle and monitoring readers.
+  if (isLoading && !selectedOrg) return pending
   return (
-    <Suspense fallback={<div className="fm-system-file"><Skeleton width="100%" height={280} /></div>}>
+    <Suspense fallback={pending}>
       <SystemFileBody key={systemFileScopeKey(selectedOrg?.id, id)} id={id} />
     </Suspense>
   )
@@ -130,12 +145,17 @@ function SystemFileBody({ id }: { id: string }) {
   const file = useSystemFile(id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
-  const changes = useSystemChanges(id)
-  const retirement = useRetirement(id)
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
   const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
-  const ap = useAutopilot(id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
+  const hasBaseline = gate?.monitoringBaselineId === undefined ? fairnessRuns.length > 0 : Boolean(gate.monitoringBaselineId)
+  const latestSnapshot = gate?.monitoringSnapshot ?? monitoringRuns[0]
+  const drift = latestSnapshot && snapshotStatus(latestSnapshot.driftStatus, latestSnapshot.allChecksPass, latestSnapshot.comparisonStatus)
+  const monitoringStep = snapshotNextStep(latestSnapshot?.comparisonStatus)
+  // Only start the auxiliary readers once the selected system has been confirmed.
+  const changes = useSystemChanges(system?.id)
+  const retirement = useRetirement(system?.id)
+  const ap = useAutopilot(system?.id, `${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}-${approval?.decisions.length ?? 0}`)
   const { confirm: confirmApplicability, acceptOverride } = useApplicability()
   const env = useEnvironmentalImpact(selectedOrg?.id, id)
   const failures = (gate?.checks ?? []).filter((check) => checkCell(check) === 'fails')
@@ -160,15 +180,32 @@ function SystemFileBody({ id }: { id: string }) {
   const [railOpen, setRailOpen] = useState(false)
   const isNarrow = useMediaQuery('(max-width: 1024px)')
 
-  // An evaluation page links here with #target when the model is not connected yet.
   useEffect(() => {
-    if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
-    if (window.location.hash === '#operate') {
-      setPicked('operate')
-      const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
-      setPanel({ kind: 'monitoring', findingId })
+    if (!gateSystemId || urlStage !== 'assess' || tab !== 'file') return
+    const anchor = window.location.hash.slice(1)
+    if (anchor.startsWith('check-')) document.getElementById(anchor)?.focus()
+  }, [gateSystemId, tab, urlStage])
+
+  // Switching between Watch and upload changes only the fragment, so the page stays mounted.
+  useEffect(() => {
+    function openLinkedPanel() {
+      if (window.location.hash === '#target') { setPanel({ kind: 'target' }); setPicked('onboard') }
+      if (window.location.hash === '#watch') { setPanel({ kind: 'watch' }); setPicked('operate') }
+      if (window.location.hash === '#operate') {
+        setPicked('operate')
+        const findingId = recordParam(new URLSearchParams(window.location.search), 'finding')
+        setPanel({ kind: 'monitoring', findingId })
+      }
     }
+    openLinkedPanel()
+    window.addEventListener('hashchange', openLinkedPanel)
+    return () => window.removeEventListener('hashchange', openLinkedPanel)
   }, [])
+
+  // The Autopilot section is mounted only after the system file has loaded.
+  useEffect(() => {
+    if (!loading && window.location.hash === '#autopilot') document.getElementById('autopilot')?.focus()
+  }, [loading])
 
   // The legacy pages read the system from the URL or the context.
   useEffect(() => {
@@ -197,13 +234,14 @@ function SystemFileBody({ id }: { id: string }) {
   // The board links to a system with ?decide. A register link pins a specific request.
   const linkedId = search.get('decide')
   const openedLink = useRef<string | null>(null)
-  const retired = retirement.data?.retired ?? null
+  const retirementRecord = retirement.data?.retired
+  const retired = Boolean(retirementRecord || gate?.retired || system?.lifecycleStage === 'retired')
   const req = approval?.request
   const pendingId = req?.status === 'pending' ? req.id : null
   const staleLink = Boolean(linkedId && req !== undefined && linkedId !== pendingId)
   const verified = req !== undefined && !!gateSystemId &&
     (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
-  const writable = verified && canDecide && !retired && system?.lifecycleStage !== 'retired' && !staleLink
+  const writable = verified && canDecide && !retired && !staleLink
   const reviewId = writable ? pendingId : null
   useEffect(() => {
     if (linkedId === null) openedLink.current = null
@@ -329,6 +367,12 @@ function SystemFileBody({ id }: { id: string }) {
         <div className="fm-sf-verdict" data-verdict={gate?.verdict ?? 'unavailable'}>
           <i aria-hidden />{verdict?.label ?? 'Release status unavailable'}
         </div>
+        {gate && (
+          <p className="fm-sf-context">
+            <strong>{retired ? 'Retired · Historical checks' : releaseSummary(gate, status)}</strong>
+            <br />{gate.proven} proven by evidence · {gate.attested} attested by people
+          </p>
+        )}
         <h2>{lead ? (lead.key === 'fairness' ? 'Fairness check failed' : lead.label) : gate ? 'Release readiness' : 'Release gate unavailable'}</h2>
         {lead ? (
           <>
@@ -357,7 +401,7 @@ function SystemFileBody({ id }: { id: string }) {
           {gate && visibleChecks.length > 0 ? (
             <ul>
               {visibleChecks.map((check) => <li key={check.key}><span>{check.label}</span>
-                <span className="fm-sf-check-state" data-state={checkCell(check)}>{CHECK_STATE[checkCell(check)]}</span></li>)}
+                <CheckStatus check={check} /></li>)}
             </ul>
           ) : <p className="fm-sf-context">Check results are unavailable for this system.</p>}
         </div>
@@ -451,7 +495,7 @@ function SystemFileBody({ id }: { id: string }) {
               </Text>
             ) : <Text type="body">None run</Text>}
           </MetadataListItem>
-          <MetadataListItem label="Monitoring"><Text type="body">{monitoringRuns.length ? `${monitoringRuns[0].allChecksPass === false ? 'Drifting' : 'Stable'} on ${when(monitoringRuns[0].createdAt)}` : 'None recorded'}</Text></MetadataListItem>
+          <MetadataListItem label="Monitoring"><Text type="body">{latestSnapshot ? `${drift} · Snapshot received ${when(latestSnapshot.createdAt)}` : 'None recorded'}</Text></MetadataListItem>
           <MetadataListItem label="Live runs">
             {file.liveRuns?.lastRunAt
               ? <Link onClick={() => setPanel({ kind: 'watch' })}>{`${file.liveRuns.week.runs.toLocaleString()} this week, last run ${when(file.liveRuns.lastRunAt)}`}</Link>
@@ -488,8 +532,8 @@ function SystemFileBody({ id }: { id: string }) {
     switch (panel.kind) {
       case 'fairness': return <FairnessRunPanel inspect={file.inspectCsv} run={file.runFairness} onDecide={reviewId || canRequest ? () => openFromExplainer('#decision') : undefined} decideLabel={canRequest ? (status === 'rejected' ? 'Request a new decision' : 'Request release decision') : undefined} />
       case 'monitoring': {
-        if (retired || s.lifecycleStage === 'retired') return <Text>This system is retired.</Text>
-        const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={fairnessRuns.length > 0} />
+        if (retired) return <Text>This system is retired.</Text>
+        const form = <MonitoringRunPanel inspect={file.inspectCsv} run={file.runMonitoring} hasBaseline={hasBaseline} />
         return panel.findingId === undefined ? form : (
           <FindingRetestDraft systemId={id} findingId={panel.findingId} source="fairmind.watch">{form}</FindingRetestDraft>
         )
@@ -571,7 +615,7 @@ function SystemFileBody({ id }: { id: string }) {
     assess: gate ? `${gate.open} open${gate.failing ? `, ${gate.failing} failing` : ''}` : 'Checks unavailable',
     decide: { not_requested: 'No decision requested', pending: 'Waiting on a person', approved: 'Approved', rejected: 'Rejected' }[status],
     remediate: risks ? `${recordedOpen.length} open ${recordedOpen.length === 1 ? 'finding' : 'findings'}` : 'Findings unavailable',
-    operate: monitoringRuns.length ? `${monitoringRuns.length} ${monitoringRuns.length === 1 ? 'snapshot' : 'snapshots'}` : 'No snapshots yet',
+    operate: monitoringRuns.length ? `${monitoringRuns.length} ${monitoringRuns.length === 1 ? 'snapshot' : 'snapshots'}` : latestSnapshot ? 'Snapshot received' : 'No snapshots yet',
   }
   const stageRail = (
     <nav className="fm-sf-rail" aria-label="Lifecycle stages">
@@ -619,8 +663,10 @@ function SystemFileBody({ id }: { id: string }) {
         <section className="fm-card" aria-labelledby="sf-operate">
           <VStack gap={3}>
             <Heading level={2} id="sf-operate">Monitoring</Heading>
-            <Text type="body" color="secondary">{monitoringRuns.length ? `${stageNote.operate} recorded, latest ${when(monitoringRuns[0].createdAt)}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
+            <Text type="body" color="secondary">{latestSnapshot ? `Snapshot received ${when(latestSnapshot.createdAt)}. ${drift}.` : 'No monitoring snapshot is recorded for this system.'}</Text>
+            {monitoringStep && <Text type="body">{monitoringStep}</Text>}
             <HStack gap={2} wrap="wrap">
+              {!hasBaseline && <Button label="Run a fairness test" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'fairness' })} />}
               <Button label="Record a monitoring snapshot" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'monitoring' })} />
               <Button label="Monitoring and live runs" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'watch' })} />
               <Button label="Monitoring" variant="secondary" size="sm" onClick={() => open('/monitoring')} />
@@ -639,13 +685,14 @@ function SystemFileBody({ id }: { id: string }) {
                 {visibleChecks.map((c) => {
                   const cell = checkCell(c)
                   return (
-                    <li key={c.key} className="fm-sf-check" data-state={cell}>
+                    <li key={c.key} id={`check-${c.key}`} tabIndex={-1} className="fm-sf-check" data-state={cell}>
                       <div>
                         <h3>{c.label}</h3>
                         {c.evidenceClass && <p>{classLabel(c.evidenceClass)}{c.stale ? ' · Out of date' : ''}</p>}
                         {(c.evidenceId || cell === 'fails') && <CheckEvidenceLinks systemId={gateSystemId} check={c} failed={cell === 'fails'} showRecordId={false} />}
                       </div>
-                      <span className="fm-sf-check-state" data-state={cell}>{CHECK_STATE[cell]}</span>
+                      <CheckStatus check={c} />
+                      {c.key === 'monitoring' && monitoringStep && <p className="fm-sf-check-more">{monitoringStep}</p>}
                       {c.key === 'human_oversight' && reasons && (
                         <div className="fm-sf-check-more">
                           <ReasonStack held={Number(reasons.reasonHeld ?? 0)} notHeld={Number(reasons.reasonTested ?? 0) - Number(reasons.reasonHeld ?? 0)}
@@ -791,7 +838,7 @@ function SystemFileBody({ id }: { id: string }) {
             <HStack gap={2} wrap="wrap">
             <Button label="Run a fairness test" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'fairness' })} />
             <Button label="Stored analyses" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'analyses' })} />
-            <Button label="Open plan" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}/plan`} />
+            <Button label="System setup" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}/plan`} />
             <Button label="Run an evaluation" variant="secondary" size="sm" onClick={() => open('/evaluations')} />
             <Button label="Frameworks" variant="secondary" size="sm" href="/frameworks" />
             <Button label="Runs" variant="secondary" size="sm" href="/runs" />
@@ -820,11 +867,10 @@ function SystemFileBody({ id }: { id: string }) {
         </VStack>
       </section>
 
-      <section className="fm-card fm-sf-embed" aria-label="Autopilot" hidden={stage !== 'assess'}>
+      <section className="fm-card fm-sf-embed" id="autopilot" tabIndex={-1} aria-label="Autopilot" hidden={stage !== 'assess'}>
         <AutopilotCard
-          systemId={id}
-          reloadKey={`${gate?.confidence ?? ''}-${evidence?.totalEvidence ?? 0}`}
-          onChanged={() => { void refresh(); void ap.reload() }}
+          ap={ap}
+          onChanged={refresh}
           onPersonStep={(step) => {
             if (step.action === 'attest') return isAttestable(step.check) && setPanel({ kind: 'attest', check: step.check })
             if (step.action === 'request_release') return requestRelease()
@@ -915,11 +961,16 @@ function SystemFileBody({ id }: { id: string }) {
         {staleLink && <Banner status="warning" title="This request is no longer pending." description="Open Decisions to review the current requests." />}
         {linkedId !== null && !loading && !staleLink && !verified && <Banner status="error" title="Could not verify this request" description="Reload the system file before reviewing a release." />}
         {actionError && <Banner status="error" title="That did not work" description={actionError} isDismissable onDismiss={() => setActionError(null)} />}
-        {tab === 'file' && (retired ? (
+        {tab === 'file' && (retirementRecord ? (
           <div className="fm-sf-main">
-            <RetiredCard record={retired} createdAt={s.createdAt} replacementName={systems.find((o) => o.id === retired.replacedBy)?.name} chain={retirement.data?.chain} />
+            <RetiredCard record={retirementRecord} createdAt={s.createdAt} replacementName={systems.find((o) => o.id === retirementRecord.replacedBy)?.name} chain={retirement.data?.chain} />
             {versions}
           </div>
+        ) : retired ? (
+          retirement.loading ? <Skeleton width="100%" height={220} /> : (
+            <EmptyState title="This system is retired" description="Its file is read only. The retirement record could not be loaded."
+              actions={<Button label="Retry retirement record" variant="secondary" onClick={() => void retirement.refresh()} />} />
+          )
         ) : mainFile)}
         {tab === 'requirements' && (
           <div className="fm-sf-embed">

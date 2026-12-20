@@ -92,6 +92,7 @@ export function DiscoveryFlow({ d, onReview }: { d: D; onReview: () => void }) {
 
   const maxFound = Math.max(1, ...stepNodes.map((s) => s.run?.found ?? 0))
   const live = (n: StepNode) => n.on && !n.failing && (n.run?.found ?? 0) > 0
+  const contributing = new Set(d.discovered.map((a) => a.integrationId)).size
   const flowing = stepNodes.filter(live).reduce((t, n) => t + (n.run?.found ?? 0), 0)
 
   const shown = d.discovered.filter((a) => a.status !== 'ignored')
@@ -166,7 +167,7 @@ export function DiscoveryFlow({ d, onReview }: { d: D; onReview: () => void }) {
         sub: `${HEALTH_LABEL[h]} · last fetched ${ago(i.lastSyncedAt)}${i.scheduleMinutes ? ` · next read ${until(i.nextSyncAt)}` : ''}`,
         what: (i.steps ?? []).map((s) => `${s.title}${offFor(i).includes(s.key) ? ' (off)' : ''}`),
         scope: [where(i), ...(SOURCES[i.kind]?.permissions ?? [])].join('\n'),
-        err: h === 'failing' ? i.recentRuns?.[0]?.error : null,
+        err: h === 'failing' ? i.lastSync?.error ?? i.recentRuns?.[0]?.error : null,
       }
     }
   } else if (sel.type === 'step') {
@@ -349,7 +350,7 @@ export function DiscoveryFlow({ d, onReview }: { d: D; onReview: () => void }) {
               <span className="fl-port in" style={{ top: 225 }} />
               <div className="fl-row" style={{ alignItems: 'baseline', gap: 10 }}>
                 <span className="fl-big">{d.discovered.length}</span>
-                <span className="fl-sub">found across {d.integrations.length} source{d.integrations.length === 1 ? '' : 's'}</span>
+                <span className="fl-sub">found across {contributing} source{contributing === 1 ? '' : 's'}</span>
               </div>
               <div className="dv-flow" style={{ marginTop: 14 }} aria-hidden="true">
                 {reg > 0 && <span style={{ flex: reg, background: 'var(--color-text-primary)' }} />}

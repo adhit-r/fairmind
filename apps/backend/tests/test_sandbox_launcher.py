@@ -207,7 +207,7 @@ def test_settings_defaults_keep_the_launcher_off():
     assert Settings.model_fields["sandbox_require_rootless"].default is True
 
 
-RESULT = {"v": 1, "engine": "EV-TST-01", "status": "passed", "metrics": {"accuracy": 0.9, "metric": "accuracy", "r2": None}}
+RESULT = {"v": 1, "engine": "EV-TST-01", "status": "passed", "metrics": {"accuracy": 0.9, "rows": 10, "r2": None}}
 
 
 def line(value):
@@ -241,7 +241,8 @@ def test_parser_accepts_the_two_closed_shapes():
         line({**RESULT, "engine": "../x"}),
         line({**RESULT, "metrics": {"a": {"nested": 1}}}),
         line({**RESULT, "metrics": {"a": True}}),
-        line({**RESULT, "metrics": {"a": "x" * 65}}),
+        line({**RESULT, "metrics": {"a": "x"}}),  # text, however short
+        line({**RESULT, "metrics": {"metric": "accuracy"}}),
         line({**RESULT, "metrics": {str(i): i for i in range(33)}}),
         line({"v": 1, "error": "anything else"}),
         line({"v": 1, "error": []}),  # unhashable: must not raise TypeError
@@ -264,7 +265,7 @@ def test_parser_rejects_everything_else(raw):
 
 
 def test_parser_rejects_oversize_output():
-    big = line({**RESULT, "metrics": {f"k{i}": "x" * 60 for i in range(32)}})
+    big = line({**RESULT, "metrics": {f"metric_name_padding_{i:010d}": 0.1234567890123456 for i in range(32)}})
     assert len(big) > 1024
     with pytest.raises(RunnerOutputInvalid):
         parse_runner_output(big, cap=1024)

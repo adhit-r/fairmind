@@ -30,6 +30,12 @@ from .jwt_models import JWTPayload, TokenRequest, TokenResponse
 
 logger = logging.getLogger("fairmind.auth")
 
+
+def _blacklist_key(token: str) -> str:
+    """Revoked-token key: a hash, so the raw token is never stored in Redis or logged."""
+    return f"blacklist:{hashlib.sha256(token.encode()).hexdigest()}"
+
+
 # Password hashing
 class _Bcrypt:
     """bcrypt hashing without passlib, whose 1.7.4 release breaks on bcrypt>=4.1."""
@@ -257,7 +263,7 @@ class AuthManager:
         """Verify and decode a JWT token using new JWT infrastructure."""
         try:
             # Check if token is blacklisted
-            blacklist_key = f"blacklist:{token}"
+            blacklist_key = _blacklist_key(token)
             if await cache_manager.exists(blacklist_key):
                 raise TokenExpiredException("Token has been revoked")
             
@@ -372,7 +378,7 @@ class AuthManager:
             # Use JWT manager to get token expiry without full verification
             expiry = self.jwt_manager.get_token_expiry(token)
             if expiry:
-                blacklist_key = f"blacklist:{token}"
+                blacklist_key = _blacklist_key(token)
                 
                 # Calculate TTL based on token expiration
                 ttl = int((expiry - datetime.utcnow()).total_seconds())

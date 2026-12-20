@@ -342,7 +342,9 @@ def log(body: LogRequest, db: Session = Depends(get_db)):
                     if owner and r.get("class") in ("work", "personal"):
                         accounts["cursor"][owner] = r["class"]
                 before = json.loads(state[1]) if state and state[1] else {}
-                sets["accounts_json"] = json.dumps(accounts)
+                # A configuration poll or status log also updates the node heartbeat.
+                # Keep the observation time with this snapshot, even if no class changed.
+                sets["accounts_json"] = json.dumps({**accounts, "_snapshot": {"observedAt": now.isoformat()}})
                 for owner, cls in accounts["cursor"].items():
                     if cls == "personal" and (before.get("cursor") or {}).get(owner) != "personal":
                         seen.append(("account", "cursor", {"user": owner, "class": cls}))
@@ -460,29 +462,40 @@ def _app_name(cols: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _account_facts(raw: Optional[str], user: Optional[str]) -> List[Dict[str, Any]]:
+    accounts = json.loads(raw or "{}")
+    # Older snapshots still describe the account, but their observation time is unknown.
+    observed_at = accounts.pop("_snapshot", {}).get("observedAt")
+    who = (user or "").lower()
+    return [
+        {"service": service, "class": by_user[who], "observedAt": observed_at}
+        for service, by_user in accounts.items() if who in by_user
+    ]
+
+
 def agent_as_facts(db: Session, org: str) -> List[tuple]:
     """Each enrolled laptop as a laptop record: AI apps it started in 30 days (kind used) and its edge models."""
     cut = (_now() - timedelta(days=KEEP_DAYS)).isoformat()
     nodes = db.execute(text("SELECT id, serial, name, console_user, models_json, accounts_json FROM governance_agent_nodes WHERE org_id = :org AND last_seen >= :cut"), {"org": org, "cut": cut}).fetchall()
     if not nodes:
         return []
-    started: Dict[str, set] = {}
-    mcp: Dict[str, Dict[str, str]] = {}
-    for node_id, kind, svc, detail in db.execute(
-        text("SELECT node_id, kind, service, detail_json FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started')"), {"org": org, "cut": cut}
+    started: Dict[str, Dict[str, str]] = {}
+    mcp: Dict[str, Dict[str, tuple]] = {}
+    for node_id, kind, svc, detail, at in db.execute(
+        text("SELECT node_id, kind, service, detail_json, at FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started') ORDER BY at"), {"org": org, "cut": cut}
     ).fetchall():
         if kind == "app_started" and svc:
-            started.setdefault(node_id, set()).add(svc)
+            started.setdefault(node_id, {})[svc] = at
         elif kind == "mcp_started":
             d = json.loads(detail)
-            mcp.setdefault(node_id, {})[d["server"]] = d.get("program") or ""
+            mcp.setdefault(node_id, {})[d["server"]] = (d.get("program"), at)
     devices = [
         {
             "serial": n[1], "name": n[2], "device_id": None, "user": (n[3] or "").lower() or None,
-            "apps": [{"service": s, "name": s, "version": None, "kind": "used"} for s in sorted(started.get(n[0], ()))],
+            "apps": [{"service": s, "name": s, "version": None, "kind": "used", "observedAt": at} for s, at in sorted(started.get(n[0], {}).items())],
             "models": json.loads(n[4] or "[]"),
-            "accounts": [{"service": svc, "class": cls} for svc, by in json.loads(n[5] or "{}").items() for who, cls in by.items() if who == (n[3] or "").lower()],
-            "mcp": [{"name": name, "client": "FairMind agent", "command": prog or None} for name, prog in sorted(mcp.get(n[0], {}).items())],
+            "accounts": _account_facts(n[5], n[3]),
+            "mcp": [{"name": name, "client": "FairMind agent", "command": prog or None, "observedAt": at} for name, (prog, at) in sorted(mcp.get(n[0], {}).items())],
         }
         for n in nodes
     ]

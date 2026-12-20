@@ -2,17 +2,20 @@
  * Compliance Automation Dashboard
  *
  * Main interface for managing automated compliance checks, viewing violations,
- * and tracking remediation plans across multiple compliance frameworks.
+ * and downloading compliance reports.
  */
 
 "use client";
 
+import Link from "next/link";
 import { pollWhileVisible } from '@/lib/poll'
 import { Suspense, useState, useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useOrgResource, withOrg } from "@/lib/api/hooks/usePacks";
 import { useOrg } from "@/context/OrgContext";
+import { recordParam } from "@/lib/assurance/evaluationLinks";
 import type { AutomationStatus, ComplianceSchedule, ComplianceViolation, ComplianceReport } from "@/lib/api/compliance-automation-service";
+import { ViolationCard } from "./ViolationCard";
 import { apiClient } from "@/lib/api/api-client";
 import { useToast } from "@/hooks/use-toast";
 import { IconPlus, IconRefresh, IconCircleCheck, IconCircleX, IconDownload } from "@tabler/icons-react";
@@ -45,17 +48,26 @@ export default function ComplianceAutomationPage() {
 }
 
 function AutomationContent() {
-  const reportId = useSearchParams().get("report");
-  return <AutomationDashboard key={reportId} reportId={reportId} />;
+  const { selectedOrg } = useOrg();
+  return <AutomationDashboard key={selectedOrg?.id} />;
 }
 
-function AutomationDashboard({ reportId }: { reportId: string | null }) {
+function AutomationDashboard() {
+  const params = useSearchParams();
+  const reportId = params.get("report");
+  const violationId = recordParam(params, "violation");
+  const tab = params.get("tab");
+  const activeTab = violationId !== undefined || tab === "violations" ? "violations" : reportId || tab === "reports" ? "reports" : "schedules";
+  function setActiveTab(tab: "schedules" | "violations" | "reports") {
+    if (tab === activeTab) return;
+    window.history.replaceState(null, "", `/compliance-automation?tab=${tab}`);
+  }
   const summary = useOrgResource<AutomationStatus>("/api/v1/compliance/status");
   const status = summary.data;
   const valid = status && typeof status.scheduler_running === "boolean" &&
     [status.active_schedules, status.pending_jobs, status.total_violations, status.critical_violations, status.reports_generated_today].every((count) => Number.isInteger(count) && count >= 0);
   const error = summary.error || (!summary.loading && !valid ? "The automation summary was incomplete." : null);
-  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "remediation" | "reports">(reportId ? "reports" : "schedules");
+  const [violationRefresh, setViolationRefresh] = useState(0);
   useEffect(() => pollWhileVisible(summary.reload, 30000), [summary.reload]);
 
   return (
@@ -67,11 +79,14 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
             <div>
               <h1 className="text-[30px] font-semibold tracking-[-.03em] text-black">Compliance Automation</h1>
               <p className="mt-2 text-[var(--fm-ink2)]">
-                Automated compliance checking, violation tracking, and remediation planning
+                Schedule compliance checks, review violations and download reports.
               </p>
             </div>
             <button
-              onClick={summary.reload}
+              onClick={() => {
+                summary.reload();
+                if (activeTab === "violations") setViolationRefresh((n) => n + 1);
+              }}
               disabled={summary.loading}
               className="flex items-center gap-2 rounded-lg border border-[var(--fm-line)] bg-white px-4 py-2 font-bold text-black disabled:opacity-50"
             >
@@ -158,16 +173,6 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
             )}
           </button>
           <button
-            onClick={() => setActiveTab("remediation")}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              activeTab === "remediation"
-                ? "bg-[var(--fm-ink)] text-white"
-                : "text-[var(--fm-ink2)] hover:bg-[var(--fm-bg)] hover:text-[var(--fm-ink)]"
-            }`}
-          >
-            Remediation
-          </button>
-          <button
             onClick={() => setActiveTab("reports")}
             className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
               activeTab === "reports"
@@ -180,11 +185,12 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
         </div>
 
         {/* Tab Content */}
-        <div className="p-8 fm-card">
+        <div className="p-4 sm:p-8 fm-card">
           {activeTab === "schedules" && <SchedulesSection />}
-          {activeTab === "violations" && <ViolationsSection />}
-          {activeTab === "remediation" && <RemediationSection />}
-          {activeTab === "reports" && <ReportsSection reportId={reportId} />}
+          {activeTab === "violations" && (
+            <ViolationsSection key={violationRefresh} target={violationId} onSaved={summary.reload} />
+          )}
+          {activeTab === "reports" && <ReportsSection key={reportId} reportId={reportId} />}
         </div>
 
         {/* Info Box */}
@@ -193,7 +199,8 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
           <p className="text-[var(--fm-ink2)]">
             Scheduled reports review the evidence for each registered AI system. Coverage counts
             applicable clauses supported by passing measurements. Frameworks without a clause map
-            appear as “Not assessed”.
+            appear as “Not assessed”. Assign remediation to link a violation to a finding and a task.
+            The violation stays open until someone verifies the fix.
           </p>
         </div>
       </div>
@@ -342,24 +349,39 @@ function SchedulesSection() {
   );
 }
 
-function ViolationsSection() {
+const PAGE_SIZE = 50;
+const registerHref = (offset: number) => `/compliance-automation?tab=violations${offset ? `&offset=${offset}` : ""}`;
+
+function ViolationsSection({ target, onSaved }: { target?: string | null; onSaved: () => void }) {
+  const start = Number(useSearchParams().get("offset"));
+  const offset = Number.isSafeInteger(start) && start > 0 && start % PAGE_SIZE === 0 ? start : 0;
+  const detail = useOrgResource<ComplianceViolation>(target ? `/api/v1/compliance/violations/${encodeURIComponent(target)}` : null);
+  if (target === undefined) return <RecentViolations offset={offset} onSaved={onSaved} />;
+
+  return (
+    <div>
+      <Link className="mb-4 inline-block font-semibold underline" href={registerHref(offset)}>View recent violations</Link>
+      {!target ? <p role="alert">This link needs one violation ID.</p>
+        : detail.loading ? <p role="status">Loading violation...</p>
+        : detail.error || detail.data?.id !== target
+          ? <ReadError message={`Violation unavailable. ${detail.error || "The requested record was not returned."}`} retry={detail.reload} />
+          : <ViolationCard initial={detail.data} offset={offset} onSaved={onSaved} />}
+    </div>
+  );
+}
+
+function RecentViolations({ offset, onSaved }: { offset: number; onSaved: () => void }) {
   const { selectedOrg } = useOrg();
-  const { rows: violations, total, loading: isLoading, error, reload } = useComplianceList<ComplianceViolation>("violations", "?limit=50");
-  const getSeverityColor = (severity: string) => {
-    const colors: Record<string, string> = {
-      critical: "bg-red-100 border-red-600 text-red-800",
-      high: "bg-orange-100 border-orange-600 text-orange-800",
-      medium: "bg-yellow-100 border-yellow-600 text-yellow-800",
-      low: "bg-green-100 border-green-600 text-green-800",
-    };
-    return colors[severity.toLowerCase()] || "bg-[var(--fm-bg)] border-[var(--fm-line)] text-[var(--fm-ink)]";
-  };
+  const { rows: violations, total, loading: isLoading, error, reload } = useComplianceList<ComplianceViolation>("violations", `?limit=${PAGE_SIZE}&offset=${offset}`);
 
   if (isLoading) {
     return <div className="text-center text-[var(--fm-ink2)]">Loading violations...</div>;
   }
 
-  if (error) return <ReadError message={`Violations unavailable. ${error}`} retry={reload} />;
+  if (error) return <>
+    <ReadError message={`Violations unavailable. ${error}`} retry={reload} />
+    {offset > 0 && <Link className="font-semibold underline" href={registerHref(0)}>View recent violations</Link>}
+  </>;
 
   if (violations.length === 0) {
     return (
@@ -373,38 +395,17 @@ function ViolationsSection() {
   return (
     <div>
       <h2 className="text-2xl font-bold text-black">Compliance Violations</h2>
-      <p className="mb-6">Showing {violations.length} of {total} recorded violations for {selectedOrg?.name} across all dates.</p>
+      <div className="mb-6 flex flex-wrap justify-between gap-2">
+        <p>Showing {offset + 1}–{offset + violations.length} of {total} recorded violations for {selectedOrg?.name} across all dates.</p>
+        <nav className="flex gap-4 font-semibold underline" aria-label="Violation pages">
+          {offset > 0 && <Link href={registerHref(offset - PAGE_SIZE)}>Previous</Link>}
+          {total !== null && offset + violations.length < total && <Link href={registerHref(offset + PAGE_SIZE)}>Next</Link>}
+        </nav>
+      </div>
       <div className="space-y-4">
         {violations.map((violation) => (
-          <div
-            key={violation.id}
-            className={`rounded-lg border p-4 ${getSeverityColor(violation.severity)}`}
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <h4 className="font-bold">{violation.violation_type}</h4>
-                <p className="mt-1 text-sm">{violation.description}</p>
-                <p className="mt-2 text-xs font-semibold opacity-75">
-                  {violation.framework} • {violation.status.toUpperCase()}
-                </p>
-              </div>
-            </div>
-          </div>
+          <ViolationCard key={violation.id} initial={violation} offset={offset} onSaved={onSaved} />
         ))}
-      </div>
-    </div>
-  );
-}
-
-function RemediationSection() {
-  return (
-    <div>
-      <h2 className="mb-6 text-2xl font-bold text-black">Remediation Plans</h2>
-      <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-        <p className="font-semibold text-[var(--fm-ink)]">Coming soon</p>
-        <p className="mt-2 text-sm text-[var(--fm-ink3)]">
-          Remediation plans are not generated here yet. Track fixes for findings under Findings.
-        </p>
       </div>
     </div>
   );

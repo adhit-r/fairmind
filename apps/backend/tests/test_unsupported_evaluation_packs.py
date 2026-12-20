@@ -12,8 +12,6 @@ from tests.auth_helpers import auth_headers
 from src.domain.assurance.evaluation_v2 import TARGET_KINDS
 
 
-client = TestClient(app, headers=auth_headers())
-
 UNSUPPORTED_PACK_PREFIXES = (
     "/api/v1/modern-bias",
     "/api/v1/multimodal-bias",
@@ -49,6 +47,8 @@ def test_unsupported_evaluation_pack_requests_fail_closed(
     path: str,
     payload: dict[str, object] | None,
 ) -> None:
+    # A full suite can outlast the 30-minute session issued at collection time.
+    client = TestClient(app, headers=auth_headers())
     response = client.request(method, path, json=payload)
 
     # No route matches an unmounted family, so every method fails closed as 404.

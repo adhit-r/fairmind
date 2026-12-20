@@ -1,3 +1,5 @@
+import type { MonitoringSnapshot } from '@/lib/api/hooks/useSystemFile'
+
 /**
  * The report model from GET /api/v1/ai-governance/reports/overview (report_model_service.build_overview).
  * Sections are present only for the readers that need them; every number comes from the record.
@@ -75,12 +77,13 @@ export type GateSystem = {
   verdict: string | null
   approvalStatus: string | null
   confidence: number | null
+  monitoringSnapshot?: MonitoringSnapshot | null
   checks: { key: string; label: string | null; state: string; fails: boolean; stale: boolean }[]
 }
 
 export type Engineering = {
   toolExposure: { systemId: string; systemName: string; agent: string | null; tool: string; policy: string | null; gated: boolean; effect: string | null }[]
-  fairnessDrift: { systemId: string; systemName: string; threshold: number | null; points: { at: string; value: number }[] }[]
+  fairnessDrift: { systemId: string; systemName: string; threshold: number | null; points: { evidenceId?: string; at: string; value: number }[] }[]
   fixes: {
     title: string
     systemName: string
@@ -104,7 +107,7 @@ export type Auditor = {
   soa: null | {
     systemId: string
     systemName: string
-    controls: { key: string; control: string; title: string; group: string | null; readiness: ReadinessKey; applicability: string | null; justification: string | null }[]
+    controls: { key: string; control: string; title: string; group: string | null; readiness: ReadinessKey | 'excluded'; applicability: string | null; justification: string | null }[]
   }
   packs: { id: string; title: string; createdAt: string; manifestHash: string; items: number }[]
 }
@@ -112,7 +115,7 @@ export type Auditor = {
 export type RiskModel = {
   risks: { id: string; title: string; systemName: string; severity: string; likelihood: string; impact: number; chance: number; status: string; owner: string | null }[]
   heat: { chance: number; impact: number; count: number }[]
-  acceptanceWaiting: { id: string; title: string; systemName: string; owner: string | null; proposedBy: string | null; waitingDays: number | null }[]
+  acceptanceWaiting: { id: string; title: string; systemId?: string; systemName: string; owner: string | null; proposedBy: string | null; waitingDays: number | null }[]
 }
 
 export type Decision = { id: string; systemName: string; requestedBy: string | null; waitingDays: number | null }

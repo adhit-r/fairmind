@@ -27,7 +27,7 @@ type VersionRow = {
   approvedBy?: string; approvedAt: string; current: boolean; counts: Counts
 }
 type Delivery = {
-  id: string; recipient: string; channel: 'email' | 'auditor_pack'; status: 'waiting' | 'delivered' | 'failed' | 'shared'
+  id: string; recipient: string; channel: 'email' | 'auditor_pack'; status: 'waiting' | 'delivered' | 'failed' | 'shared' | 'expired' | 'revoked'
   reason?: string | null; packId?: string | null; attemptedAt?: string | null; deliveredAt?: string | null
 }
 type PackLink = { packId: string; token: string; expiresAt: string }
@@ -44,6 +44,8 @@ function changeLine(version: VersionRow, previous?: VersionRow) {
 function deliveryStatus(delivery: Delivery) {
   if (delivery.status === 'delivered') return { color: 'green' as const, label: `Delivered ${recordedAt(delivery.deliveredAt)}` }
   if (delivery.status === 'failed') return { color: 'red' as const, label: `Failed: ${delivery.reason || 'No reason recorded'}` }
+  if (delivery.status === 'expired') return { color: 'gray' as const, label: 'Link expired' }
+  if (delivery.status === 'revoked') return { color: 'gray' as const, label: 'Link revoked' }
   if (delivery.status === 'shared') return { color: 'green' as const, label: 'Shared' }
   return { color: 'gray' as const, label: 'Waiting' }
 }
@@ -70,13 +72,18 @@ export function ReportVersionPage({ definitionId, reportId }: { definitionId: st
   const address = typeof window === 'undefined' ? reportVersionPath(definitionId, reportId) : `${window.location.origin}${reportVersionPath(definitionId, reportId)}`
   const sent = Array.isArray(deliveries.data) ? deliveries.data : []
 
+  const shared = sent.find((item) => item.channel === 'auditor_pack' && item.status === 'shared')
+
   async function act<T>(key: string, call: () => Promise<{ success: boolean; error?: string; data?: T }>, after?: (data?: T) => void) {
     if (!orgId || busy) return
     setBusy(key)
     setProblem(null)
     const response = await call()
     setBusy(null)
-    if (!response.success) return setProblem(response.error || 'That did not work.')
+    if (!response.success) {
+      if (key === 'pack') deliveries.reload()
+      return setProblem(response.error || 'That did not work.')
+    }
     after?.(response.data)
     deliveries.reload()
   }
@@ -124,10 +131,12 @@ export function ReportVersionPage({ definitionId, reportId }: { definitionId: st
             <Button label="Download PDF" variant="primary" isLoading={busy === 'pdf'} onClick={() => orgId && void act('pdf',
               () => downloadApprovedReport(orgId, reportId, 'pdf', () => active.current).then(() => ({ success: true }), (e: Error) => ({ success: false, error: e.message })))} />
             <Button label="Open full report" variant="secondary" href={reportHref(data.systemId, reportId, definitionId)} />
-            {canWrite && <Button label="Send as auditor pack" variant="secondary" isLoading={busy === 'pack'} onClick={() => orgId && void act('pack',
+            {canWrite && shared?.packId && <Button label="Manage auditor link" variant="secondary" href={`/evidence/packs/${shared.packId}`} />}
+            {canWrite && !shared && !deliveries.loading && !deliveries.error && <Button label="Send as auditor pack" variant="secondary" isLoading={busy === 'pack'} onClick={() => orgId && void act('pack',
               () => apiClient.post<PackLink>(withOrg(api.systemAssuranceAuditorPack(reportId), orgId)),
               (result) => result && setPack(result))} />}
           </HStack>
+          {canWrite && <Text size="sm" color="secondary">Anyone with the link can download this approved report and its evidence window for 30 days. Use Audits to build a pack with current policies and the organisation ledger.</Text>}
         </VStack>
 
         {problem && <Banner status="error" title={problem} isDismissable onDismiss={() => setProblem(null)} />}

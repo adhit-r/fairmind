@@ -243,12 +243,29 @@ _COUNTS = (
 
 
 @router.get("/ai-systems/{system_id}/traces")
-def list_traces(system_id: str, limit: int = Query(default=50, ge=1, le=200), m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
+def list_traces(
+    system_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    metadata_only: bool = False,
+    m: OrgMembership = Depends(_member),
+    db: Session = Depends(get_db),
+):
     _system_or_404(db, m.org_id, system_id)
+    # Watch needs only identifiers and counts. Keep trace content off this read path.
+    fields = "t.trace_id, t.status, t.received_at, t.truncated" if metadata_only else "t.*"
     rows = db.execute(
-        text(f"SELECT t.*, {_COUNTS} FROM governance_agent_traces t WHERE t.system_id = :sid ORDER BY t.received_at DESC LIMIT :n"),
+        text(f"SELECT {fields}, {_COUNTS} FROM governance_agent_traces t WHERE t.system_id = :sid ORDER BY t.received_at DESC LIMIT :n"),
         {"sid": system_id, "n": limit},
     ).mappings().all()
+    if metadata_only:
+        return {"systemId": system_id, "traces": [
+            {
+                "traceId": r["trace_id"], "status": r["status"], "receivedAt": r["received_at"],
+                "truncated": bool(r["truncated"]), "stepCount": r["steps"],
+                "rationaleCoverage": round(r["explained"] / r["decisions"], 3) if r["decisions"] else None,
+            }
+            for r in rows
+        ]}
     return {"traces": [_trace_json(r, r["steps"], r["decisions"], r["explained"]) for r in rows]}
 
 

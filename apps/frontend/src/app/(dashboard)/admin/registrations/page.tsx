@@ -36,6 +36,7 @@ export default function RegistrationsPage() {
   const searchParams = useSearchParams()
   const [requests, setRequests] = useState<RegistrationRequest[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [filter, setFilter] = useState<string>(searchParams.get('status') || 'pending')
   const [reviewModal, setReviewModal] = useState<{ id: string; action: 'approve' | 'deny' } | null>(null)
   const [notes, setNotes] = useState('')
@@ -43,13 +44,15 @@ export default function RegistrationsPage() {
 
   const fetchRequests = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
       const data = await apiClient.get<{ requests: RegistrationRequest[] }>(
         `/api/v1/registrations?status_filter=${filter}`
       )
-      setRequests(data.data?.requests || [])
+      if (!data.success || !Array.isArray(data.data?.requests)) throw new Error(data.error || 'Could not load requests')
+      setRequests(data.data.requests)
     } catch (e) {
-      console.error(e)
+      setLoadError(e instanceof Error ? e.message : 'Could not load requests')
     } finally {
       setLoading(false)
     }
@@ -75,7 +78,7 @@ export default function RegistrationsPage() {
       if (!res.success) throw new Error(res.error || 'Please try again.')
       toast({
         title: reviewModal.action === 'approve' ? 'Request approved' : 'Request denied',
-        description: 'The applicant has been notified by email.',
+        description: 'Your decision has been recorded.',
       })
       setReviewModal(null)
       setNotes('')
@@ -92,8 +95,8 @@ export default function RegistrationsPage() {
       <div className="mx-auto max-w-5xl">
         <div className="mb-8 border-b border-[var(--fm-line)] pb-6 flex items-center justify-between">
           <div>
-            <h1 className="text-[30px] font-semibold tracking-[-.03em]">Access Requests</h1>
-            <p className="mt-2 text-gray-600">Review and approve org signup requests. Applicants are notified via email.</p>
+            <h1 className="text-[30px] font-semibold tracking-[-.03em]">Platform access requests</h1>
+            <p className="mt-2 text-gray-600">Platform admins review new workspaces. Existing teams review their own requests in <a href="/settings?section=team#join-requests" className="underline">Team join requests</a>.</p>
           </div>
           <div className="flex gap-2">
             {['pending', 'approved', 'denied'].map(s => (
@@ -111,6 +114,8 @@ export default function RegistrationsPage() {
           <div className="flex justify-center py-16">
             <div className="h-12 w-12 animate-spin rounded-full border-2 border-[var(--fm-line)] border-t-[var(--fm-ink)]" />
           </div>
+        ) : loadError ? (
+          <p role="alert">{loadError} <button className="underline" onClick={() => void fetchRequests()}>Try again</button></p>
         ) : requests.length === 0 ? (
           <div className="p-12 text-center fm-card">
             <IconClock className="mx-auto mb-4 h-12 w-12 text-gray-400" />

@@ -54,6 +54,7 @@ def main() -> None:
     from src.infrastructure.sandbox.launcher import SandboxConfig, SandboxLauncher, SandboxUnavailable
     from src.infrastructure.worker.api_client import LeaseStop, WorkerApiClient, WorkerRetry
     from src.infrastructure.worker.signer import KmsEd25519Signer, public_jwk
+    from src.application.evaluation_worker_adapters import ADAPTERS
     from src.infrastructure.worker.supervisor import SignerIdentity, Supervisor
 
     # Short timeouts: signing happens inside a 60 s lease.
@@ -81,6 +82,7 @@ def main() -> None:
             key_id=_required("FAIRMIND_WORKER_KEY_ID"),
             evaluator_id=_required("FAIRMIND_WORKER_EVALUATOR_ID"),
         ),
+        adapters=ADAPTERS,
     )
     log = logging.getLogger("supervisor")
     # systemd stop (SIGTERM, KillMode=mixed) lets the attempt in hand finish, then exits.

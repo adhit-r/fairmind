@@ -14,7 +14,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import {
-  askOwner, canConclude, concludeCheck, GRADES, gradeLabel, needsOverride, sendToLead, useAuditArea,
+  acceptArea, askOwner, canAcceptArea, canConclude, concludeCheck, GRADES, gradeLabel, needsOverride, sendToLead, useAuditArea,
   type AuditCheck, type Grade,
 } from '@/lib/api/hooks/useInternalAudit'
 
@@ -51,7 +51,7 @@ function Paper({ check, mayWrite, busy, orgId, act }: { check: AuditCheck; mayWr
         {check.ownerAnswers.length === 0 && <Text color="secondary">No question asked yet.</Text>}
         {check.ownerAnswers.map((o) => (
           <div key={o.id} style={{ display: 'grid', gap: 8 }}>
-            <p><span className="ia-muted">You asked {o.email}:</span> {o.questions[0]?.text}</p>
+            <p><span className="ia-muted">Question for {o.email}</span> {o.questions[0]?.text}</p>
             {o.answers
               ? <p className="ia-answer"><span className="ia-muted">{o.answeredAt?.slice(0, 10)}:</span> {Object.values(o.answers).join(' · ')}</p>
               : <p className="ia-muted">Waiting for an answer, sent {o.sentAt.slice(0, 10)}.</p>}
@@ -69,7 +69,7 @@ function Paper({ check, mayWrite, busy, orgId, act }: { check: AuditCheck; mayWr
       </section>
 
       <section style={{ paddingTop: 20, borderTop: '1px solid var(--fm-line)' }}>
-        <span className="ia-label">Your conclusion</span>
+        <span className="ia-label">{mayWrite ? 'Your conclusion' : 'Auditor conclusion'}</span>
         <div className="ia-grades" role="radiogroup" aria-label="Grade">
           {GRADES.map((g) => (
             <label key={g.value}>
@@ -123,6 +123,10 @@ export default function AreaPage() {
   if (loading || !data || !orgId) return <div className="fm-page"><Skeleton height={200} /></div>
 
   const { area, checks } = data
+  if (area.id !== areaId || area.auditId !== id) {
+    return <div className="fm-page"><Banner status="error" title="This area does not match the audit link" description="Open the area from your review queue." /></div>
+  }
+  const mayAccept = canAcceptArea(area, user?.id)
   const mayWrite = canConclude(area, user?.id) && area.auditStatus !== 'issued'
   const open = checks.filter((c) => !c.grade).length
 
@@ -131,16 +135,20 @@ export default function AreaPage() {
       <VStack gap={5}>
         <header style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <VStack gap={1}>
-            <Text color="secondary"><Link href={`/internal-audit/${id}`}>Back to the audit</Link></Text>
+            <Text color="secondary"><Link href={`/internal-audit/${encodeURIComponent(area.auditId)}`}>Back to the audit</Link></Text>
             <Heading level={1}>{area.name}</Heading>
             <Text color="secondary">{area.clauses.join(', ')} · {area.systemIds.length} system{area.systemIds.length === 1 ? '' : 's'}{area.auditorEmail ? ` · auditor ${area.auditorEmail}` : ''}</Text>
           </VStack>
+          {mayAccept && (
+            <Button label="Accept area" variant="primary" isDisabled={busy || open > 0} onClick={() => void act(() => acceptArea(orgId, area.id), `${area.name} accepted.`)} />
+          )}
           {mayWrite && <Button label={open ? `Send area to lead (${open} open)` : 'Send area to lead'} variant="primary" isDisabled={busy || open > 0} onClick={() => void act(() => sendToLead(orgId, areaId), 'The area was sent to the lead auditor.')} />}
         </header>
 
         {problem && <Banner status="error" title="That did not work" description={problem} />}
         {notice && <Banner status="success" title={notice} />}
-        {!mayWrite && <Banner status="info" title="Read only" description={area.auditStatus === 'issued' ? 'This audit has been issued.' : "Only this area's auditor can ask owners and record conclusions, and only during fieldwork."} />}
+        {mayAccept && <Banner status="info" title="Lead review" description={open ? 'This area still has unconcluded checks.' : 'Review the grades, statements and owner answers for each check before accepting this area.'} />}
+        {!notice && !mayAccept && !mayWrite && <Banner status="info" title={area.status === 'accepted' ? 'Area accepted' : 'Read only'} description={area.auditStatus === 'issued' ? 'This audit has been issued.' : "Only this area's auditor can ask owners and record conclusions, and only during fieldwork."} />}
 
         {checks.length === 0 || !check ? (
           <Text color="secondary">This area has no checks.</Text>

@@ -24,7 +24,7 @@ const LIBRARY: Array<{ section: string; links: Array<{ label: string; href: stri
   {
     section: 'Records',
     links: [
-      { label: 'Plan', href: '/plan', icon: ListChecks },
+      { label: 'Team tasks', href: '/plan', icon: ListChecks },
       { label: 'Findings', href: '/risks', icon: AlertTriangle },
       { label: 'Evidence', href: '/evidence', icon: FileCheck2 },
       { label: 'Exports', href: '/reports/system', icon: FileOutput },

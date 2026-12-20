@@ -122,6 +122,8 @@ jobs:
           echo "FAIRMIND_SANDBOX_IT_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Sandbox confinement
         run: uv run --frozen --extra test pytest -q -rfEs tests/test_sandbox_docker.py tests/test_sandbox_launcher.py tests/test_eval_runner.py
+      - name: Sandbox against hostile inputs (docs/eval-sandbox-threat-model.md)
+        run: uv run --frozen --extra test pytest -v -rA tests/test_sandbox_hostile_inputs.py
       - name: Supervisor end to end on the real sandbox
         run: uv run --frozen --extra test pytest -q -rfEs tests/test_worker_supervisor_postgres.py
       - name: No sandbox containers left

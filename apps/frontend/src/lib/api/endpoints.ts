@@ -263,6 +263,7 @@ export const API_ENDPOINTS = {
     run: (runId: string) => `/api/v1/packs/runs/${runId}`,
     stepOutput: (runId: string, stepId: string) => `/api/v1/packs/runs/${runId}/steps/${stepId}/output`,
     decision: (runId: string) => `/api/v1/packs/runs/${runId}/decision`,
+    stepDraft: (runId: string, stepId: string) => `/api/v1/packs/runs/${runId}/steps/${stepId}/draft`,
     agentStep: (runId: string, stepId: string) => `/api/v1/packs/runs/${runId}/steps/${stepId}/agent`,
     ask: '/api/v1/packs/ask',
     boards: '/api/v1/packs/boards',

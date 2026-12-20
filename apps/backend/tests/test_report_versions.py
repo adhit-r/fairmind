@@ -1,8 +1,18 @@
 """Versions of a saved report and the deliveries of each approved version."""
 
+import csv
+import io
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 from sqlalchemy import text
 
-from api.routes import evidence_packs
+from scripts.setup_db import AIUC_WORKBOOK, OECD_PRINCIPLES
+from src.application.services.evidence_pack_service import verify_manifest
+from src.application.services.framework_catalog_service import FrameworkCatalogService
+from src.application.services.governance_assurance_service import GovernanceAssuranceService
+from tests.test_report_routes import AIG, _exec, _org_of
 from database.connection import db_manager
 from src.infrastructure.email.resend_service import email_service
 from tests.test_system_assurance_schedule_api import PREFIX, scope  # noqa: F401  (scope is a fixture)
@@ -78,21 +88,118 @@ def test_unconfigured_email_fails_visibly_and_retry_resends_the_same_version(sco
     assert owner.post(f"{PREFIX}/deliveries/{failed['id']}/retry").status_code == 409
 
 
-def test_auditor_pack_delivery_links_the_pack(scope, monkeypatch):
+def test_unsupported_framework_does_not_create_a_delivery(scope):
     owner, viewer, stranger, definition = scope
     report = _approve(owner, definition, "08")
     url = f"{PREFIX}/versions/{report['id']}/auditor-pack"
     assert viewer.post(url).status_code == 403
     assert stranger.post(url).status_code == 404
-    # The fixture's framework is outside the clause map: the pack API refuses and no delivery is left behind.
     assert owner.post(url).status_code == 422
     assert owner.get(f"{PREFIX}/versions/{report['id']}/deliveries").json() == []
-    monkeypatch.setattr(evidence_packs, "clause_frameworks", lambda: [{"key": "schedule-api-test"}])
-    made = owner.post(url)
+
+
+def _catalogue_report(scope, key="iso-42001"):
+    owner, _, _, definition = scope
+    sid = definition["systemId"]
+    with db_manager.SessionLocal() as db:
+        catalogue = FrameworkCatalogService(db)
+        if key == "aiuc-1":
+            version = catalogue.import_workbook_bytes(AIUC_WORKBOOK.read_bytes(), source_filename=AIUC_WORKBOOK.name, actor_id="test")
+        elif key == "oecd-ai":
+            version = catalogue.import_principles_json(OECD_PRINCIPLES, actor_id="test")
+        else:
+            version = catalogue.import_catalogue_framework(key, actor_id="test")
+        assignment, _ = GovernanceAssuranceService(db).assign_framework(_org_of(sid), sid, version.version_id)
+    saved = owner.post(f"{PREFIX}/definitions", json={
+        "title": "Quarterly inspection", "system_id": sid, "assignment_id": assignment["id"],
+    })
+    assert saved.status_code == 201, saved.text
+    return _approve(owner, saved.json(), "08")
+
+
+@pytest.mark.parametrize(("key", "catalogue"), [("iso-42001", "ISO42001"), ("aiuc-1", "AIUC1"), ("oecd-ai", "OECDAI")])
+def test_approved_pack_freezes_real_report_and_share_lifecycle(scope, key, catalogue):
+    owner, viewer, _, _ = scope
+    report = _catalogue_report(scope, key)
+    before = _row(report["id"])
+    base = f"{PREFIX}/versions/{report['id']}"
+    # A live rebuild would export a different system and later evidence outside this period.
+    _exec("UPDATE governance_ai_systems SET name = 'Renamed after signoff' WHERE id = :id", id=report["systemId"])
+    made = owner.post(f"{base}/auditor-pack")
     assert made.status_code == 200, made.text
-    delivery = made.json()["delivery"]
-    assert (delivery["channel"], delivery["status"], delivery["packId"]) == ("auditor_pack", "shared", made.json()["packId"])
-    assert made.json()["token"] and viewer.get(f"{PREFIX}/versions/{report['id']}/deliveries").json() == [delivery]
+    result = made.json()
+    pid = result["packId"]
+    url = f"{AIG}/packs/{pid}"
+    public = f"/api/v1/public/packs/{pid}"
+    response = viewer.get(public, params={"t": result["token"]})
+    assert response.status_code == 200, response.text
+    document = response.json()
+    manifest = document["manifest"]
+    assert manifest["frameworks"] == [catalogue]
+    assert manifest["approvedReport"] == report
+    assert manifest["approvedReport"]["data"]["controls"]
+    assert "Renamed after signoff" not in json.dumps(manifest)
+    assert "organisation" not in manifest and "ledger" not in manifest
+    assert verify_manifest(manifest, document["manifestHash"])["intact"]
+    assert viewer.get(f"{url}/download").json()["manifest"] == manifest
+    rows = list(csv.DictReader(io.StringIO(viewer.get(f"{url}/download?format=csv").content.decode("utf-8-sig"))))
+    assert rows[0]["sha256"] == report["sha256"]
+    assert sum(r["section"] == "controls" for r in rows) == len(report["data"]["controls"])
+    assert viewer.get(f"{base}/deliveries").json() == [result["delivery"]]
+    assert owner.post(f"{base}/auditor-pack").status_code == 409
+    assert owner.delete(f"{url}/share").status_code == 200
+    assert viewer.get(public, params={"t": result["token"]}).status_code == 404
+    assert viewer.get(f"{base}/deliveries").json()[0]["status"] == "revoked"
+    renewed = owner.post(f"{base}/auditor-pack")
+    assert renewed.status_code == 200
+    renewal = renewed.json()
+    # An old pack must not reactivate a second link through the generic share route.
+    assert owner.post(f"{url}/share").status_code == 409
+    _exec("UPDATE governance_evidence_packs SET share_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = :id", id=renewal["packId"])
+    assert viewer.get(f"/api/v1/public/packs/{renewal['packId']}", params={"t": renewal["token"]}).status_code == 410
+    assert viewer.get(f"{base}/deliveries").json()[-1]["status"] == "expired"
+    assert owner.post(f"{url}/share").status_code == 200
+    assert owner.post(f"{url}/share").status_code == 200  # rotate this one link
+    assert _row(report["id"]) == before
+
+
+def test_two_simultaneous_send_attempts_create_only_one_shared_pack(scope):
+    owner, _, _, _ = scope
+    report = _catalogue_report(scope)
+    base = f"{PREFIX}/versions/{report['id']}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: owner.post(f"{base}/auditor-pack"), range(2)))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    assert len(owner.get(f"{base}/deliveries").json()) == 1
+
+
+def test_delivery_failure_rolls_back_pack_and_link(scope, monkeypatch):
+    from api.routes import report_versions
+
+    owner, _, _, _ = scope
+    report = _catalogue_report(scope)
+    base = f"{PREFIX}/versions/{report['id']}"
+    before = owner.get(f"{AIG}/packs").json()
+    insert = report_versions.insert_pack
+
+    def interrupt(*args, **kwargs):
+        insert(*args, **kwargs)
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="Delivery interrupted")
+
+    monkeypatch.setattr(report_versions, "insert_pack", interrupt)
+    assert owner.post(f"{base}/auditor-pack").status_code == 503
+    assert owner.get(f"{AIG}/packs").json() == before
+    assert owner.get(f"{base}/deliveries").json() == []
+
+
+def test_invalid_approved_digest_never_exports(scope):
+    owner, _, _, _ = scope
+    report = _catalogue_report(scope)
+    _exec("UPDATE governance_audit_reports SET narrative = 'Changed' WHERE id = :id", id=report["id"])
+    base = f"{PREFIX}/versions/{report['id']}"
+    assert owner.post(f"{base}/auditor-pack").status_code == 409
+    assert owner.get(f"{base}/deliveries").json() == []
 
 
 def test_recipient_addresses_are_checked_without_a_regex():

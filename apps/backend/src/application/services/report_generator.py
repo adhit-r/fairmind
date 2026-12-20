@@ -568,6 +568,29 @@ _CELL_WORDS = {"proven": "Proven", "attested": "Attested", "excluded": "Excluded
                "planned": "Planned", "atorg": "At organisation", "fails": "Failing", "stale": "Stale", "open": "Open", "none": "Not tracked"}
 
 
+def _monitoring_result(snapshot: Dict[str, Any]) -> str:
+    """Describe only what the snapshot demonstrated at report time, as on the Monitoring page."""
+    if not snapshot:
+        return "No snapshot recorded. Record a monitoring snapshot."
+    comparison = snapshot.get("comparisonStatus")
+    if comparison == "baseline_changed":
+        return "Drift unknown. Baseline changed. Record a new snapshot against the latest fairness test."
+    if comparison == "superseded":
+        return "Drift unknown. System changed. Check the fairness baseline and record a new snapshot."
+    if comparison == "stale":
+        return "Drift unknown. Snapshot stale. Record a new snapshot and check the upload cadence."
+    passed = snapshot.get("allChecksPass")
+    if comparison == "current":
+        if snapshot.get("driftStatus") == "drifting":
+            return "Drift detected"
+        if snapshot.get("driftStatus") == "stable" and passed is not None:
+            return "Stable against the baseline" if passed else "Disparity outside thresholds"
+    prefix = "Outside thresholds. " if passed is False else ""
+    if comparison == "no_baseline":
+        return prefix + "Drift unknown. No baseline. Run a fairness test, then record a matching snapshot."
+    return prefix + "Drift unknown. Incomplete comparison. Check the groups and attributes, then record a new snapshot."
+
+
 def _role_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
     """A sealed role report as (heading, header_row | None, rows): every figure read from the stored model."""
     m = report.get("data") or {}
@@ -606,12 +629,30 @@ def _role_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
         names = [x["name"] for x in gr["systems"]]
         out.append(("Where systems fall short", ("Requirement", *names), [(f"{x['control']} {x['title']}", *[_CELL_WORDS.get(c, c) for c in x["cells"]]) for x in gr["requirements"]]))
     if (sy := m.get("systems")) is not None:
+        def check_name(c):
+            state = "failing" if c["fails"] else "out of date" if c.get("stale") else c["state"]
+            return f"{c['label']}: {state}"
+
         out.append(("Release gate", ("System", "Verdict", "Checks"),
-                    [(x["name"], s(x["verdict"]), "; ".join(f"{c['label']}: {'failing' if c['fails'] else c['state']}" for c in x["checks"])) for x in sy]))
+                    [(x["name"], s(x["verdict"]), "; ".join(map(check_name, x["checks"]))) for x in sy]))
     if e := m.get("engineering"):
         out.append(("Agent tools", ("System", "Tool", "Policy", "A person approves"), [(x["systemName"], x["tool"], s(x["policy"]), "Yes" if x["gated"] else "No") for x in e["toolExposure"]]))
-        out.append(("Fairness over time", ("System", "Latest disparate impact", "Limit", "Runs"),
-                    [(x["systemName"], s(x["points"][-1]["value"]), s(x["threshold"]), s(len(x["points"]))) for x in e["fairnessDrift"]]))
+        # Older seals did not record monitoring. Never infer it from a series of fairness tests.
+        monitoring = []
+        for system in m.get("systems") or []:
+            if "monitoringSnapshot" in system:
+                snapshot = system["monitoringSnapshot"] or {}
+                monitoring.append((system["name"], s(snapshot.get("createdAt")), _monitoring_result(snapshot),
+                                   s(snapshot.get("evidenceId")), s(snapshot.get("baselineEvidenceId"))))
+        if monitoring:
+            out.append(("Monitoring drift", ("System", "Recorded at", "Comparison", "Snapshot ID", "Baseline used"), monitoring))
+        history = []
+        for series in e["fairnessDrift"]:
+            if series["points"]:
+                last = series["points"][-1]
+                history.append((series["systemName"], s(last["at"]), s(last["value"]), s(series["threshold"]),
+                                s(len(series["points"])), s(last.get("evidenceId"))))
+        out.append(("Fairness test history", ("System", "Last test shown", "Disparate impact", "Limit", "Tests shown", "Test ID"), history))
         out.append(("Fixes to make", ("Fix", "System", "Priority", "Status"), [(x["title"], x["systemName"], s(x["priority"]), s(x["status"])) for x in e["fixes"]]))
     if a := m.get("auditor"):
         led = a["ledger"]
@@ -749,13 +790,19 @@ def generate_snapshot_pdf(report: Dict[str, Any], content_hash: str) -> bytes:
     if _is_role(report):
         for label, parts in _bars(report):
             story += [Spacer(1, 8), Paragraph(escape(f"{label}: " + ", ".join(f"{v} {n}" for v, _, n in parts)), styles["BodyText"]), _bar_drawing(parts)]
+    # Long evidence IDs otherwise squeeze the comparison and the system name to a few characters.
+    widths = {
+        "Monitoring drift": ["16%", "18%", "30%", "18%", "18%"],
+        "Fairness test history": ["18%", "20%", "16%", "10%", "12%", "24%"],
+    }
     for heading, head, rows in _sections(report, content_hash):
         story.append(Paragraph(heading, styles["Heading2"]))
         if not rows:
             story.append(Paragraph("None recorded.", styles["Normal"]))
             continue
         cell = lambda v: Paragraph(escape(v), styles["BodyText"])  # noqa: E731
-        table = Table([[cell(c) for c in row] for row in ([head] if head else []) + rows], hAlign="LEFT", splitInRow=int(is_assurance))
+        table = Table([[cell(c) for c in row] for row in ([head] if head else []) + rows], hAlign="LEFT",
+                      colWidths=widths.get(heading), splitInRow=int(is_assurance))
         table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         story.append(table)
     buffer = BytesIO()

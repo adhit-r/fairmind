@@ -93,7 +93,7 @@ export interface GateCheck {
   evidenceId: string | null
   /** Records that still cause this check to fail. Its newest record (evidenceId) can be a pass. */
   failureEvidenceIds?: string[]
-  detail: { all_checks_pass?: boolean | null; rows?: number; attributes?: string[] } | null
+  detail: { all_checks_pass?: boolean | null; drift_status?: DriftStatus; comparison_status?: ComparisonStatus; rows?: number; attributes?: string[] } | null
   /** The provenance class of the record the check read; null when nothing current is on file. Absent in payloads older than the field. */
   evidenceClass?: string | null
   /** The monitoring snapshot is older than its cadence allows; the check reads open. */
@@ -111,12 +111,16 @@ export interface ReleaseGate {
   confidence: number
   band: 'measured' | 'estimated' | 'unknown'
   checks: GateCheck[]
+  monitoringBaselineId?: string | null
+  monitoringSnapshot?: MonitoringSnapshot | null
   reasons: string[]
   /** Checks proven and passing; a failing check is counted in failing instead. */
   proven: number
   attested: number
   open: number
   failing?: number
+  /** Retirement takes precedence over a historical approval. */
+  retired?: boolean
   /** The latest approval request's status, or not_requested. */
   approvalStatus?: string
   systemId?: string
@@ -260,12 +264,14 @@ export interface FairnessMapping {
 
 export interface FairnessRunResult {
   runId: string
+  systemId?: string
   evidenceId: string
   title: string
   result: {
     rows: number
     all_checks_pass: boolean
     smallest_group: number | null
+    mapping?: { outcome: string; prediction: string | null; score: string | null; attributes: string[]; favorable_label: string | null }
     evidence_confidence: number
     /** alpha: the significance level after the Bonferroni split over `tests` checks. */
     thresholds: { disparate_impact_ratio: number; gap: number; alpha: number; tests: number }
@@ -288,15 +294,29 @@ export interface FairnessRunResult {
   gate: ReleaseGate
 }
 
-export interface MonitoringRunSummary {
+export type DriftStatus = 'stable' | 'drifting' | 'unknown'
+
+export type ComparisonStatus = 'current' | 'no_baseline' | 'baseline_changed' | 'superseded' | 'stale' | 'incomplete'
+
+export interface MonitoringSnapshot {
   evidenceId: string
+  createdAt: string
+  baselineEvidenceId?: string | null
+  allChecksPass: boolean | null
+  /** The original threshold result and drift judgment stay with the evidence. */
+  recordedDriftStatus?: DriftStatus
+  recordedAllChecksPass?: boolean | null
+  /** What this snapshot can say about the system and its baseline today. */
+  driftStatus?: DriftStatus
+  comparisonStatus?: ComparisonStatus
+}
+
+export interface MonitoringRunSummary extends MonitoringSnapshot {
   title: string
   rows: number | null
-  allChecksPass: boolean | null
   overallPsi: number | null
   attributes: Array<{ attribute: string; disparateImpactRatio: number; maxRateDrift: number | null; worstPsi: number | null; checks: Record<string, boolean> }>
   confidence: number
-  createdAt: string
 }
 
 export interface MonitoringMapping {
@@ -316,6 +336,7 @@ export interface MonitoringPolicy {
 export interface MonitoringWatch {
   policy: MonitoringPolicy
   consecutiveDrifting: number
+  consecutiveOutsideThresholds?: number
   findingId: string | null
   findingOpened: boolean
 }
@@ -327,6 +348,7 @@ export interface MonitoringRunResult {
   result: {
     rows: number
     all_checks_pass: boolean
+    drift_status?: DriftStatus
     overall_psi: number | null
     evidence_confidence: number
     baseline: { present: boolean; rows: number | null }
@@ -350,11 +372,13 @@ export interface MonitoringRunResult {
 
 export interface DecisionSeal {
   id: string
+  decisionId?: string | null
   requestId: string
   decision: 'approved' | 'rejected'
   chainHead: string
   evidenceCount: number
-  gate: { verdict?: string; confidence?: number }
+  evidenceIds?: string[]
+  gate: { verdict?: string; confidence?: number; systemVersion?: string | null }
   sealedBy: string | null
   createdAt: string
   verification: { status: 'intact' | 'broken'; changed: string[]; missing: string[]; addedSince: number }
@@ -367,6 +391,8 @@ export interface ClauseMapFramework {
   clauses: Array<{
     key: string
     control: string
+    /** Active control assessments for this clause in the confirmed system scope. */
+    assessmentIds?: string[]
     title: string
     group: string | null
     /** proven only through a check that satisfies the clause; partial when the proof comes through a weaker link. */
@@ -383,6 +409,7 @@ export interface ClauseMapFramework {
 
 export interface ClauseMap {
   systemId?: string
+  gateChecks?: string[]
   verdict: string | null
   confidence: number | null
   frameworks: ClauseMapFramework[]
@@ -461,13 +488,30 @@ type Get = <T>(path: string) => Promise<ApiResponse<T>>
 
 /** Fetch one system's file into its scope; every write is dropped once the state has moved to another scope.
  *  The packs routes are scoped by `orgId`; without one the file has no evaluation runs. */
-export async function loadSystemFile(request: Get, systemId: string, scopeKey: string, update: (next: (s: SystemFileState) => SystemFileState) => void, orgId?: string | null) {
+export async function loadSystemFile(request: Get, systemId: string, scopeKey: string, update: (next: (s: SystemFileState) => SystemFileState) => void, orgId?: string | null, mode: 'all' | 'decision' = 'all') {
   const get: Get = (path) => request(orgId ? withOrg(path, orgId) : path)
   const write = (next: (v: SystemFileView) => SystemFileView) => update((s) => writeEvaluationScopeState(s, scopeKey, next(s.value)))
   write((v) => ({ ...v, loading: true }))
   const sys = await get<SystemRecord>(`${GOV}/systems/${systemId}`)
   if (!sys.success || sys.data?.id !== systemId) {
     write((v) => ({ file: { ...v.file, system: null }, loading: false, error: sys.error || 'System not found' }))
+    return
+  }
+  const system = sys.data
+  // A successful release decision changes the lifecycle stage, approval, gate and seals.
+  // Preserve unrelated data and avoid refetching every panel on a single write.
+  const approvalRead = get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`)
+  const gateRead = get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`)
+  const sealsRead = get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`)
+  if (mode === 'decision') {
+    const [approval, gate, seals] = await Promise.all([approvalRead, gateRead, sealsRead])
+    write((v) => ({
+      file: {
+        ...v.file, system,
+        approval: unwrap(approval, null), gate: unwrap(gate, null), seals: unwrap(seals, []),
+      },
+      loading: false, error: null,
+    }))
     return
   }
   const q = `system_id=${encodeURIComponent(systemId)}`
@@ -477,17 +521,17 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
     : Promise.resolve<ApiResponse<PolicyGate | null>>({ success: false, error: 'no organization' })
   const [evidence, approval, remediation, risks, reports, gate, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, liveRuns] = await Promise.all([
     get<EvidenceSummary>(`${GOV}/evidence/${systemId}/summary`),
-    get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`),
+    approvalRead,
     get<RemediationStatus>(`${GOV}/remediation?${q}`),
     get<RiskStatus>(`${GOV}/dashboard/risk?${q}`),
     get<AuditReport[]>(`${GOV}/reports?${q}`),
-    get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`),
+    gateRead,
     policyGateRequest,
     get<FairnessRunSummary[]>(`${GOV}/systems/${systemId}/fairness-runs`),
     orgId ? get<EngineRun[]>(`/api/v1/packs/systems/${encodeURIComponent(systemId)}/evaluation-runs`) : Promise.resolve<ApiResponse<EngineRun[]>>({ success: true, data: [] }),
     get<MonitoringRunSummary[]>(`${GOV}/systems/${systemId}/monitoring-runs`),
     get<MonitoringPolicy>(`${GOV}/systems/${systemId}/monitoring-policy`),
-    get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`),
+    sealsRead,
     get<ClauseMap>(`${GOV}/systems/${systemId}/clause-map`),
     orgId ? get<LiveRunSummary | null>(`/api/v1/packs/ai-systems/${encodeURIComponent(systemId)}/traces/summary`) : Promise.resolve<ApiResponse<LiveRunSummary | null>>({ success: true, data: null }),
   ])
@@ -520,14 +564,15 @@ export function useSystemFile(systemId: string | undefined) {
   const { file, loading, error } = viewSystemFile(state, scopeKey)
   const lastRead = useRef<symbol | null>(null)
 
-  const refresh = useCallback(async () => {
+  const refreshFile = useCallback(async (mode: 'all' | 'decision') => {
     if (!systemId || awaitsOrg) return
     const read = Symbol()
     lastRead.current = read
     await loadSystemFile((path) => apiClient.get(path), systemId, scopeKey, (next) => {
       if (read === lastRead.current) setState(next)
-    }, selectedOrg?.id)
+    }, selectedOrg?.id, mode)
   }, [awaitsOrg, scopeKey, systemId, selectedOrg?.id])
+  const refresh = useCallback(() => refreshFile('all'), [refreshFile])
 
   useEffect(() => {
     setState((s) => enterSystemFileScope(s, scopeKey))
@@ -557,7 +602,7 @@ export function useSystemFile(systemId: string | undefined) {
       if (res.apiError?.status === 409) await refresh()
       throw new Error(res.error || 'Could not record the decision')
     }
-    await refresh()
+    await refreshFile('decision')
     return true
   }
 

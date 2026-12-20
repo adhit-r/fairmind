@@ -64,9 +64,84 @@ for (const path of ['/monitoring', '/environment?system=sys-b']) {
     await expect(page.getByText('Gate access denied').first()).toBeVisible()
     await expect(row).toContainText('Gate status unknown')
     const counts = page.getByRole('list', { name: path.startsWith('/environment') ? /Environmental checks/ : /Monitoring across/ })
-    await expect(counts.getByRole('listitem').filter({ hasText: path.startsWith('/environment') ? 'Fails' : 'Drifting' })).toContainText('—')
+    await expect(counts.getByRole('listitem').filter({ hasText: path.startsWith('/environment') ? 'Fails' : 'Outside thresholds' })).toContainText('—')
   })
 }
+
+test('monitoring distinguishes the first snapshot from a drift comparison and separates scheduling paths', async ({ page }) => {
+  const date = '2026-11-12T12:00:00Z'
+  const sys = '/ai-governance/systems/sys-b'
+  await page.route('**/api/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname.split('/api/v1')[1]
+    if (path === sys) return route.fulfill({ json: { id: 'sys-b', workspaceId: 'ws-1', name: 'Grid system B', owner: 'owner-b', riskTier: 'low', lifecycleStage: 'operate', metadata: {}, createdAt: date, updatedAt: date } })
+    if (path === '/ai-governance/approval/system/sys-b') return route.fulfill({ json: { request: null, decisions: [] } })
+    if (path === '/ai-governance/evidence/sys-b/summary') return route.fulfill({ status: 404, json: { detail: 'No evidence summary' } })
+    if (path === '/ai-governance/dashboard/risk') return route.fulfill({ json: { risks: [], suggested: [], summary: { total: 0, open: 0, automated: 0, suggested: 0, bySeverity: { low: 0, medium: 0, high: 0, critical: 0 } } } })
+    if (path === '/packs/ai-systems/sys-b/traces/summary') return route.fulfill({ json: null })
+    if (path === sys + '/monitoring-runs') return route.fulfill({ json: ['first', 'second', 'third'].map((evidenceId) => ({
+      evidenceId, attributes: [], createdAt: date, allChecksPass: true, driftStatus: 'unknown',
+    })) })
+    if (path === sys + '/monitoring-policy') return route.fulfill({ json: { cadenceHours: 24, driftWindow: 3 } })
+    if (path === sys + '/autopilot') return route.fulfill({ json: {
+      systemId: 'sys-b', mode: 'off', gate: { verdict: 'no_go', confidence: 0.2 }, steps: [], notes: [], sources: {}, events: [], canConnect: true,
+    } })
+    if (path.startsWith(sys + '/') || ['/ai-governance/remediation', '/ai-governance/reports'].includes(path)) return route.fulfill({ status: 404, json: { detail: 'No record' } })
+    return route.fallback()
+  })
+  await page.goto('/monitoring')
+  const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Grid system B', exact: true }) })
+  await expect(row).toContainText('Drift unknown')
+  await expect(row).not.toContainText('Stable')
+  await expect(page.getByRole('link', { name: 'Schedule compliance reports' })).toHaveAttribute('href', '/compliance-automation')
+  await row.getByRole('link', { name: 'Cadence and CI' }).click()
+  const drawer = page.getByRole('dialog', { name: 'Monitoring and live runs' })
+  // The first visit compiles the system page under next dev. Give navigation
+  // its own budget while keeping the normal assertions for the fetched data.
+  await expect(drawer).toBeVisible({ timeout: 15_000 })
+  await expect(drawer.getByText(/Drift unknown/)).toBeVisible()
+  await expect(drawer.getByLabel('Expected cadence')).toHaveValue('24')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(drawer.getByRole('button', { name: 'Copy workflow' })).toBeInViewport()
+  await expect(drawer).toBeInViewport({ ratio: 0.99 })
+  // History and the workflow code scroll inside their own bounds.
+  expect(await drawer.locator('pre').first().evaluate((el) => el.getBoundingClientRect().right)).toBeLessThanOrEqual(390)
+  expect(await drawer.locator('.fm-sf-embed').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  // Changing the fragment keeps the same system page mounted.
+  await page.goto(new URL('#operate', page.url()).href)
+  await expect(page.getByRole('dialog', { name: 'Record a monitoring snapshot' })).toBeVisible()
+  await page.goBack()
+  await expect(drawer.getByLabel('Expected cadence')).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto('/monitoring')
+  await row.getByRole('link', { name: 'Set up Autopilot' }).click()
+  await expect(page).toHaveURL(/systems\/sys-b\?stage=assess#autopilot$/)
+  await expect(page.getByRole('textbox', { name: 'monitoring data URL' })).toBeVisible()
+})
+
+test('monitoring hides obsolete comparisons until a new snapshot uses the current baseline', async ({ page }) => {
+  let comparison = 'baseline_changed'
+  await page.route('**/systems/sys-b/monitoring-runs**', (route) => route.fulfill({ json: [{
+    evidenceId: comparison === 'current' ? 'newer' : 'original',
+    createdAt: '2026-11-12T12:00:00Z', allChecksPass: true, recordedDriftStatus: 'stable',
+    driftStatus: comparison === 'current' ? 'stable' : 'unknown', comparisonStatus: comparison,
+    overallPsi: 0.015, attributes: [{ attribute: 'gender', maxRateDrift: 0.029 }],
+  }] }))
+  const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Grid system B', exact: true }) })
+  await page.goto('/monitoring')
+  await expect(row).toContainText('Snapshot received')
+  await expect(row).toContainText('Drift unknown · Baseline changed')
+  await expect(row).toContainText('Record a new snapshot against the latest fairness test.')
+  await expect(row).not.toContainText(/Stable|0\.015|0\.029/)
+  comparison = 'current'
+  await page.reload()
+  await expect(row).toContainText('Stable against the baseline')
+  await expect(row).toContainText('0.015')
+  await expect(row).toContainText('0.029')
+  comparison = 'stale'
+  await page.reload()
+  await expect(row).toContainText('Drift unknown · Snapshot stale')
+  await expect(row).not.toContainText(/Stable|0\.015|0\.029/)
+})
 
 test('policy alerts only show a scoped empty result after retry succeeds', async ({ page }) => {
   let denied = true
@@ -101,4 +176,24 @@ test('review queue keeps available items, identifies missing feeds and distingui
   await expect(page.getByRole('heading', { name: 'No items match this filter' })).toBeVisible()
   await page.getByRole('button', { name: 'Show all types' }).click()
   await expect(page.getByText('Review rollout', { exact: true })).toBeVisible()
+})
+
+test('Shadow AI distinguishes a connected source with no data from an active check with no findings', async ({ page }) => {
+  let synced = false
+  await page.route('**/api/v1/shadow-ai', (route) => route.fulfill({ json: {
+    findings: [], resolved: [], map: { tools: [], teams: [], cells: {} },
+    coverage: {
+      sourceKinds: ['entra'], observedKinds: synced ? ['entra'] : [], entra: synced,
+      proxyLogs: false, gateway: false, okta: false, mcpRegistry: false, people: 0,
+      approvedTools: 0, blockedTools: 0, ssoTools: 0, laptops: 0, seatLists: [],
+    },
+  } }))
+  await page.goto('/shadow-ai')
+  await expect(page.getByText('No checks are running', { exact: true })).toBeVisible()
+  await expect(page.getByText(/No open findings/)).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Review sources' })).toHaveAttribute('href', '/discovery/connect')
+  synced = true
+  await page.reload()
+  await expect(page.getByText('No open findings in active checks', { exact: true })).toBeVisible()
+  await expect(page.getByText('This result covers 1 of 7 checks.', { exact: true })).toBeVisible()
 })
