@@ -1,9 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
+import { SANDBOX_INPUTS_ENABLED, SANDBOX_RUNS_ENABLED } from '@/lib/assurance/sandboxFlags'
 
 import { BTN, BTN_P, LABEL, MUTED, Pill } from '@/components/packs/parts'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
@@ -69,7 +70,8 @@ function RunsTable({ runs, plans }: { runs: EvaluationRun[]; plans: EvaluationPl
       <div className="mt-3 border-t border-[var(--fm-line)] pt-4">
         <h3 className="text-[13.5px] font-semibold">No past plan runs</h3>
         <p className={sub}>
-          Results from individual checks are available under Evaluations.
+          This history covers earlier plans. Individual check results are under Evaluations.
+          {SANDBOX_RUNS_ENABLED && ' Find sandboxed runs in Assess under Recent runs.'}
         </p>
       </div>
     )
@@ -121,6 +123,28 @@ function Fact({ name, children }: { name: string; children: React.ReactNode }) {
   )
 }
 
+function EvaluationActions({ systemId }: { systemId: string }) {
+  const id = encodeURIComponent(systemId)
+  const assessment = `/systems/${id}?stage=assess`
+  return (
+    <section aria-label="New evaluation" className="grid gap-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <Link className={BTN_P} href={`/evaluations?system=${id}`}>Choose an evaluation</Link>
+        <Link className={BTN} href={SANDBOX_INPUTS_ENABLED ? `${assessment}#sandboxed-tests` : assessment}>
+          {SANDBOX_RUNS_ENABLED ? 'Prepare a sandboxed run' : SANDBOX_INPUTS_ENABLED ? 'Review sandbox inputs' : 'Open system assessment'}
+        </Link>
+      </div>
+      <p className={`max-w-[70ch] text-[13px] ${MUTED}`}>
+        {SANDBOX_RUNS_ENABLED
+          ? 'Open Assess to review plan preflight, check required inputs and see recent sandboxed runs.'
+          : SANDBOX_INPUTS_ENABLED
+            ? 'Only input setup is available for sandboxed tests. Ask an administrator to enable runs.'
+            : 'Sandboxed runs are disabled. Choose an individual evaluation or ask an administrator to enable sandboxed runs.'}
+      </p>
+    </section>
+  )
+}
+
 type EvaluationRunsScopeProps = {
   selectedOrg: Organization | null
   orgLoading: boolean
@@ -145,13 +169,15 @@ function ScopedEvaluationRunsPage({
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <p className={`max-w-[640px] text-[15px] ${MUTED}`}>
-            Browse past evaluation plans and runs. These records are read-only. Choose an evaluation to run a new check or see its results.
+            Choose a system to run checks and review results. Past plans and runs are read-only.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <SystemPicker />
         </div>
       </header>
+
+      {selectedOrg && realSystem && !orgLoading && !systemLoading && <EvaluationActions systemId={realSystem.id} />}
 
       {!selectedOrg && !initialLoading ? (
         <section className="fm-card grid content-start justify-items-start gap-3 p-6">
@@ -177,13 +203,6 @@ function ScopedEvaluationRunsPage({
         </div>
       ) : (
         <>
-          {realSystem && (
-            <div className="flex flex-wrap items-center gap-3">
-              <Link className={BTN_P} href={`/evaluations?system=${encodeURIComponent(realSystem.id)}`}>Choose an evaluation</Link>
-              <Link className={BTN} href={`/systems/${encodeURIComponent(realSystem.id)}?stage=assess`}>Open system assessment</Link>
-            </div>
-          )}
-
           {evaluations.error && (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#fde8e8] px-4 py-3 text-[13px] text-[#b42318]">
               <div className="min-w-0">
@@ -220,7 +239,7 @@ function ScopedEvaluationRunsPage({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 id="recent-runs-heading" className="text-[15px] font-semibold">Past plan runs</h2>
-                <p className={sub}>Technical status and governance verdict are judged separately.</p>
+                <p className={sub}>This table covers the earlier planner. Technical status and governance verdict are judged separately.</p>
               </div>
               <button type="button" onClick={() => void evaluations.refresh()} className={BTN}>Refresh</button>
             </div>
@@ -243,6 +262,15 @@ export function EvaluationRuns() {
   const linked = recordParam(useSearchParams(), 'system')
   const system = linked === undefined ? selectedSystem : systems.find((s) => s.id === linked)
   const realSystem = system?.metadata?.source === 'fallback' ? undefined : system
+  // Pin the initial choice too, so Back and shared links keep this system.
+  useEffect(() => {
+    if (linked !== undefined || systemLoading || error || !realSystem?.id) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('system')) return
+    url.searchParams.set('system', realSystem.id)
+    window.history.replaceState(null, '', url)
+  }, [linked, systemLoading, error, realSystem?.id])
+
   if (error) return <div role="alert">AI systems unavailable. {error} <button type="button" className={BTN} onClick={refreshSystems}>Try again</button></div>
   if (!systemLoading && linked !== undefined && !realSystem) {
     return <div role="alert"><p>Evaluation link unavailable</p><Link className={BTN} href="/runs?tab=evaluations">Choose another system</Link></div>

@@ -217,6 +217,28 @@ test('disabled run child gate renders no preview data and makes no v2 request', 
   expect(v2Requests).toEqual([])
 })
 
+test('a sandboxed run link never reads the default system for an invalid or ambiguous selection', async ({ page }) => {
+  test.skip(
+    process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true'
+      || process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true',
+    'requires the dev server with both assurance run preview gates enabled',
+  )
+
+  const v2Requests: string[] = []
+  await mockDashboardContext(page, { run: scopedRun, v2Requests })
+  const path = '/assurance/evaluations/run-1?system='
+  for (const id of ['missing', '', '%20system-1', 'system-1&system=missing']) {
+    await page.goto(path + id)
+    await expect(page.getByText(/Evaluation link unavailable/)).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Back to Evaluation runs' })).toHaveAttribute('href', '/runs?tab=evaluations')
+    await expect(page.getByRole('region', { name: 'Evidence trust state' })).toHaveCount(0)
+  }
+  expect(v2Requests).toEqual([])
+  await page.goto(path + 'system-1')
+  await expect(page.getByRole('region', { name: 'Evidence trust state' })).toBeVisible()
+  expect(v2Requests).toContain('/api/v1/ai-governance/organizations/org-1/systems/system-1/evaluation-v2/runs/run-1')
+})
+
 test('enabled run child gate renders execution, evidence, and governance as separate axes', async ({ page }) => {
   test.skip(
     process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true'
@@ -406,4 +428,61 @@ test('without the cancel permission a live run offers no cancel control', async 
   await page.goto('/assurance/evaluations/run-1')
   await expect(page.getByRole('region', { name: 'fairmind/task-accuracy@1.0.0' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Cancel/ })).toHaveCount(0)
+})
+
+test.describe('live evaluation results', () => {
+  test.skip(
+    process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED !== 'true'
+      || process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true',
+    'requires both assurance run preview gates',
+  )
+
+  test('a slow run refresh finishes before another poll starts', async ({ page }) => {
+    await page.clock.install()
+    await mockDashboardContext(page, { run: liveRun, jobs: liveJobs })
+    await page.goto('/assurance/evaluations/run-1?system=system-1')
+    const suite = page.getByRole('region', { name: 'fairmind/task-accuracy@1.0.0' })
+    await expect(suite.getByLabel('1 of 3 attempts used')).toBeVisible()
+
+    let reads = 0
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    await page.route('**/evaluation-v2/runs/run-1', async (route) => {
+      reads++
+      await pending
+      return fulfillJson(route, scopedRun)
+    })
+    try {
+      await page.clock.fastForward(5_000)
+      await expect.poll(() => reads).toBe(1)
+      // Beyond the 5s poll interval, inside the 10s HTTP timeout.
+      await page.clock.fastForward(6_000)
+    } finally {
+      release()
+    }
+    const evidence = page.getByRole('region', { name: 'Evidence trust state' })
+    await expect(evidence.getByText('Succeeded', { exact: true })).toBeVisible()
+    await page.clock.fastForward(10_000)
+    expect(reads).toBe(1)
+  })
+
+  test('rejects jobs from another run, retries and clears the result when access is lost', async ({ page }) => {
+    await page.clock.install()
+    await mockDashboardContext(page, { run: liveRun, jobs: liveJobs })
+    await page.route('**/evaluation-v2/runs/run-1/jobs', (route) =>
+      fulfillJson(route, { ...liveJobs, runId: 'another-run' }))
+    await page.goto('/assurance/evaluations/run-1?system=system-1')
+    const suite = page.getByRole('region', { name: 'fairmind/task-accuracy@1.0.0' })
+    await expect(page.getByText(/Job details unavailable/)).toBeVisible()
+    await expect(suite.getByLabel('1 of 3 attempts used')).toHaveCount(0)
+    await page.unroute('**/evaluation-v2/runs/run-1/jobs')
+    await page.getByRole('button', { name: 'Retry job details' }).click()
+    await expect(suite.getByLabel('1 of 3 attempts used')).toBeVisible()
+    await page.route('**/evaluation-v2/runs/run-1', (route) =>
+      route.fulfill({ status: 403, json: { detail: 'Access denied' } }))
+    await page.clock.fastForward(5_000)
+    await expect(page.getByRole('heading', { name: 'Evaluation access denied' })).toBeVisible()
+    await expect(suite).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Evidence trust state' })).toHaveCount(0)
+  })
 })

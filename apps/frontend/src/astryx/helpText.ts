@@ -77,7 +77,7 @@ export const PAGE_HELP: Record<string, PageHelp> = {
     docs: 'app/testing/evaluations',
   },
   '/runs': {
-    about: 'Follow each workflow run, decide at its gates, record the output of a step, and read the ledger of what happened.',
+    about: 'Follow each workflow run, decide at its gates and read the ledger. In Evaluation runs, choose a system to start a check or inspect past runs.',
     terms: [
       { term: 'Workflow run', meaning: 'Coordinates steps and people.' },
       { term: 'Evaluation run', meaning: 'One attempt at an evaluation.' },

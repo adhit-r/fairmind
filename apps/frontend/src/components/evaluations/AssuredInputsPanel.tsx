@@ -20,9 +20,9 @@ import {
   type EvaluationRunSummary,
   type TargetVersion,
 } from '@/lib/api/hooks/useAssuredEvaluation'
+import { SANDBOX_INPUTS_ENABLED, SANDBOX_RUNS_ENABLED } from '@/lib/assurance/sandboxFlags'
+import { PreflightStatus, usePlanPreflights } from './PlanPreflight'
 
-const UI_ENABLED = process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED === 'true'
-const RUN_UI_ENABLED = UI_ENABLED && process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED === 'true'
 const GREEN = '#12805f'
 const BLUE = '#1f6fc4'
 const RED = '#b42318'
@@ -104,20 +104,22 @@ const TONE: Record<RowState['kind'], { border: string; bg: string; iconBg: strin
   unknown: { border: 'var(--fm-line)', bg: '#fff', iconBg: '#ebebe7', iconFg: '#5a5f68' },
 }
 
-type PlanReadiness = 'ready' | 'waiting' | 'needs_new_file' | 'needs_file'
+type PlanReadiness = 'ready' | 'waiting' | 'needs_new_file' | 'needs_file' | 'unverified'
 
-const READINESS: Record<PlanReadiness, { label: string; colour: string }> = {
-  ready: { label: 'ready', colour: GREEN },
-  waiting: { label: 'waiting on scan', colour: BLUE },
-  needs_new_file: { label: 'needs a new file', colour: RED },
-  needs_file: { label: 'needs a file', colour: RED },
+const READINESS: Record<PlanReadiness, string> = {
+  ready: 'inputs ready',
+  waiting: 'waiting on scan',
+  needs_new_file: 'needs a new file',
+  needs_file: 'needs a file',
+  unverified: 'inputs unverified',
 }
 
-/** A plan is as ready as the worst input its suites require; unknown suites require every declared input. */
+/** File admission is independent of the server’s plan checks. */
 export function planReadiness(kinds: RowState['kind'][]): PlanReadiness {
   if (kinds.includes('rejected')) return 'needs_new_file'
   if (kinds.includes('missing')) return 'needs_file'
-  if (kinds.includes('held') || kinds.includes('unknown')) return 'waiting'
+  if (kinds.includes('unknown')) return 'unverified'
+  if (kinds.includes('held')) return 'waiting'
   return 'ready'
 }
 
@@ -133,11 +135,11 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const [targets, setTargets] = useState<TargetVersion[] | null>(null)
   const [setupError, setSetupError] = useState<string | null>(null)
   const [planError, setPlanError] = useState<string | null>(null)
-  const [historyFailed, setHistoryFailed] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [scanFailed, setScanFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [plans, setPlans] = useState<EvaluationPlanSummary[] | null>(null)
-  const [runs, setRuns] = useState<EvaluationRunSummary[]>([])
+  const [runs, setRuns] = useState<EvaluationRunSummary[] | null>(null)
   const [states, setStates] = useState<Map<string, ArtifactState> | null>(null)
   const [local, setLocal] = useState<Record<string, RowState>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
@@ -146,6 +148,9 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
   const [starting, setStarting] = useState(false)
   const [started, setStarted] = useState<Record<string, { runId?: string; error?: string }>>({})
+  const pendingStarts = useRef(new Map<string, string>())
+  const scanRequest = useRef(0)
+  const preflight = usePlanPreflights(orgId, systemId, SANDBOX_RUNS_ENABLED && !hiddenByPage && !setupError ? plans : null)
   const pickers = useRef<Record<string, HTMLInputElement | null>>({})
 
   const rows: InputRow[] = (targets ?? [])
@@ -159,22 +164,30 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       target: `${target.targetKey} ${target.version}`,
       plans: (plans ?? []).filter((plan) => plan.targetVersionId === target.id && plan.status !== 'archived').map((plan) => plan.name),
     })))
-  const digests = [...new Set(rows.map((row) => row.sha256))].slice(0, 32).join(',')
+  const digests = [...new Set(rows.map((row) => row.sha256))].join(',')
 
   const loadStates = useCallback(async () => {
+    const request = ++scanRequest.current
     if (!orgId || !digests) return
     try {
-      const found = await lookupArtifacts(orgId, digests.split(','))
+      // The lookup endpoint accepts at most 32 fingerprints per request.
+      const pending = digests.split(',')
+      const found: ArtifactState[] = []
+      while (pending.length) found.push(...await lookupArtifacts(orgId, pending.splice(0, 32)))
+      if (request !== scanRequest.current) return
+      setLocal({})
       setStates(new Map(found.map((item) => [item.sha256, item])))
       setScanFailed(false)
     } catch {
+      if (request !== scanRequest.current) return
+      setLocal({})
       setScanFailed(true)
       setStates(null)
     }
   }, [orgId, digests])
 
   useEffect(() => {
-    if (!UI_ENABLED || !orgId) return
+    if (!SANDBOX_INPUTS_ENABLED || !orgId) return
     let current = true
     fetchTargetVersions(orgId, systemId).then((versions) => {
       if (current) { setTargets(versions); setSetupError(null) }
@@ -190,7 +203,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
     // Reading plans can require additional permissions. Keep declared input uploads available.
     Promise.all([
       fetchPlans(orgId, systemId),
-      RUN_UI_ENABLED ? fetchSuiteInputRoles(orgId) : null,
+      SANDBOX_RUNS_ENABLED ? fetchSuiteInputRoles(orgId) : null,
     ]).then(([definitions, roles]) => {
       if (!current) return
       setPlans(definitions)
@@ -203,27 +216,65 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
         ? 'You need permission to read the plans and suites. Ask an administrator for access.'
         : 'Could not load the plans and suites.')
     })
-    if (RUN_UI_ENABLED) {
+    if (SANDBOX_RUNS_ENABLED) {
       fetchRunSummaries(orgId, systemId).then((value) => {
-        if (current) { setRuns(value); setHistoryFailed(false) }
-      }).catch(() => { if (current) setHistoryFailed(true) })
+        if (current) { setRuns(value); setHistoryError(null) }
+      }).catch((error) => {
+        if (!current) return
+        const status = error instanceof AssuredRequestError ? error.status : undefined
+        setHistoryError(status === 403
+          ? 'You need permission to view runs. Ask an administrator for access.'
+          : status === 404
+            ? 'Sandboxed runs are unavailable for this system. Ask an administrator to check the service.'
+            : 'Recent runs unavailable.')
+      })
     }
     return () => { current = false }
   }, [orgId, systemId, attempt])
 
   useEffect(() => { void loadStates() }, [loadStates])
 
-  if (!UI_ENABLED || !orgId) return null
+  // The system file and its inputs load after the initial hash navigation.
+  // Position the finished panel once, without moving focus on subsequent retries.
+  const anchored = useRef(false)
+  const settled = Boolean(setupError || (targets && plans && (!preflight.plans.length || preflight.checks)))
+  useEffect(() => {
+    if (hiddenByPage || !settled || anchored.current || window.location.hash !== '#sandboxed-tests') return
+    const frame = requestAnimationFrame(() => {
+      const panel = document.getElementById('sandboxed-tests')
+      if (!panel) return
+      panel.focus({ preventScroll: true })
+      panel.scrollIntoView({ block: 'start' })
+      // On narrow layouts the plan follows the file list instead of sitting beside it.
+      document.getElementById('sandbox-plan-preflight')?.scrollIntoView({ block: 'nearest' })
+      anchored.current = true
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [hiddenByPage, settled])
+
+  const recheck = () => {
+    // A teammate may have replaced a target, activated a plan or admitted a file.
+    setTargets(null)
+    setPlans(null)
+    setRuns(null)
+    setStates(null)
+    setLocal({})
+    setStarted((previous) => Object.fromEntries(Object.entries(previous).filter(([, result]) => result.runId)))
+    setAttempt((n) => n + 1)
+  }
+
+  if (!SANDBOX_INPUTS_ENABLED || !orgId) return null
   if (setupError) return (
-    <section className="fm-card fm-sf-embed" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
+    <section id="sandboxed-tests" tabIndex={-1} className="fm-card fm-sf-embed scroll-mt-36 md:scroll-mt-6" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
       <h2 className="text-base font-semibold">Inputs for sandboxed tests</h2>
       <p role="alert">{setupError}</p>
-      <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry setup</button>
+      <button type="button" className="underline" onClick={recheck}>Retry setup</button>
     </section>
   )
 
   const choose = async (row: InputRow, file: File | undefined) => {
     if (!file) return
+    scanRequest.current++
     setBusy(row.key)
     setNotes((n) => ({ ...n, [row.key]: '' }))
     try {
@@ -234,7 +285,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       }
       const result = await uploadArtifact(orgId, file)
       setLocal((l) => ({ ...l, [row.key]: result.state === 'available' ? { kind: 'admitted' } : { kind: 'held' } }))
-      void loadStates()
+      await loadStates()
     } catch (error) {
       if (error instanceof AssuredRequestError && error.code === 'artifact_rejected') {
         setLocal((l) => ({ ...l, [row.key]: { kind: 'rejected', reason: error.reasonCode ?? null } }))
@@ -250,38 +301,55 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
 
   const ready = rows.filter((row) => rowState(row, states, local).kind === 'admitted').length
 
-  const runnable = (plans ?? [])
-    .filter((plan) => plan.status === 'active' && (plan.deliveryMode ?? 'fairmind_worker') === 'fairmind_worker')
-    .map((plan) => {
-      const roles = plan.suites?.map((suite) => suiteRoles?.get(suite.suiteVersionId))
-      const known = roles && roles.length > 0 && roles.every(Boolean) ? new Set(roles.flat()) : null
-      const needed = rows.filter((row) => row.targetId === plan.targetVersionId && (!known || known.has(row.role)))
-      return { plan, needed, readiness: planReadiness(needed.map((row) => rowState(row, states, local).kind)) }
-    })
-    .filter((item) => item.needed.length > 0)
-  const chosen = runnable.filter((item) => item.readiness === 'ready' && !skipped.has(item.plan.id) && !started[item.plan.id]?.runId)
+  const runnable = preflight.plans.map((plan) => {
+    const check = preflight.checks?.get(plan.id)
+    const phase = check && 'result' in check && check.result.canCreateRun ? check.result.lifecyclePhase : null
+    const target = targets?.find((t) => t.id === plan.targetVersionId && t.status === 'active')
+    const roles = plan.suites?.map((suite) => suiteRoles?.get(suite.suiteVersionId))
+    let readiness: PlanReadiness = 'unverified'
+    if (target && roles?.length && roles.every((item) => item !== undefined)) {
+      const required = new Set(roles.flat())
+      const needed = rows.filter((row) => row.targetId === target.id && required.has(row.role))
+      // An explicitly empty set of roles is valid. Missing definitions are not.
+      if (needed.length === required.size) readiness = planReadiness(needed.map((row) => rowState(row, states, local).kind))
+    }
+    const eligible = Boolean(phase && readiness === 'ready' && canRun && runs && !historyError && !started[plan.id])
+    return { plan, readiness, check, phase, eligible }
+  })
+  const chosen = runnable.filter((item) => item.eligible && !skipped.has(item.plan.id))
 
   const runReady = async () => {
     setStarting(true)
     const results: typeof started = {}
-    for (const { plan } of chosen) {
-      const phases = plan.lifecyclePhases ?? []
+    for (const { plan, phase } of chosen) {
+      if (!phase) continue
+      // The response can be lost after the server commits. Retry that same
+      // request for this plan and phase until the outcome is known.
+      const intent = JSON.stringify([plan.id, phase])
+      const key = pendingStarts.current.get(intent) ?? crypto.randomUUID()
+      pendingStarts.current.set(intent, key)
       try {
-        const run = await startPlanRun(orgId, systemId, plan.id, phases.includes('pre_deploy') ? 'pre_deploy' : phases[0] ?? 'pre_deploy')
+        const run = await startPlanRun(orgId, systemId, plan.id, phase, key)
+        pendingStarts.current.delete(intent)
         results[plan.id] = { runId: run.id }
       } catch (error) {
-        results[plan.id] = { error: error instanceof Error ? error.message : 'The run did not start.' }
+        const status = error instanceof AssuredRequestError ? error.status : undefined
+        const rejected = status && status >= 400 && status < 500 && status !== 408
+        if (rejected) pendingStarts.current.delete(intent)
+        results[plan.id] = { error: rejected
+          ? 'The server declined this run. Recheck plans before trying again.'
+          : 'Submission could not be confirmed. Check Recent runs or recheck plans to retry the same request.' }
       }
     }
     setStarted((s) => ({ ...s, ...results }))
     setStarting(false)
     fetchRunSummaries(orgId, systemId)
-      .then((value) => { setRuns(value); setHistoryFailed(false) })
-      .catch(() => setHistoryFailed(true))
+      .then((value) => { setRuns(value); setHistoryError(null) })
+      .catch(() => setHistoryError('Recent runs unavailable.'))
   }
 
   return (
-    <section className="fm-card fm-sf-embed" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
+    <section id="sandboxed-tests" tabIndex={-1} className="fm-card fm-sf-embed scroll-mt-36 md:scroll-mt-6" aria-label="Inputs for sandboxed tests" hidden={hiddenByPage}>
     <div className="flex flex-wrap items-start gap-[18px] text-[var(--fm-ink)]">
       <div className="flex min-w-0 flex-col gap-4" style={{ flex: '999 1 520px' }}>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -295,14 +363,17 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
         {targets === null ? (
           <div className="h-20 animate-pulse rounded-xl bg-[var(--fm-bg)] motion-reduce:animate-none" />
         ) : rows.length === 0 ? (
-          <p className="text-sm text-[var(--fm-ink2)]">No sandboxed test declares an input for this system yet. Ask an administrator to configure a target, suite and active plan for this system.</p>
+          <p className="text-sm text-[var(--fm-ink2)]">
+            {runnable.length ? 'There are no declared files to upload. Check each plan below.'
+              : 'No sandboxed test declares an input for this system yet. Ask an administrator to configure a target, suite and active plan for this system.'}
+          </p>
         ) : (
           <ul className="flex flex-col gap-2.5">
             {rows.map((row) => {
               const state = rowState(row, states, local)
               const tone = TONE[state.kind]
               const rejection = state.kind === 'rejected' ? REJECTION[state.reason ?? ''] : undefined
-              const offerUpload = canUpload && (state.kind === 'missing' || state.kind === 'rejected')
+              const offerUpload = canUpload && (state.kind === 'missing' || state.kind === 'rejected' || state.kind === 'held')
               return (
                 <li key={row.key} className="flex flex-col gap-2.5 rounded-xl border p-3.5" style={{ borderColor: tone.border, background: tone.bg }}>
                   <div className="flex flex-wrap items-center gap-3.5">
@@ -333,7 +404,7 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                             type="file"
                             accept=".csv,.json,text/csv,application/json"
                             className="sr-only"
-                            disabled={busy !== null}
+                            disabled={busy !== null || starting}
                             onChange={(event) => void choose(row, event.target.files?.[0])}
                           />
                           <IconUpload size={13} aria-hidden="true" />
@@ -350,37 +421,25 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
       </div>
 
       <aside className="flex flex-col gap-3.5" style={{ flex: '1 1 240px' }}>
-        <div className="flex flex-col gap-3 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
-          <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Scan checks for</span>
-          <ul className="flex flex-col gap-2 text-[13px]">
-            {['Private keys', 'Credentials and secrets', 'Model reasoning traces', 'Unreadable content'].map((item) => (
-              <li key={item} className="flex items-center gap-2">
-                <span className="flex h-[18px] w-[18px] items-center justify-center rounded-md bg-[#ebebe7]"><IconCheck size={11} aria-hidden="true" /></span>{item}
-              </li>
-            ))}
-          </ul>
-        </div>
         {planError && (
-          <p role="alert">{planError} <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry plans</button></p>
+          <p role="alert">{planError} <button type="button" className="underline" onClick={recheck}>Retry plans</button></p>
         )}
-        {plans && !planError && rows.length > 0 && runnable.length === 0 && (
+        {SANDBOX_RUNS_ENABLED && plans && !planError && rows.length > 0 && runnable.length === 0 && (
           <p className="text-sm">No active worker plan uses these inputs. Ask an administrator to activate a plan and check its suite and target.</p>
         )}
-        {!RUN_UI_ENABLED && <p className="text-sm">This workspace supports input setup only. Ask an administrator to enable sandboxed runs.</p>}
-        {RUN_UI_ENABLED && runnable.length > 0 && (
-          <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
-            <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Plan inputs</span>
-            <div aria-hidden="true" className="flex h-2.5 gap-[3px] overflow-hidden rounded-full">
-              {runnable.map(({ plan, readiness }) => (
-                <span key={plan.id} className="flex-1" style={{ background: READINESS[readiness].colour }} />
-              ))}
-            </div>
-            <ul className="flex flex-col gap-1.5 text-[12.5px] text-[#3c4048]">
-              {runnable.map(({ plan, readiness }) => {
+        {!SANDBOX_RUNS_ENABLED && <p className="text-sm">This workspace supports input setup only. Ask an administrator to enable sandboxed runs.</p>}
+        {SANDBOX_RUNS_ENABLED && runnable.length > 0 && (
+          <div id="sandbox-plan-preflight" className="flex scroll-mb-5 flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
+            <h3 className="text-sm font-semibold">Plan preflight</h3>
+            <p className="text-xs text-[var(--fm-ink2)]">
+              A plan can queue when its inputs are admitted and preflight passes. A worker must pick it up to start testing.
+            </p>
+            <ul className="flex flex-col gap-3 text-[13px]" aria-live="polite">
+              {runnable.map(({ plan, readiness, check, eligible }) => {
                 const result = started[plan.id]
                 return (
-                  <li key={plan.id} className="flex flex-col gap-0.5">
-                    {readiness === 'ready' && canRun && !result?.runId ? (
+                  <li key={plan.id} className="flex flex-col gap-1 break-words">
+                    {eligible ? (
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
@@ -398,10 +457,10 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                       </label>
                     ) : (
                       <span className="flex items-center gap-2">
-                        <span className="h-2 w-2 flex-none rounded-full" style={{ background: READINESS[readiness].colour }} />
-                        {plan.name}: {result?.runId ? 'started' : READINESS[readiness].label}
+                        {plan.name}: {result?.runId ? 'submitted' : READINESS[readiness]}
                       </span>
                     )}
+                    {!result && <PreflightStatus check={check} />}
                     {result?.runId && (
                       <Link href={`/assurance/evaluations/${encodeURIComponent(result.runId)}?system=${encodeURIComponent(systemId)}`} className="pl-4 text-xs underline">
                         Open the run
@@ -412,11 +471,14 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                 )
               })}
             </ul>
+            <button type="button" className="self-start text-sm underline" disabled={starting || busy !== null || !preflight.checks} onClick={recheck}>
+              Recheck plans
+            </button>
             {canRun ? (
               <button
                 type="button"
                 className="mt-1 h-[38px] rounded-full bg-[var(--fm-ink)] text-[13.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-                disabled={starting || chosen.length === 0}
+                disabled={starting || busy !== null || chosen.length === 0}
                 onClick={() => void runReady()}
               >
                 {starting ? 'Starting' : 'Run what is ready'}
@@ -426,10 +488,10 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
             )}
           </div>
         )}
-        {historyFailed && (
-          <p role="alert">Recent runs unavailable. <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry loading runs</button></p>
+        {historyError && (
+          <p role="alert">{historyError} <button type="button" className="underline" onClick={recheck}>Retry loading runs</button></p>
         )}
-        {RUN_UI_ENABLED && !historyFailed && runs.length > 0 && (
+        {SANDBOX_RUNS_ENABLED && !historyError && runs && runs.length > 0 && (
           <div className="flex flex-col gap-2.5 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
             <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Recent runs</span>
             <ul className="flex flex-col gap-1.5 text-[13px]">
@@ -437,14 +499,30 @@ export function AssuredInputsPanel({ systemId, hidden: hiddenByPage = false }: {
                 <li key={run.id}>
                   <Link href={`/assurance/evaluations/${encodeURIComponent(run.id)}?system=${encodeURIComponent(systemId)}`} className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--fm-bg)]">
                     <span className="h-2 w-2 flex-none rounded-full" style={{ background: RUN_DOT[run.technicalStatus] ?? BLUE }} />
-                    <span className="flex-1 truncate">{plans?.find((plan) => plan.id === run.planId)?.name ?? 'Evaluation run'}</span>
-                    <span className="text-xs text-[var(--fm-ink3)]">{new Date(run.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
+                    <span className="min-w-0">
+                      <span className="block break-words">{plans?.find((plan) => plan.id === run.planId)?.name ?? 'Evaluation run'}</span>
+                      <span className="block text-xs text-[var(--fm-ink2)]">
+                        <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
+                        {' · '}{run.technicalStatus.replaceAll('_', ' ')}
+                      </span>
+                      <span className="font-mono text-xs text-[var(--fm-ink3)]">{run.id.slice(0, 8)}</span>
+                    </span>
                   </Link>
                 </li>
               ))}
             </ul>
           </div>
         )}
+        <div className="flex flex-col gap-3 rounded-[14px] border border-[var(--fm-line)] bg-white p-[18px]">
+          <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-[var(--fm-ink3)]">Scan checks for</span>
+          <ul className="flex flex-col gap-2 text-[13px]">
+            {['Private keys', 'Credentials and secrets', 'Model reasoning traces', 'Unreadable content'].map((item) => (
+              <li key={item} className="flex items-center gap-2">
+                <span className="flex h-[18px] w-[18px] items-center justify-center rounded-md bg-[#ebebe7]"><IconCheck size={11} aria-hidden="true" /></span>{item}
+              </li>
+            ))}
+          </ul>
+        </div>
       </aside>
     </div>
     </section>

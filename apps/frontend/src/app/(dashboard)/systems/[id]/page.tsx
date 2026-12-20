@@ -787,6 +787,8 @@ function SystemFileBody({ id }: { id: string }) {
 
       {versions && <div hidden={stage !== 'operate'}>{versions}</div>}
 
+      <AssuredInputsPanel key={JSON.stringify([selectedOrg?.id, id])} systemId={id} hidden={stage !== 'assess'} />
+
       <section className="fm-card" aria-labelledby="sf-needs" hidden={stage !== 'assess'}>
         <VStack gap={4}>
           <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
@@ -882,8 +884,6 @@ function SystemFileBody({ id }: { id: string }) {
           }}
         />
       </section>
-
-      <AssuredInputsPanel systemId={id} hidden={stage !== 'assess'} />
 
       <section className="fm-card" aria-labelledby="sf-trace">
         <VStack gap={4}>

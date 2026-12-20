@@ -1,25 +1,30 @@
 'use client'
 
-import { use, useEffect, useState } from 'react'
+import { use, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { IconArrowLeft } from '@tabler/icons-react'
 
 import { EvidenceTrustPanel } from '@/components/evaluations/EvidenceTrustPanel'
 import { RunJobsPanel } from '@/components/evaluations/RunJobsPanel'
 import { EvaluationWorkbenchStatusNotice } from '@/components/evaluations/EvaluationWorkbenchStatusNotice'
+import { BTN } from '@/components/packs/parts'
 import { FramedIcon } from '@/components/ui/FramedIcon'
-import { useSystemContext } from '@/components/workflow/SystemContext'
+import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { SystemLink, useLinkedSystem } from '@/components/workflow/SystemPicker'
 import { useOrg } from '@/context/OrgContext'
 import {
+  EvaluationWorkbenchRequestError,
   StaleEvaluationWorkbenchResultError,
   useEvaluationWorkbenchV2,
   type EvaluationRunV2,
 } from '@/lib/api/hooks/useEvaluationWorkbenchV2'
-import { fetchRunJobs, type RunJobs } from '@/lib/api/hooks/useAssuredEvaluation'
+import { AssuredRequestError, fetchRunJobs, type RunJobs } from '@/lib/api/hooks/useAssuredEvaluation'
+import { recordParam } from '@/lib/assurance/evaluationLinks'
+import { SANDBOX_INPUTS_ENABLED, SANDBOX_RUNS_ENABLED } from '@/lib/assurance/sandboxFlags'
 import {
   evaluationScopeKey,
   readEvaluationScopeState,
-  writeEvaluationScopeState,
   type EvaluationScopeState,
 } from '@/lib/evaluation-scope-state'
 
@@ -29,26 +34,41 @@ interface PageProps {
 
 type RunDetailState = {
   run: EvaluationRunV2 | null
-  loading: boolean
+  jobs?: RunJobs | null
   error: Error | null
 }
 
-const ASSURANCE_V2_UI_ENABLED = process.env.NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED === 'true'
-const ASSURANCE_V2_RUN_UI_ENABLED = ASSURANCE_V2_UI_ENABLED
-  && process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED === 'true'
 const TERMINAL_RUN = new Set(['succeeded', 'failed', 'timed_out', 'cancelled'])
 const POLL_MS = 5000
 
 export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
   const { runId } = use(params)
+  const linked = recordParam(useSearchParams(), 'system')
+  const { systems, selectedSystem, loading, error, refreshSystems } = useSystemContext()
+  const system = linked === undefined ? selectedSystem : systems.find((item) => item.id === linked)
+  const realSystem = system?.metadata?.source === 'fallback' ? undefined : system
+
+  // An explicit system must resolve before the workbench can request any runs.
+  if (linked !== undefined) {
+    if (loading) return <div role="status">Loading AI systems…</div>
+    if (error) return <div role="alert">AI systems unavailable. {error} <button type="button" className={BTN} onClick={refreshSystems}>Try again</button></div>
+    if (!realSystem) return (
+      <div role="alert" className="grid justify-items-start gap-3">
+        <p>Evaluation link unavailable. This run needs one accessible AI system.</p>
+        <Link className={BTN} href="/runs?tab=evaluations">Back to Evaluation runs</Link>
+      </div>
+    )
+  }
+  return <RunDetail runId={runId} realSystem={realSystem} systemLoading={loading} />
+}
+
+function RunDetail({ runId, realSystem, systemLoading }: { runId: string; realSystem?: AISystemSummary; systemLoading: boolean }) {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
-  const { selectedSystem, loading: systemLoading } = useSystemContext()
   useLinkedSystem()
-  const realSystem = selectedSystem.metadata?.source === 'fallback' ? undefined : selectedSystem
   const workbench = useEvaluationWorkbenchV2(
-    ASSURANCE_V2_RUN_UI_ENABLED ? selectedOrg?.id : undefined,
-    ASSURANCE_V2_RUN_UI_ENABLED ? realSystem?.workspaceId : undefined,
-    ASSURANCE_V2_RUN_UI_ENABLED ? realSystem?.id : undefined,
+    SANDBOX_RUNS_ENABLED ? selectedOrg?.id : undefined,
+    SANDBOX_RUNS_ENABLED ? realSystem?.workspaceId : undefined,
+    SANDBOX_RUNS_ENABLED ? realSystem?.id : undefined,
   )
   const scopeKey = evaluationScopeKey({
     organizationId: selectedOrg?.id,
@@ -58,122 +78,84 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
   })
   const [detailState, setDetailState] = useState<EvaluationScopeState<RunDetailState>>({
     scopeKey,
-    value: { run: null, loading: false, error: null },
+    value: { run: null, error: null },
   })
 
   const scopeCanLoad = Boolean(
-    ASSURANCE_V2_RUN_UI_ENABLED
+    SANDBOX_RUNS_ENABLED
       && selectedOrg?.id
       && realSystem?.workspaceId
       && realSystem.id,
   )
-  // Keep payload, loading, and failure state on the same exact scope key.
-  const {
-    run,
-    loading: detailLoading,
-    error: detailError,
-  } = readEvaluationScopeState(detailState, scopeKey, {
+  const { run, jobs, error: detailError } = readEvaluationScopeState(detailState, scopeKey, {
     run: null,
-    loading: scopeCanLoad,
     error: null,
   })
+  const refresh = useRef<(() => void) | null>(null)
+  const getRun = workbench.getRun
 
   useEffect(() => {
+    if (!scopeCanLoad) return
     let current = true
-    setDetailState({
-      scopeKey,
-      value: { run: null, loading: scopeCanLoad, error: null },
-    })
-    if (!ASSURANCE_V2_RUN_UI_ENABLED || !selectedOrg?.id || !realSystem?.workspaceId || !realSystem.id) {
-      return () => { current = false }
+    let busy = false
+    let requested = false
+    let timer: number | undefined
+
+    // Wait for both reads before polling again. Overlapping run requests
+    // supersede one another, which can starve a slow connection of updates.
+    async function load() {
+      if (busy) {
+        requested = true
+        return
+      }
+      window.clearTimeout(timer)
+      busy = true
+      try {
+        const next = await getRun(runId)
+        if (!current) return
+        // Keep the current job details visible while refreshing an unchanged run.
+        setDetailState((state) => {
+          if (state.scopeKey === scopeKey && state.value.run?.updatedAt === next.updatedAt
+            && state.value.run.technicalStatus === next.technicalStatus) return state
+          return { scopeKey, value: { run: next, error: null } }
+        })
+        let jobs: RunJobs | null = null
+        try {
+          const result = await fetchRunJobs(next.organizationId, next.systemId, next.id)
+          if (result.runId === next.id) jobs = result
+        } catch (reason) {
+          if (reason instanceof AssuredRequestError && [401, 403, 404].includes(reason.status ?? 0)) {
+            throw new EvaluationWorkbenchRequestError(reason.message, reason.apiError)
+          }
+        }
+        if (!current) return
+        setDetailState({ scopeKey, value: { run: next, jobs, error: null } })
+        if (!TERMINAL_RUN.has(next.technicalStatus)) timer = window.setTimeout(load, POLL_MS)
+      } catch (reason) {
+        if (!current || reason instanceof StaleEvaluationWorkbenchResultError) return
+        const error = reason instanceof Error ? reason : new Error('Unable to load evaluation evidence.')
+        setDetailState({ scopeKey, value: { run: null, error } })
+      } finally {
+        busy = false
+        if (current && requested) {
+          requested = false
+          void load()
+        }
+      }
     }
 
-    void workbench.getRun(runId)
-      .then((result) => {
-        if (current) {
-          setDetailState({
-            scopeKey,
-            value: { run: result, loading: false, error: null },
-          })
-        }
-      })
-      .catch((reason) => {
-        if (!current || reason instanceof StaleEvaluationWorkbenchResultError) return
-        setDetailState({
-          scopeKey,
-          value: {
-            run: null,
-            loading: false,
-            error: reason instanceof Error ? reason : new Error('Unable to load evaluation evidence.'),
-          },
-        })
-      })
+    refresh.current = load
+    void load()
+    return () => {
+      current = false
+      refresh.current = null
+      window.clearTimeout(timer)
+    }
+  }, [getRun, runId, scopeCanLoad, scopeKey])
 
-    return () => { current = false }
-  }, [realSystem?.id, realSystem?.workspaceId, runId, scopeCanLoad, scopeKey, selectedOrg?.id, workbench.getRun])
-
-  const [jobs, setJobs] = useState<{ runId: string; value: RunJobs } | null>(null)
-  const runKey = run ? `${run.id}:${run.technicalStatus}:${run.updatedAt}` : ''
-  useEffect(() => {
-    if (!run) return
-    let current = true
-    const loadJobs = () => fetchRunJobs(run.organizationId, run.systemId, run.id)
-      .then((value) => { if (current) setJobs({ runId: run.id, value }) })
-      .catch(() => { if (current) setJobs(null) })
-    void loadJobs()
-    if (TERMINAL_RUN.has(run.technicalStatus)) return () => { current = false }
-    // While suites are live, follow the worker: refresh the run and its jobs together.
-    const timer = setInterval(() => {
-      void loadJobs()
-      void workbench.getRun(run.id)
-        .then((next) => {
-          if (current) setDetailState((state) => writeEvaluationScopeState(state, scopeKey, { run: next, loading: false, error: null }))
-        })
-        .catch(() => undefined)
-    }, POLL_MS)
-    return () => { current = false; clearInterval(timer) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runKey captures the run fields that matter
-  }, [runKey, scopeKey, workbench.getRun])
-
-  const reload = () => {
-    if (!run) return
-    void workbench.getRun(run.id)
-      .then((next) => setDetailState((state) => writeEvaluationScopeState(state, scopeKey, { run: next, loading: false, error: null })))
-      .catch(() => undefined)
-  }
+  const reload = () => refresh.current?.()
   const canCancel = Boolean(selectedOrg?.permissions?.includes('evaluation:run:cancel'))
-
-  const retry = () => {
-    const retryScopeKey = scopeKey
-    setDetailState({
-      scopeKey: retryScopeKey,
-      value: { run: null, loading: true, error: null },
-    })
-    void workbench.getRun(runId)
-      .then((result) => {
-        setDetailState((current) => writeEvaluationScopeState(
-          current,
-          retryScopeKey,
-          { run: result, loading: false, error: null },
-        ))
-      })
-      .catch((reason) => {
-        if (reason instanceof StaleEvaluationWorkbenchResultError) return
-        setDetailState((current) => writeEvaluationScopeState(
-          current,
-          retryScopeKey,
-          {
-            run: null,
-            loading: false,
-            error: reason instanceof Error ? reason : new Error('Unable to load evaluation evidence.'),
-          },
-        ))
-      })
-  }
-
-  const initialLoading = orgLoading || systemLoading || detailLoading || (!run && !detailError && Boolean(
-    ASSURANCE_V2_RUN_UI_ENABLED && selectedOrg?.id && realSystem?.workspaceId && realSystem.id,
-  ))
+  const initialLoading = orgLoading || systemLoading || (!run && !detailError && scopeCanLoad)
 
   return (
     <div className="mx-auto w-full max-w-[1320px] space-y-5 text-[var(--fm-ink)]">
@@ -192,12 +174,12 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
         </div>
       </header>
 
-      {!ASSURANCE_V2_UI_ENABLED ? (
+      {!SANDBOX_INPUTS_ENABLED ? (
         <section className="border border-[var(--fm-line)] bg-[var(--fm-bg)] p-6">
           <h2 className="text-xl font-semibold">Assurance preview disabled</h2>
           <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Set <code className="font-mono font-semibold">NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED=true</code> only in an allowlisted environment. The API must independently enable <code className="font-mono font-semibold">assurance_v2_enabled</code> before any v2 response can render.</p>
         </section>
-      ) : !ASSURANCE_V2_RUN_UI_ENABLED ? (
+      ) : !SANDBOX_RUNS_ENABLED ? (
         <section className="border border-[var(--fm-line)] bg-[var(--fm-bg)] p-6">
           <h2 className="text-xl font-semibold">Assurance run preview disabled</h2>
           <p className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Set <code className="font-mono font-semibold">NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED=true</code> only when this read-only surface is approved. The API must independently enable <code className="font-mono font-semibold">assurance_v2_runs_enabled</code> before any run response can render.</p>
@@ -221,11 +203,16 @@ export default function AssuranceEvaluationDetailPage({ params }: PageProps) {
       ) : detailError ? (
         <EvaluationWorkbenchStatusNotice
           error={detailError}
-          onRetry={retry}
+          onRetry={reload}
         />
       ) : run ? (
         <>
-          <RunJobsPanel run={run} jobs={jobs?.runId === run.id ? jobs.value : null} canCancel={canCancel} onChanged={reload} />
+          {jobs === null && (
+            <p role="alert">
+              Job details unavailable for this run. <button type="button" className="underline" onClick={reload}>Retry job details</button>
+            </p>
+          )}
+          <RunJobsPanel run={run} jobs={jobs ?? null} canCancel={canCancel} onChanged={reload} />
           <section id="evidence-details" aria-labelledby="evidence-details-title" className="space-y-3 pt-4">
             <h2 id="evidence-details-title" className="text-lg font-semibold">Evidence details</h2>
             <EvidenceTrustPanel run={run} />

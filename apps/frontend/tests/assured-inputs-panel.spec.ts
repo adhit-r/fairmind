@@ -126,6 +126,9 @@ test('Run what is ready starts only the plans whose required inputs are admitted
       ])
     }
     if (path.endsWith('/systems/sys-a/evaluation-v2/runs')) return json(route, [])
+    if (path.endsWith('/preflight')) return json(route, {
+      planId: path.split('/').at(-2), lifecyclePhase: 'pre_deploy', canCreateRun: true, blockers: [],
+    })
     if (/\/evaluation-v2\/plans\/[^/]+\/runs$/.test(path) && request.method() === 'POST') {
       started.push({ path, body: request.postDataJSON(), key: request.headers()['idempotency-key'] })
       return json(route, { id: `run-${started.length}` }, 201)
@@ -145,7 +148,7 @@ test('Run what is ready starts only the plans whose required inputs are admitted
   await panel.getByRole('checkbox', { name: 'Latency check: ready' }).uncheck()
 
   await panel.getByRole('button', { name: 'Run what is ready' }).click()
-  await expect(panel.getByText('Task accuracy: started')).toBeVisible()
+  await expect(panel.getByText('Task accuracy: submitted')).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/assurance/evaluations/run-1?system=sys-a')
   expect(started.map(({ path, body }) => ({ path: path.replace(/^.*\/systems\//, ''), body }))).toEqual([
     { path: 'sys-a/evaluation-v2/plans/plan-1/runs', body: { trigger: 'manual', lifecyclePhase: 'pre_deploy' } },
@@ -201,4 +204,130 @@ test('input status remains available while plans cannot be read', async ({ page 
   denied = false
   await panel.getByRole('button', { name: 'Retry plans' }).click()
   await expect(panel.getByText(/No active worker plan/)).toBeVisible()
+})
+
+test('server preflight gates the selected phase and can recover without posting a blocked plan', async ({ page }) => {
+  test.skip(process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true', 'requires the run UI flag')
+  const preflights: string[] = []
+  const started: unknown[] = []
+  let mode: 'blocked' | 'error' | 'pass' = 'blocked'
+  await installGridFixtures(page)
+  await page.route('**/api/v1/**', (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname.replace('/api/proxy', '')
+    if (path === '/api/v1/organizations') return json(route, { organizations: [
+      { id: 'org-1', name: 'Acme', slug: 'acme', owner_id: 'u-1', role: 'admin', permissions: ['evaluation:run:create'] },
+    ] })
+    if (path.endsWith('/evaluation-v2/target-versions')) return json(route, [target])
+    if (path.endsWith('/evaluation-v2/plans')) return json(route, [{
+      id: 'after', name: 'Accuracy in use', targetVersionId: 'tv-1', status: 'active',
+      lifecyclePhases: ['post_deploy'], deliveryMode: 'fairmind_worker', suites: [{ suiteVersionId: 'sv-1' }],
+    }])
+    if (path.endsWith('/evaluation-v2/suite-versions')) return json(route, [{ id: 'sv-1', requiredInputRoles: ['predictions'] }])
+    if (path.endsWith('/evaluation-v2/runs')) return json(route, [])
+    if (path.endsWith('/evaluation-v2/artifacts')) return json(route, [stored(sha('a'), 'available')])
+    if (path.endsWith('/plans/after/preflight')) {
+      preflights.push(path + url.search)
+      if (mode === 'error') return json(route, { detail: 'Unavailable' }, 503)
+      return json(route, {
+        planId: 'after', lifecyclePhase: 'post_deploy', canCreateRun: mode === 'pass',
+        blockers: mode === 'pass' ? [] : [
+          { code: 'worker_unavailable', message: 'The FairMind worker API is not enabled on this deployment.', suiteVersionId: null, suiteOrdinal: null },
+          { code: 'suite_not_active', message: 'This suite is inactive.', suiteVersionId: 'sv-1', suiteOrdinal: 0 },
+        ],
+      })
+    }
+    if (path.endsWith('/plans/after/runs')) {
+      started.push(request.postDataJSON())
+      return json(route, { id: 'run-after' }, 201)
+    }
+    return systemFile(route, path)
+  })
+
+  await page.goto('/systems/sys-a?stage=assess#sandboxed-tests')
+  const panel = page.getByRole('region', { name: 'Inputs for sandboxed tests' })
+  const run = panel.getByRole('button', { name: 'Run what is ready' })
+  const retry = panel.getByRole('button', { name: 'Recheck plans' })
+  await expect(panel.getByText(/worker API is not enabled/)).toBeVisible({ timeout: 15000 })
+  await expect(panel.getByText(/This suite is inactive/)).toBeVisible()
+  await expect(panel).toBeInViewport()
+  await expect(run).toBeInViewport()
+  await expect(run).toBeDisabled()
+  await expect(panel.getByRole('checkbox')).toHaveCount(0)
+  mode = 'error'
+  await retry.click()
+  await expect(panel.getByText(/Preflight unavailable/)).toBeVisible()
+  await expect(run).toBeDisabled()
+  expect(started).toEqual([])
+  mode = 'pass'
+  await retry.click()
+  await expect(panel.getByText(/Preflight passed/)).toBeVisible()
+  await expect(panel.getByRole('checkbox', { name: 'Accuracy in use: ready' })).toBeChecked()
+  expect(preflights).toEqual(Array(3).fill(GOV + '/organizations/org-1/systems/sys-a/evaluation-v2/plans/after/preflight?lifecyclePhase=post_deploy'))
+  await run.click()
+  await expect(panel.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/assurance/evaluations/run-after?system=sys-a')
+  expect(started).toEqual([{ trigger: 'manual', lifecyclePhase: 'post_deploy' }])
+})
+
+test('rechecks file admission and reuses an uncertain submission only for that plan', async ({ page }) => {
+  test.skip(process.env.NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED !== 'true', 'requires the run UI flag')
+  const keys: string[] = []
+  let admitted = false
+  await installGridFixtures(page)
+  await page.route('**/api/v1/**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.replace('/api/proxy', '')
+    if (path === '/api/v1/organizations') return json(route, { organizations: [
+      { id: 'org-1', name: 'Acme', slug: 'acme', owner_id: 'u-1', role: 'admin', permissions: ['evaluation:run:create', 'evaluation:artifact:upload'] },
+    ] })
+    if (path.endsWith('/evaluation-v2/target-versions')) return json(route, [target])
+    if (path.endsWith('/evaluation-v2/plans')) return json(route, [{
+      id: 'forecast', name: 'Forecast', targetVersionId: 'tv-1', status: 'active',
+      lifecyclePhases: ['pre_deploy'], deliveryMode: 'fairmind_worker', suites: [{ suiteVersionId: 'sv-1' }],
+    }])
+    if (path.endsWith('/evaluation-v2/suite-versions')) return json(route, [{ id: 'sv-1', requiredInputRoles: ['predictions'] }])
+    if (path.endsWith('/evaluation-v2/runs')) return json(route, [
+      { id: 'earlier-1', planId: 'forecast', technicalStatus: 'failed', evidenceOutcome: 'pending', createdAt: date },
+      { id: 'later-2', planId: 'forecast', technicalStatus: 'succeeded', evidenceOutcome: 'passed', createdAt: '2026-12-01T01:00:00Z' },
+    ])
+    if (path.endsWith('/evaluation-v2/artifacts')) return json(route, [stored(sha('a'), admitted ? 'available' : 'quarantined')])
+    if (path.endsWith('/plans/forecast/preflight')) return json(route, {
+      planId: 'forecast', lifecyclePhase: 'pre_deploy', canCreateRun: true, blockers: [],
+    })
+    if (path.endsWith('/plans/forecast/runs')) {
+      keys.push(request.headers()['idempotency-key'])
+      if (keys.length === 1) return json(route, { detail: 'Preflight failed at launch' }, 409)
+      if (keys.length === 2) return json(route, { detail: 'Connection lost' }, 503)
+      return json(route, { id: 'recovered' }, 200)
+    }
+    return systemFile(route, path)
+  })
+  await page.goto('/systems/sys-a?stage=assess')
+  const panel = page.getByRole('region', { name: 'Inputs for sandboxed tests' })
+  const run = panel.getByRole('button', { name: 'Run what is ready' })
+  const recheck = panel.getByRole('button', { name: 'Recheck plans' })
+  await expect(panel.getByText('Forecast: waiting on scan')).toBeVisible()
+  await expect(panel.getByRole('link', { name: /Forecast.*failed.*earlier-/ })).toHaveAttribute('href', '/assurance/evaluations/earlier-1?system=sys-a')
+  await expect(panel.getByRole('link', { name: /Forecast.*succeeded.*later-2/ })).toHaveAttribute('href', '/assurance/evaluations/later-2?system=sys-a')
+  await expect(panel.getByText('Upload predictions', { exact: true })).toBeVisible()
+  await expect(run).toBeDisabled()
+  admitted = true
+  await recheck.click()
+  await run.click()
+  await expect(panel.getByText(/server declined/)).toBeVisible()
+  await expect(panel.getByText(/Preflight passed/)).toHaveCount(0)
+  await expect(run).toBeDisabled()
+  await recheck.click()
+  await run.click()
+  await expect(panel.getByText(/Submission could not be confirmed/)).toBeVisible()
+  await expect(run).toBeDisabled()
+  await recheck.click()
+  await run.click()
+  await expect(panel.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/assurance/evaluations/recovered?system=sys-a')
+  expect(keys).toHaveLength(3)
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBeTruthy()
+  expect(keys[0]).not.toBe(keys[1])
+  expect(keys[1]).toBe(keys[2])
 })

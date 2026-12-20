@@ -188,6 +188,8 @@ export const API_ENDPOINTS = {
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans`,
     evaluationV2Plan: (orgId: string, systemId: string, planId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}`,
+    evaluationV2PlanPreflight: (orgId: string, systemId: string, planId: string) =>
+      `/api/v1/ai-governance/organizations/${encodeURIComponent(orgId)}/systems/${encodeURIComponent(systemId)}/evaluation-v2/plans/${encodeURIComponent(planId)}/preflight`,
     evaluationV2PlanRuns: (orgId: string, systemId: string, planId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/evaluation-v2/plans/${planId}/runs`,
     evaluationV2SuiteVersions: (orgId: string) =>

@@ -67,6 +67,18 @@ const planSchema = z.object({
   suites: z.array(z.object({ suiteVersionId: z.string() })).optional(),
 })
 
+const planPreflightSchema = z.strictObject({
+  planId: z.string().min(1),
+  lifecyclePhase,
+  canCreateRun: z.boolean(),
+  blockers: z.array(z.strictObject({
+    code: z.string().trim().min(1),
+    message: z.string().trim().min(1),
+    suiteVersionId: z.string().trim().min(1).nullable(),
+    suiteOrdinal: z.number().int().nonnegative().nullable(),
+  }).refine((blocker) => (blocker.suiteVersionId === null) === (blocker.suiteOrdinal === null))),
+}).refine((result) => result.canCreateRun === (result.blockers.length === 0))
+
 const suiteVersionSchema = z.object({
   id: z.string(),
   requiredInputRoles: z.array(z.string()),
@@ -94,6 +106,7 @@ export type RunJobs = z.infer<typeof runJobsSchema>
 export type SuiteAttempt = z.infer<typeof attemptSchema>
 export type TargetVersion = z.infer<typeof targetVersionSchema>
 export type EvaluationPlanSummary = z.infer<typeof planSchema>
+export type PlanPreflight = z.infer<typeof planPreflightSchema>
 export type LifecyclePhase = z.infer<typeof lifecyclePhase>
 export type EvaluationRunSummary = z.infer<typeof runSummarySchema>
 export type ArtifactState = z.infer<typeof artifactStateSchema>
@@ -136,15 +149,27 @@ export async function fetchSuiteInputRoles(orgId: string) {
   return new Map(suites.map((suite) => [suite.id, suite.requiredInputRoles]))
 }
 
+/** Check the same plan and phase the server will revalidate when starting the run. */
+export async function fetchPlanPreflight(orgId: string, systemId: string, planId: string, phase: LifecyclePhase): Promise<PlanPreflight> {
+  const endpoint = API_ENDPOINTS.aiGovernance.evaluationV2PlanPreflight(orgId, systemId, planId)
+  const response = await apiClient.get<unknown>(`${endpoint}?lifecyclePhase=${phase}`, { enableRetry: false })
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'Unable to check the evaluation plan.')
+  const result = planPreflightSchema.safeParse(response.data)
+  if (!result.success || result.data.planId !== planId || result.data.lifecyclePhase !== phase) {
+    throw new AssuredRequestError(undefined, 'Could not verify the preflight result for this plan and phase.')
+  }
+  return result.data
+}
+
 /** Start a manual run of one plan; the server's preflight decides whether it may start. */
-export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase) {
+export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase, idempotencyKey: string) {
   const response = await apiClient.post<unknown>(
     API_ENDPOINTS.aiGovernance.evaluationV2PlanRuns(orgId, systemId, planId),
     { trigger: 'manual', lifecyclePhase: phase },
-    { headers: { 'Idempotency-Key': crypto.randomUUID() } },
+    { headers: { 'Idempotency-Key': idempotencyKey } },
   )
   if (!response.success) throw new AssuredRequestError(response.apiError, 'The run did not start.')
-  return z.object({ id: z.string() }).parse(response.data)
+  return z.object({ id: z.string().trim().min(1) }).parse(response.data)
 }
 
 export function fetchRunSummaries(orgId: string, systemId: string) {
