@@ -1,7 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { apiClient, type ApiResponse } from '@/lib/api/api-client';
+import React, { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, ReactNode } from 'react';
+import { apiClient } from '@/lib/api/api-client';
 
 /**
  * Organization type structure
@@ -54,61 +54,91 @@ export function OrgProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  /**
-   * Fetch user's organizations on mount
-   */
-  useEffect(() => {
-    fetchOrgs();
-  }, []);
+  const [failedChoice, setFailedChoice] = useState<string | null>(null);
+  const request = useRef(0);
+  const busy = useRef(true);
 
-  const fetchOrgs = async () => {
+  const loadOrgs = useCallback(async (switchTo?: string, useCurrent = false) => {
+    const revision = ++request.current;
+    let choice = switchTo;
     try {
-      setIsLoading(true);
-      setError(null);
-
-      const res: ApiResponse<{ organizations: Organization[] }> = await apiClient.get('/api/v1/organizations');
-
-      if (res.success && res.data) {
-        setOrganizations(res.data.organizations);
-
-        // Restore from localStorage, or the first org when the saved one is not this user's (e.g. after switching accounts)
-        const savedOrgId = typeof window !== 'undefined' ? localStorage.getItem('selected_org_id') : null;
-        const orgToSelect =
-          res.data.organizations.find((o) => o.id === savedOrgId) ?? res.data.organizations[0];
-
-        if (orgToSelect) {
-          setSelectedOrg(orgToSelect);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('selected_org_id', orgToSelect.id);
-          }
-        }
-      } else {
+      const res = await apiClient.get<{ organizations: Organization[]; active_org_id?: string }>('/api/v1/organizations');
+      if (revision !== request.current) return;
+      if (!res.success || !Array.isArray(res.data?.organizations)) {
         throw new Error(res.error || 'Failed to fetch organizations');
       }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : 'Failed to fetch organizations';
-      setError(errorMsg);
-      console.error('[OrgContext] Error fetching organizations:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
-  const selectOrg = (orgId: string) => {
-    const org = organizations.find((o) => o.id === orgId);
-    if (org) {
-      setSelectedOrg(org);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('selected_org_id', orgId);
-        // Reload dashboard with new org context
-        window.location.reload();
+      const { organizations, active_org_id: activeId } = res.data;
+      setOrganizations(organizations);
+      const savedId = useCurrent ? null : localStorage.getItem('selected_org_id');
+      const org = organizations.find(o => o.id === (switchTo ?? savedId))
+        ?? organizations.find(o => o.id === activeId)
+        ?? organizations[0];
+
+      if (switchTo && org?.id !== switchTo) {
+        throw new Error('This organisation is no longer available.');
       }
+      if (org) {
+        // A saved choice is a preference. Confirm it with the server before
+        // mounting any pages that may load or write organisation records.
+        if (activeId && activeId !== org.id) choice = org.id;
+        const ready = await apiClient.selectOrganization(org.id, activeId);
+        if (revision !== request.current) return;
+        if (!ready) throw new Error(`Could not switch to ${org.name}. Check your access and try again.`);
+        localStorage.setItem('selected_org_id', org.id);
+        if (switchTo) {
+          window.location.reload();
+          return;
+        }
+        setSelectedOrg(org);
+      } else {
+        localStorage.removeItem('selected_org_id');
+      }
+    } catch (err) {
+      if (revision !== request.current) return;
+      setFailedChoice(choice ?? null);
+      setError(err instanceof Error ? err.message : 'Failed to fetch organizations');
     }
-  };
+    busy.current = false;
+    setIsLoading(false);
+  }, []);
 
-  const refreshOrgs = async () => {
-    await fetchOrgs();
+  useLayoutEffect(() => {
+    // Start only after mount commits, including React's development remount.
+    const revision = request.current;
+    queueMicrotask(() => {
+      if (revision === request.current) void loadOrgs();
+    });
+    return () => {
+      request.current += 1;
+      busy.current = true;
+    };
+  }, [loadOrgs]);
+
+  const reloadOrgs = async (switchTo?: string, useCurrent = false) => {
+    if (busy.current) return;
+    busy.current = true;
+    setIsLoading(true);
+    setSelectedOrg(null);
+    setFailedChoice(null);
+    setError(null);
+    return loadOrgs(switchTo, useCurrent);
   };
+  const selectOrg = (orgId: string) => {
+    if (orgId !== selectedOrg?.id && organizations.some(o => o.id === orgId)) void reloadOrgs(orgId);
+  };
+  const refreshOrgs = () => reloadOrgs();
+
+  if (isLoading) return <p role="status">Loading organisation…</p>;
+  if (failedChoice) {
+    return (
+      <div role="alert" className="p-6">
+        <p>{error}</p>
+        <button type="button" className="underline" onClick={() => void reloadOrgs(failedChoice)}>Try again</button>{' '}
+        <button type="button" className="underline" onClick={() => void reloadOrgs(undefined, true)}>Use current organisation</button>
+      </div>
+    );
+  }
 
   const value: OrgContextType = {
     organizations,

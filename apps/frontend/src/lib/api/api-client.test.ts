@@ -359,3 +359,153 @@ test('a JSON null body succeeds once with null data and is not retried', async (
   assert.equal(result.data, null)
   assert.equal(calls, 1)
 })
+
+test('retains the confirmed organisation on automatic cookie refresh and clears it for a new login', async () => {
+  const storage = installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  client.setAccessToken('old')
+  const bodies: unknown[] = []
+  let attempts = 0
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/auth/refresh')) {
+      bodies.push(JSON.parse(String(init?.body)))
+      return response(200, { access_token: 'renewed' })
+    }
+    return ++attempts === 1 ? response(401, {}) : response(200, { ok: true })
+  }
+
+  assert.equal(await client.selectOrganization('A', 'A'), true)
+  assert.equal(bodies.length, 0)
+  assert.equal((await client.get('/systems')).success, true)
+  assert.deepEqual(bodies, [{ org_id: 'A' }])
+
+  storage.setItem('selected_org_id', 'A')
+  client.setAccessToken('different-user')
+  assert.equal(storage.getItem('selected_org_id'), null)
+  await client.refreshSession()
+  assert.deepEqual(bodies, [{ org_id: 'A' }, {}])
+})
+
+test('rejecting a switch keeps the original session usable and allows a retry', async () => {
+  const storage = installBrowser()
+  storage.setItem('access_token', 'session-A')
+  storage.setItem('selected_org_id', 'A')
+  const client = new ApiClient('https://fairmind.test')
+  client.hydrateSession()
+  const bodies: unknown[] = []
+  globalThis.fetch = async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return bodies.length === 1 ? response(403, {}) : response(200, { access_token: 'session-B' })
+  }
+
+  assert.equal(await client.selectOrganization('B', 'A'), false)
+  assert.equal(storage.getItem('access_token'), 'session-A')
+  assert.equal(storage.getItem('selected_org_id'), 'A')
+  assert.equal(await client.selectOrganization('B', 'A'), true)
+  assert.equal(storage.getItem('access_token'), 'session-B')
+  await client.refreshSession()
+  assert.deepEqual(bodies, [{ org_id: 'B' }, { org_id: 'B' }, { org_id: 'B' }])
+  client.clearSession()
+  assert.equal(storage.getItem('selected_org_id'), null)
+})
+
+test('waits for an ordinary token rotation before switching and shares duplicate switches', async () => {
+  installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  client.setAccessToken('old')
+  client.setRefreshToken('first')
+  await client.selectOrganization('A', 'A')
+  const bodies: unknown[] = []
+  let release!: (res: Response) => void
+  const first = new Promise<Response>(resolve => { release = resolve })
+  globalThis.fetch = async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return bodies.length === 1 ? first : response(200, { access_token: 'B' })
+  }
+
+  const ordinary = client.refreshSession()
+  const switch1 = client.selectOrganization('B', 'A')
+  const switch2 = client.selectOrganization('B', 'A')
+  assert.equal(bodies.length, 1)
+  release(response(200, { access_token: 'A', refresh_token: 'second' }))
+  assert.deepEqual(await Promise.all([ordinary, switch1, switch2]), [true, true, true])
+  assert.deepEqual(bodies, [
+    { org_id: 'A', refresh_token: 'first' },
+    { org_id: 'B', refresh_token: 'second' },
+  ])
+})
+
+test('does not retry old requests or restore stale cache entries after switching', async () => {
+  installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  client.setAccessToken('A')
+  const urls: string[] = []
+  let release!: (res: Response) => void
+  const delayed = new Promise<Response>(resolve => { release = resolve })
+  globalThis.fetch = async url => {
+    urls.push(String(url))
+    if (String(url).endsWith('/auth/refresh')) return response(200, { access_token: 'B' })
+    if (String(url).endsWith('/write')) return delayed
+    return response(200, { org: urls.length === 1 ? 'A' : 'B' })
+  }
+
+  const options = { cacheKey: 'switch-test', useCache: true }
+  await client.get('/cached', options)
+  const write = client.post('/write', {})
+  assert.equal(await client.selectOrganization('B', 'A'), true)
+  release(response(401, {}))
+  assert.equal((await write).success, false)
+  assert.deepEqual((await client.get('/cached', options)).data, { org: 'B' })
+  assert.equal(urls.length, 4)
+})
+
+test('logout cancels a queued organisation switch', async () => {
+  const storage = installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  client.setAccessToken('A')
+  let requests = 0
+  let release!: (res: Response) => void
+  globalThis.fetch = async () => {
+    requests++
+    return new Promise<Response>(resolve => { release = resolve })
+  }
+  const ordinary = client.refreshSession()
+  const switching = client.selectOrganization('B', 'A')
+  client.clearSession()
+  release(response(200, { access_token: 'stale' }))
+  assert.deepEqual(await Promise.all([ordinary, switching]), [false, false])
+  assert.equal(storage.getItem('access_token'), null)
+  assert.equal(requests, 1)
+})
+
+test('ignores a download that finishes after the organisation changes', async () => {
+  installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  client.setAccessToken('A')
+  let reading!: () => void
+  let complete!: (value: Blob) => void
+  const started = new Promise<void>(resolve => { reading = resolve })
+  const data = new Promise<Blob>(resolve => { complete = resolve })
+  globalThis.fetch = async url => {
+    if (String(url).endsWith('/auth/refresh')) return response(200, { access_token: 'B' })
+    return Object.assign(response(200, null), { blob: () => { reading(); return data } })
+  }
+  const download = client.get('/download', { responseType: 'blob' })
+  await started
+  await client.selectOrganization('B', 'A')
+  complete(new Blob(['previous organisation']))
+  assert.equal((await download).success, false)
+})
+
+test('does not infer an active token scope from an unscoped organisation list', async () => {
+  installBrowser()
+  const client = new ApiClient('https://fairmind.test')
+  const bodies: unknown[] = []
+  globalThis.fetch = async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return response(200, { access_token: 'renewed' })
+  }
+  assert.equal(await client.selectOrganization('A'), true)
+  assert.equal(await client.refreshSession(), true)
+  assert.deepEqual(bodies, [{}])
+})
