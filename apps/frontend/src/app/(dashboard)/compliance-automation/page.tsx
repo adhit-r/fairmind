@@ -295,7 +295,12 @@ function SchedulesSection({ list, onChanged }: {
         withOrg("/api/v1/compliance/schedules", selectedOrg.id), input,
         { headers: { "Idempotency-Key": attempt.key }, enableRetry: false },
       );
-      if (response.apiError?.status === 409 || response.apiError?.status === 422) {
+      const status = response.apiError?.status;
+      if (status === 401 || status === 403) {
+        setCreateError(response.error || "You need permission to schedule reports for this organisation.");
+        return;
+      }
+      if (status === 409 || status === 422) {
         attempt.clear();
         setCreateError(response.error || "Check the schedule details and start a new request.");
         return;
@@ -307,9 +312,8 @@ function SchedulesSection({ list, onChanged }: {
       setShowForm(false);
       reload();
       onChanged();
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : "Request failed";
-      setCreateError(`Could not confirm the schedule. ${reason} Retry with the same details to avoid a duplicate.`);
+    } catch {
+      setCreateError("We couldn’t confirm whether the schedule was saved. Retry with the same details in this tab to avoid a duplicate.");
     } finally {
       setCreating(false);
     }

@@ -132,6 +132,17 @@ test('a compliance schedule retries the same creation after reload and refreshes
   expect(keys[2]).not.toBe(keys[0])
 })
 
+test('a denied schedule request shows the permission error without advising a retry', async ({ page }) => {
+  await page.route('**/compliance/schedules?**', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 403, json: { detail: 'Editor role required' } })
+    : route.fulfill({ json: { schedules: [], total: 0, offset: 0, limit: 25, mapped_frameworks: mappedFrameworks } }))
+  await page.goto('/compliance-automation')
+  await page.getByRole('button', { name: /new schedule/i }).click()
+  await page.getByRole('button', { name: /create schedule/i }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Editor role required' })).toBeVisible()
+  await expect(page.getByText(/Retry with the same details/)).toHaveCount(0)
+})
+
 test('a deleted compliance schedule requires a fresh request and allows saving without email', async ({ page }) => {
   const keys: string[] = []
   const conflict = 'The original schedule was deleted. Start a new schedule.'
