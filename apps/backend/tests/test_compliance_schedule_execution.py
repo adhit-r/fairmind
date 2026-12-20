@@ -173,7 +173,10 @@ async def test_concurrent_creation_and_duplicate_sweeps_produce_one_report_per_s
         assert sorted(checked) == ["same-name", "system-a"]
         checked.clear()
         with ready() as session:
-            assert session.query(ComplianceReport).filter_by(schedule_id=created["id"]).count() == 2 * (day + 1)
+            reports = session.query(ComplianceReport).filter_by(schedule_id=created["id"]).all()
+            assert sorted((r.system_id, r.system_name) for r in reports) == sorted(
+                [("system-a", "System A"), ("same-name", "System A")] * (day + 1)
+            )
             assert session.get(ComplianceSchedule, created["id"]).next_run == boundary + timedelta(days=1)
 
 
@@ -383,3 +386,41 @@ async def test_a_delivery_that_keeps_failing_backs_off_then_stops(ready, monkeyp
         job = session.query(ServiceRecord).filter_by(namespace=automation_module.DELIVERY_NAMESPACE).one()
         payload = json.loads(job.payload_json)
         assert payload["failed_at"] and payload["attempts"] == automation_module.MAX_DELIVERY_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["completed", "edited", "unchanged"])
+async def test_failed_sweep_postpones_only_the_unchanged_due_slot(ready, monkeypatch, change):
+    from sqlalchemy import event
+
+    service = compliance_automation_service
+    now = datetime(2026, 1, 8, 12)
+    next_boundary = datetime(2026, 1, 9)
+    with ready.begin() as session:
+        session.get(ComplianceSchedule, "due").next_run = None  # Legacy schedules are immediately due.
+
+    def after_rollback(_session):
+        # Commit between release of the row lock and the failed worker's retry update.
+        with ready.begin() as other:
+            schedule = other.get(ComplianceSchedule, "due")
+            if change == "completed":
+                schedule.last_run = now
+                schedule.next_run = next_boundary
+            elif change == "edited":
+                schedule.recipients = []
+                schedule.updated_at = now
+
+    def fail_gate(session, system_id, tier):
+        event.listen(session, "after_rollback", after_rollback, once=True)
+        raise RuntimeError("Gate unavailable")
+
+    monkeypatch.setattr(service, "gate_reader", fail_gate)
+    await service.run_due(now)
+    with ready() as session:
+        schedule = session.get(ComplianceSchedule, "due")
+        if change == "completed":
+            assert schedule.last_run == now and schedule.next_run == next_boundary
+        elif change == "edited":
+            assert schedule.updated_at == now and schedule.next_run is None
+        else:
+            assert schedule.next_run == now + automation_module.SCHEDULE_RETRY

@@ -6,7 +6,7 @@ and remediation planning APIs.
 """
 
 from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
-from src.application.services.compliance_schedule_service import schedule_filters
+from src.common.compliance_schedule import schedule_filters
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -242,6 +242,8 @@ class ComplianceReportResponse(BaseModel):
     id: str
     framework: FrameworkEnum
     schedule_id: Optional[str]
+    system_id: Optional[str] = None
+    system_name: Optional[str] = None
     overall_score: float
     status: str
     report_type: str = "pdf"  # pdf, docx, html
@@ -255,10 +257,12 @@ class ComplianceReportResponse(BaseModel):
         schema_extra = {
             "example": {
                 "id": "report-abc",
-                "framework": "DPDP_ACT_2023",
+                "framework": "EU_AI_ACT",
                 "schedule_id": "schedule-123",
+                "system_id": "system-123",
+                "system_name": "Credit assessment",
                 "overall_score": 85.5,
-                "status": "compliant",
+                "status": "Partial evidence",
                 "report_type": "pdf",
                 "file_path": "/uploads/reports/dpdp_2026_03_20.pdf",
                 "file_size": 245632,

@@ -27,7 +27,7 @@ from config.auth import get_current_user
 from api.routes.org_scope import org_member, org_mutator
 from config.database import db_manager
 from src.application.services.governance_assurance_service import OrgMembership
-from src.application.services.compliance_schedule_service import FRAMEWORK_KEYS, next_occurrence
+from src.common.compliance_schedule import FRAMEWORK_KEYS, next_occurrence
 from src.application.services.api_boundary_dependencies import (
     AuditLog,
     ComplianceReport,
@@ -420,6 +420,8 @@ def get_compliance_reports(
                     id=row.id,
                     framework=row.framework,
                     schedule_id=row.schedule_id,
+                    system_id=row.system_id,
+                    system_name=row.system_name,
                     overall_score=row.overall_score,
                     status=row.status,
                     report_type=row.report_type,
