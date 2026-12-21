@@ -26,7 +26,7 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
 import { toast } from '@/hooks/use-toast'
-import { reviewReturn, useCanDecide } from '@/astryx/data/approvals'
+import { announceReviewChange, replaceReviewParam, reviewReturn, useCanDecide, useReviewUpdates } from '@/astryx/data/approvals'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
@@ -144,6 +144,9 @@ function SystemFileBody({ id }: { id: string }) {
   const { approvals: { reload: refreshApprovals } } = useNeedsYou()
   const canDecide = useCanDecide()
   const file = useSystemFile(id)
+  useReviewUpdates(systemId => {
+    if (systemId === id) void file.refreshDecision()
+  })
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
@@ -250,17 +253,11 @@ function SystemFileBody({ id }: { id: string }) {
   const panel: Panel | null = reviewId && linkedId === reviewId ? { kind: 'decide', requestId: reviewId } : localPanel
   const openDecision = () => {
     if (!reviewId) return
-    const url = new URL(window.location.href)
-    url.searchParams.set('decide', reviewId)
-    window.history.replaceState(null, '', url)
+    replaceReviewParam('decide', reviewId)
     setPanel(null)
   }
   const closePanel = () => {
-    if (panel?.kind === 'decide') {
-      const url = new URL(window.location.href)
-      url.searchParams.delete('decide')
-      window.history.replaceState(null, '', url)
-    }
+    if (panel?.kind === 'decide') replaceReviewParam('decide')
     setPanel(null)
   }
 
@@ -321,6 +318,7 @@ function SystemFileBody({ id }: { id: string }) {
     if (!canRequest || busy) return
     void act('request', async () => {
       await file.requestDecision()
+      announceReviewChange(selectedOrg?.id, id)
       refreshRegister()
     })
   }
@@ -614,6 +612,7 @@ function SystemFileBody({ id }: { id: string }) {
           onDecide={async (decision, notes) => {
             const recorded = await file.recordDecision(panel.requestId, decision, notes).finally(refreshRegister)
             if (!recorded) return
+            announceReviewChange(selectedOrg?.id, id)
             // A delayed response must not redirect a reviewer who has already left this request.
             const url = new URL(window.location.href)
             if (url.pathname !== `/systems/${encodeURIComponent(id)}` || recordParam(url.searchParams, 'decide') !== panel.requestId) return

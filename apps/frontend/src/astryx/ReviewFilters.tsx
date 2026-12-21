@@ -1,6 +1,6 @@
 'use client'
 
-import { useId } from 'react'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import './pages/review-filters.css'
 
 interface ReviewFiltersProps {
@@ -10,18 +10,16 @@ interface ReviewFiltersProps {
   options: { value: string; label: string; count?: number }[]
 }
 
-/** Keep every label and count visible as filters wrap, with native radio keyboard navigation. */
+/** Keep every label and count visible as filters wrap, with radio keyboard navigation. */
 export function ReviewFilters({ label, value, onChange, options }: ReviewFiltersProps) {
-  const name = useId()
   return (
-    <div className="fm-review-filters" role="radiogroup" aria-label={label}>
+    <RadioGroup className="fm-review-filters" aria-label={label} value={value} onValueChange={onChange}>
       {options.map(option => (
         <label key={option.value}>
-          <input type="radio" name={name} value={option.value} checked={value === option.value}
-            onChange={() => onChange(option.value)} />
+          <RadioGroupItem value={option.value} aria-label={[option.label, option.count].join(' ').trim()} />
           {option.label}{option.count !== undefined && <span>{option.count}</span>}
         </label>
       ))}
-    </div>
+    </RadioGroup>
   )
 }

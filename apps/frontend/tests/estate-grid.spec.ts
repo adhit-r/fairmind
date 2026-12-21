@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { gridGates, installGridFixtures, layoutFacts } from './grid-fixtures'
+import { gridGates, installGridFixtures, installReviewFeeds, layoutFacts } from './grid-fixtures'
 
 const cellsOf = (page: Page) => page.getByRole('table').getByRole('button')
 const pendingRequest = (systemId: string, id = `request-${systemId}`) => ({
@@ -254,31 +254,30 @@ test.describe('Home board', () => {
     }
   })
 
-  test('never guesses a missing or ambiguous request, and refreshes both data sources', async ({ page }) => {
+  test('uses the current request ahead of older pending history and refreshes missing requests', async ({ page }) => {
     await page.clock.install()
     let gates = gridGates.map(gate => ({ ...gate, approvalStatus: 'pending' }))
-    let requests = [pendingRequest('sys-a'), pendingRequest('sys-a', 'duplicate')]
+    let requests = [pendingRequest('sys-a'), pendingRequest('sys-a', 'older')]
     await page.route('**/estate/gates?**', route => route.fulfill({ json: gates }))
     await page.route('**/approval-requests?**', route => route.fulfill({ json: requests }))
-    await page.route('**/plan?**', route => route.fulfill({ json: { status: 'discovery' } }))
-    await page.route('**/internal-audits/mine?**', route => route.fulfill({ json: { items: [] } }))
-    await page.route('**/api/v1/tasks?**', route => route.fulfill({ json: { tasks: [] } }))
-    await page.route('**/runs?status=waiting**', route => route.fulfill({ json: [
-      { id: 'run-1', workflowName: 'Review rollout', waitingFor: 'input' },
-    ] }))
+    await installReviewFeeds(page)
     await page.goto('/dashboard')
     const pending = page.getByRole('region', { name: '2 systems are waiting for a release decision' })
-    await expect(pending.getByText(/Could not verify a single pending request/)).toHaveCount(2)
-    await expect(pending.getByRole('link', { name: /Review release for/ })).toHaveCount(0)
+    await expect(pending.getByRole('link', { name: '1 more item needs review' })).toBeVisible()
+    await expect(pending.getByText(/Could not verify a single pending request/)).toHaveCount(1)
+    await expect(pending.getByRole('link', { name: /Review release for/ })).toHaveAttribute('href', '/systems/sys-a?decide=request-sys-a&from=home')
     await page.getByRole('button', { name: 'Decision on Grid system A: Waiting for a reviewer' }).click()
     const drawer = page.getByRole('dialog', { name: 'Decision on Grid system A' })
-    await expect(drawer.getByText('Could not verify a single pending request.')).toBeVisible()
-    await expect(drawer.getByRole('link', { name: 'Decide now' })).toHaveCount(0)
-    requests = [pendingRequest('sys-a')]
-    await drawer.getByRole('button', { name: 'Refresh release requests' }).click()
     await expect(drawer.getByRole('link', { name: 'Decide now' })).toHaveAttribute('href', '/systems/sys-a?decide=request-sys-a&from=home')
     await page.keyboard.press('Escape')
-    // One gate has no request. It must not cancel out the unrelated workflow in the count.
+    await page.getByRole('button', { name: 'Decision on Grid system B: Waiting for a reviewer' }).click()
+    const missing = page.getByRole('dialog', { name: 'Decision on Grid system B' })
+    await expect(missing.getByText('Could not verify a single pending request.')).toBeVisible()
+    await expect(missing.getByRole('link', { name: 'Decide now' })).toHaveCount(0)
+    requests = [pendingRequest('sys-b'), pendingRequest('sys-a')]
+    await missing.getByRole('button', { name: 'Refresh release requests' }).click()
+    await expect(missing.getByRole('link', { name: 'Decide now' })).toHaveAttribute('href', '/systems/sys-b?decide=request-sys-b&from=home')
+    await page.keyboard.press('Escape')
     await expect(pending.getByRole('link', { name: '1 more item needs review' })).toHaveAttribute('href', '/needs-you')
 
     requests = [pendingRequest('sys-b')]

@@ -22,7 +22,7 @@ import { useOrg } from '@/context/OrgContext'
 import { HomeCheckMatrix } from '@/astryx/HomeCheckMatrix'
 import { HomeLifecycleChart } from '@/astryx/HomeLifecycleChart'
 import { useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
-import { reviewHref } from '@/astryx/data/approvals'
+import { reviewHref, useReviewUpdates } from '@/astryx/data/approvals'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import type { GateCheck } from '@/lib/api/hooks/useSystemFile'
 import { checkCell, classLabel, KIND_TITLE, type CellState } from '@/components/ui/matrix'
@@ -108,6 +108,7 @@ function EstateBoard() {
   const { reload: reloadGates } = gates
   const { pendingBySystem } = inbox
   const { reload: reloadRequests } = inbox.approvals
+  useReviewUpdates(reloadGates)
   const refreshBoard = useCallback(() => {
     reloadGates()
     reloadRequests()
@@ -201,8 +202,8 @@ function EstateBoard() {
   const unfinished = active.find((s) => !s.metadata?.applicability && (s.stage === 'onboard' || s.metadata?.created_from === 'csv_import'))
   const pending = rows.filter((r) => r.gate.approvalStatus === 'pending')
   const checkingRequests = gates.loading || inbox.approvals.loading
-  const linkedItems = new Set(pending.flatMap(({ requestId }) => requestId ? [`approval:${requestId}`] : []))
-  const others = checkingRequests || inbox.total === undefined ? undefined : inbox.total - inbox.items.filter(item => linkedItems.has(item.id)).length
+  // Only requests matched to the inbox overlap with its count.
+  const others = checkingRequests || inbox.total === undefined ? undefined : inbox.total - pending.filter(r => r.requestId).length
   const retryRequests = checkingRequests ? <Text>Checking release requests…</Text> : (
     <Button label="Refresh release requests" variant="secondary" onClick={refreshBoard} />
   )

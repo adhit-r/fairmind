@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useEffectEvent } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { useOrg } from '@/context/OrgContext'
@@ -19,24 +20,48 @@ export function useCanDecide() {
     || selectedOrg?.permissions?.includes('model:write') === true
 }
 
+// Share only an invalidation signal. Each tab reads its own authorised records.
+const updates = typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
+  ? new window.BroadcastChannel('fairmind-release-reviews') : null
+
+export function announceReviewChange(orgId: string | undefined, systemId: string) {
+  if (orgId) updates?.postMessage({ orgId, systemId })
+}
+
+export function useReviewUpdates(refresh: (systemId: string) => void) {
+  const { selectedOrg } = useOrg()
+  const receive = useEffectEvent((event: MessageEvent) => {
+    if (selectedOrg && selectedOrg.id === event.data?.orgId && typeof event.data.systemId === 'string') {
+      refresh(event.data.systemId)
+    }
+  })
+  useEffect(() => {
+    const listener = (event: MessageEvent) => receive(event)
+    updates?.addEventListener('message', listener)
+    return () => updates?.removeEventListener('message', listener)
+  }, [])
+}
+
+export function replaceReviewParam(key: string, value?: string) {
+  const url = new URL(window.location.href)
+  if (value) url.searchParams.set(key, value)
+  else url.searchParams.delete(key)
+  window.history.replaceState(null, '', url)
+}
+
 export function useReviewFilter<Key extends string>(param: string, values: readonly Key[], fallback: Key) {
   const search = useSearchParams()
   const value = recordParam(search, param)
   const filter = values.find(key => key === value) ?? fallback
-  const select = (next: string) => {
-    const url = new URL(window.location.href)
-    if (next === fallback) url.searchParams.delete(param)
-    else url.searchParams.set(param, next)
-    window.history.replaceState(null, '', url)
-  }
+  const select = (next: string) => replaceReviewParam(param, next === fallback ? undefined : next)
   return [filter, select] as const
 }
 
 type ReviewOrigin = 'queue' | 'decisions' | 'home'
 
-export function reviewHref(systemId: string, requestId: string, from?: ReviewOrigin) {
-  const query = new URLSearchParams({ decide: requestId })
-  if (from) query.set('from', from)
+export function reviewHref(systemId: string, requestId: string, from: ReviewOrigin, filter?: string) {
+  const query = new URLSearchParams({ decide: requestId, from })
+  if (from === 'queue' && filter === 'approval') query.set('type', filter)
   return `/systems/${encodeURIComponent(systemId)}?${query}`
 }
 

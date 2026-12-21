@@ -72,6 +72,22 @@ function harness(initialKey: string) {
 }
 
 describe('system file scope', () => {
+  test('keeps the review and panel reads within four concurrent requests', async () => {
+    let active = 0
+    let peak = 0
+    const paths = new Set<string>()
+    const get = async <T>(path: string): Promise<ApiResponse<T>> => {
+      paths.add(path)
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      return { success: true, data: { id: 'system-a' } as T }
+    }
+    await loadSystemFile(get, 'system-a', SYSTEM_A, () => {}, 'org-1')
+    assert.equal(paths.size, 15)
+    assert.ok(peak <= 4)
+  })
+
   test('masks the previous system in the same render once the organisation or system changes', async () => {
     const h = harness(SYSTEM_A)
     const loading = h.load('system-a', 'org-1', SYSTEM_A)

@@ -503,8 +503,8 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
   const approvalRead = get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`)
   const gateRead = get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`)
   const sealsRead = get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`)
+  const [approval, gate, seals] = await Promise.all([approvalRead, gateRead, sealsRead])
   if (mode === 'decision') {
-    const [approval, gate, seals] = await Promise.all([approvalRead, gateRead, sealsRead])
     write((v) => ({
       file: {
         ...v.file, system,
@@ -515,23 +515,26 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
     return
   }
   const q = `system_id=${encodeURIComponent(systemId)}`
+  // Keep panel reads in small batches. A deep link also loads the dashboard and its
+  // review register, which share the API database pool with this file.
   // The policy gate is a read of the latest stored evaluation: no run is recorded.
   const policyGateRequest = orgId
     ? get<PolicyGate | null>(API_ENDPOINTS.aiGovernance.policyGate(orgId, systemId))
     : Promise.resolve<ApiResponse<PolicyGate | null>>({ success: false, error: 'no organization' })
-  const [evidence, approval, remediation, risks, reports, gate, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, liveRuns] = await Promise.all([
+  const [evidence, remediation, risks, policyGate] = await Promise.all([
     get<EvidenceSummary>(`${GOV}/evidence/${systemId}/summary`),
-    approvalRead,
     get<RemediationStatus>(`${GOV}/remediation?${q}`),
     get<RiskStatus>(`${GOV}/dashboard/risk?${q}`),
-    get<AuditReport[]>(`${GOV}/reports?${q}`),
-    gateRead,
     policyGateRequest,
+  ])
+  const [reports, fairnessRuns, evaluationRuns, monitoringRuns] = await Promise.all([
+    get<AuditReport[]>(`${GOV}/reports?${q}`),
     get<FairnessRunSummary[]>(`${GOV}/systems/${systemId}/fairness-runs`),
     orgId ? get<EngineRun[]>(`/api/v1/packs/systems/${encodeURIComponent(systemId)}/evaluation-runs`) : Promise.resolve<ApiResponse<EngineRun[]>>({ success: true, data: [] }),
     get<MonitoringRunSummary[]>(`${GOV}/systems/${systemId}/monitoring-runs`),
+  ])
+  const [monitoringPolicy, clauseMap, liveRuns] = await Promise.all([
     get<MonitoringPolicy>(`${GOV}/systems/${systemId}/monitoring-policy`),
-    sealsRead,
     get<ClauseMap>(`${GOV}/systems/${systemId}/clause-map`),
     orgId ? get<LiveRunSummary | null>(`/api/v1/packs/ai-systems/${encodeURIComponent(systemId)}/traces/summary`) : Promise.resolve<ApiResponse<LiveRunSummary | null>>({ success: true, data: null }),
   ])
@@ -573,6 +576,7 @@ export function useSystemFile(systemId: string | undefined) {
     }, selectedOrg?.id, mode)
   }, [awaitsOrg, scopeKey, systemId, selectedOrg?.id])
   const refresh = useCallback(() => refreshFile('all'), [refreshFile])
+  const refreshDecision = () => refreshFile(file.system && !loading ? 'decision' : 'all')
 
   useEffect(() => {
     setState((s) => enterSystemFileScope(s, scopeKey))
@@ -661,5 +665,5 @@ export function useSystemFile(systemId: string | undefined) {
     return res.data
   }
 
-  return { ...file, loading, error, refresh, requestDecision, recordDecision, inspectCsv, runFairness, runMonitoring, saveMonitoringPolicy, attest }
+  return { ...file, loading, error, refresh, refreshDecision, requestDecision, recordDecision, inspectCsv, runFairness, runMonitoring, saveMonitoringPolicy, attest }
 }

@@ -100,3 +100,13 @@ export async function layoutFacts(page: Page) {
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }))
 }
+
+/** Complete the non-approval feeds with one workflow, so inbox counts are meaningful. */
+export async function installReviewFeeds(page: Page) {
+  await page.route('**/plan?**', route => route.fulfill({ json: { exists: false, status: 'discovery' } }))
+  await page.route('**/internal-audits/mine?**', route => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/v1/tasks?**', route => route.fulfill({ json: { tasks: [] } }))
+  await page.route('**/runs?status=waiting**', route => route.fulfill({ json: [
+    { id: 'run-1', workflowName: 'Check rollout', waitingFor: 'input' },
+  ] }))
+}

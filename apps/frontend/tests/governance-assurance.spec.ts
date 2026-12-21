@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { installReviewFeeds } from './grid-fixtures'
 
 const reviewedExternalLinkingEnabled =
   process.env.NEXT_PUBLIC_ASSURANCE_UNTRUSTED_EXTERNAL_EVIDENCE_LINKING_ENABLED === 'true'
@@ -1124,10 +1125,7 @@ const decisionUrl = '/systems/system-1?decide=approval-1'
 
 async function mockReviewQueue(page: Page) {
   await mockWorkbench(page, { initialApprovalRequest: pending })
-  await page.route('**/plan?**', route => fulfillJson(route, { exists: false, status: 'discovery' }))
-  await page.route('**/internal-audits/mine?**', route => fulfillJson(route, { items: [] }))
-  await page.route('**/api/v1/tasks?**', route => fulfillJson(route, { tasks: [] }))
-  await page.route('**/runs?status=waiting**', route => fulfillJson(route, [{ id: 'r1', workflowName: 'Check rollout', waitingFor: 'input' }]))
+  await installReviewFeeds(page)
 }
 
 test('returns to the filtered review queue and removes just the completed request without a reload', async ({ page }) => {
@@ -1146,7 +1144,7 @@ test('returns to the filtered review queue and removes just the completed reques
   await expect(panel).toContainText(pending.id)
   await panel.getByRole('button', { name: 'Reject' }).click()
   await expect(page).toHaveURL(/\/needs-you\?type=approval$/)
-  await expect(page.getByText('Release rejected for Claims Review Agent.')).toBeVisible()
+  await expect(page.getByText('Release rejected for Claims Review Agent.', { exact: true })).toBeVisible()
   await expect(page.getByRole('radio', { name: 'Release approval 0' })).toBeChecked()
   await expect(page.getByRole('heading', { name: 'No items match this filter' })).toBeVisible()
   await page.getByRole('button', { name: 'Show all types' }).click()
@@ -1217,6 +1215,85 @@ test('keeps the review type and the right request accessible on a narrow screen'
   expect(clipped).toEqual([])
   await expect(page.getByRole('link', { name: 'Review', exact: true })).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('a release decision refreshes the queue, Decisions and an open system file in other tabs', async ({ page, context }) => {
+  test.setTimeout(60_000)
+  const [queue, register, file] = await Promise.all([context.newPage(), context.newPage(), context.newPage()])
+  let settled = false
+  const request = () => ({
+    ...pending, status: settled ? 'rejected' : 'pending', updatedAt: pending.createdAt,
+    entity_id: system.id, entity_type: 'ai_system',
+  })
+  for (const tab of [queue, register, file]) {
+    await mockReviewQueue(tab)
+    await tab.route('**/approval-requests?**', route => fulfillJson(route, [request()]))
+  }
+  await file.route('**/approval/system/system-1**', route => fulfillJson(route, {
+    systemId: system.id, request: request(), decisions: [],
+  }))
+  await file.route('**/systems/system-1/gate**', route => fulfillJson(route, {
+    systemId: system.id, verdict: 'no_go', reasons: ['Missing evidence'], checks: [], approvalStatus: request().status,
+  }))
+  await mockWorkbench(page, { initialApprovalRequest: pending })
+  await page.route('**/approval-requests/approval-1/decision', route => {
+    settled = true
+    return route.fallback()
+  })
+  await Promise.all([queue.goto('/needs-you?type=approval'), register.goto('/decisions'), file.goto(decisionUrl), page.goto(decisionUrl)])
+  const dialog = (tab: Page) => tab.getByRole('dialog', { name: 'Release decision' })
+  await expect(queue.getByRole('radio', { name: 'Release approval 1' })).toBeChecked()
+  await expect(register.getByRole('radio', { name: 'Pending 1' })).toBeChecked()
+  await expect(dialog(file)).toBeVisible()
+  const navigations: string[] = []
+  for (const tab of [queue, register, file]) {
+    tab.on('request', r => { if (r.resourceType() === 'document') navigations.push(r.url()) })
+  }
+  await dialog(page).getByRole('button', { name: 'Reject' }).click()
+  await expect(queue.getByRole('radio', { name: 'Release approval 0' })).toBeChecked()
+  await expect(register.getByRole('radio', { name: 'Pending 0' })).toBeChecked()
+  await expect(register.getByRole('radio', { name: 'Rejected 1' })).toBeVisible()
+  await expect(dialog(file)).toHaveCount(0)
+  await expect(file.getByText('This request is no longer pending.')).toBeVisible()
+  expect(navigations).toEqual([])
+})
+
+test('a delayed decision cannot navigate away from the page the reviewer moved to', async ({ page }) => {
+  await mockReviewQueue(page)
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/approval-requests/approval-1/decision', async route => {
+    await wait
+    await route.fallback()
+  })
+  await page.goto('/needs-you?type=approval')
+  await page.getByRole('link', { name: 'Review', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'Release decision' })
+  const sent = page.waitForRequest(r => r.url().endsWith('/approval-1/decision'))
+  await form.getByRole('button', { name: 'Reject' }).click()
+  await sent
+  try {
+    await page.goBack()
+    await page.getByRole('radio', { name: 'All 2' }).click()
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('radio', { name: 'All 1' })).toBeChecked()
+  await expect(page).toHaveURL(/\/needs-you$/)
+})
+
+test('a superseded pending record cannot hide or replace the current review', async ({ page }) => {
+  await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [{ ...rejected, status: 'pending' }] })
+  await installReviewFeeds(page)
+  await page.goto('/needs-you?type=approval')
+  await expect(page.getByRole('radio', { name: 'Release approval 1' })).toBeChecked()
+  await expect(page.getByRole('link', { name: 'Review', exact: true })).toHaveAttribute('href', decisionUrl + '&from=queue&type=approval')
+  await page.goto('/decisions')
+  await expect(page.getByRole('radio', { name: 'Pending 1' })).toBeChecked()
+  await page.getByRole('radio', { name: 'Inactive 1' }).click()
+  await page.getByRole('button', { name: /Claims Review Agent/ }).click()
+  await expect(page.getByRole('dialog', { name: /Decision for/ })).toContainText('read-only')
+  await expect(page.getByRole('link', { name: 'Review and decide' })).toHaveCount(0)
 })
 
 test('keeps a rejected request read-only even when another request is pending for that system', async ({ page }) => {

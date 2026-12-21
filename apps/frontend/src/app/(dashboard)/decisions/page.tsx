@@ -13,7 +13,8 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useNeedsYou } from '@/astryx/data/needsYou'
-import { requestDecision, reviewHref, useApprovalDecisions, useCanDecide, useReviewFilter, useSystemSeals } from '@/astryx/data/approvals'
+import { useOrg } from '@/context/OrgContext'
+import { announceReviewChange, requestDecision, reviewHref, useApprovalDecisions, useCanDecide, useReviewFilter, useSystemSeals } from '@/astryx/data/approvals'
 
 const WORD = { none: 'Not requested', pending: 'Pending', approved: 'Approved', rejected: 'Rejected', inactive: 'Inactive' }
 type Filter = keyof typeof WORD
@@ -32,6 +33,7 @@ function DecisionRegister() {
   const registerError = error || requests.error
   const [filter, setFilter] = useReviewFilter('status', filters, 'pending')
   const canDecide = useCanDecide()
+  const { selectedOrg } = useOrg()
   const [asking, setAsking] = useState<string | null>(null)
   const [askError, setAskError] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -59,6 +61,7 @@ function DecisionRegister() {
     const err = await requestDecision(systemId)
     if (err) setAskError(err)
     else {
+      announceReviewChange(selectedOrg?.id, systemId)
       requests.reload()
       void refreshSystems()
     }
@@ -153,7 +156,7 @@ function DecisionRegister() {
               <Text type="supporting">Requested {when(open.createdAt)}{open.requested_by ? ` by ${open.requested_by}` : ''}</Text>
             </VStack>
 
-            {filter === 'inactive' && <Text color="secondary">This system is retired or the register cannot identify this as its only current request. The record is read-only.</Text>}
+            {filter === 'inactive' && <Text color="secondary">The system was retired or a newer request replaced this one. The record is read-only.</Text>}
 
             {filter === 'pending' && canDecide && (
               <VStack gap={2} align="start">

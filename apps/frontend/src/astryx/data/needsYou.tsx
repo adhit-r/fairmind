@@ -9,7 +9,7 @@ import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/u
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { reviewHref, useApprovalRequests } from '@/astryx/data/approvals'
+import { useApprovalRequests, useReviewUpdates } from '@/astryx/data/approvals'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
 import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
@@ -34,6 +34,7 @@ export interface Item {
   detail: string
   who: string
   href?: string
+  release?: { systemId: string; requestId: string }
   /** What the primary button does; absent when the row is a link only. */
   cta?: string
   /** True when the action needs the side panel (notes and a choice). */
@@ -91,6 +92,10 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const orgId = selectedOrg?.id ?? null
   const approvals = useApprovalRequests()
   const { records, loading: systemsLoading, error: systemsError, refreshSystems } = useSystemContext()
+  useReviewUpdates(() => {
+    approvals.reload()
+    void refreshSystems()
+  })
   const waiting = useWaitingRuns()
   const plan = usePlan()
   const policies = usePolicyResource<Policy[]>(orgId, '')
@@ -115,15 +120,13 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const active = new Set(systemRows.filter(s => (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired').map(s => s.id))
     const pendingBySystem = new Map<string, string>()
     for (const r of requests) {
-      const current = active.delete(r.entity_id)
-      if (r.status !== 'pending') continue
-      // Multiple pending rows are ambiguous. Keep their history and withhold the shortcut.
-      if (current) pendingBySystem.set(r.entity_id, r.id)
-      else pendingBySystem.delete(r.entity_id)
+      if (!active.has(r.entity_id)) continue
+      active.delete(r.entity_id)
+      if (r.status === 'pending') pendingBySystem.set(r.entity_id, r.id)
     }
     for (const r of requests) {
       if (pendingBySystem.get(r.entity_id) !== r.id) continue
-      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: reviewHref(r.entity_id, r.id, 'queue') })
+      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', release: { systemId: r.entity_id, requestId: r.id } })
     }
     for (const run of itemsFrom('Workflow runs', waiting.data, waiting.error, waiting.loading)) {
       const approval = run.waitingFor === 'approval'
