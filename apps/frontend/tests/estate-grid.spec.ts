@@ -269,6 +269,7 @@ test.describe('Home board', () => {
     await page.getByRole('button', { name: 'Decision on Grid system A: Waiting for a reviewer' }).click()
     const drawer = page.getByRole('dialog', { name: 'Decision on Grid system A' })
     await expect(drawer.getByRole('link', { name: 'Decide now' })).toHaveAttribute('href', '/systems/sys-a?decide=request-sys-a&from=home')
+    await expect(drawer.getByRole('link', { name: 'Open the system file' })).toHaveAttribute('href', '/systems/sys-a?decide=request-sys-a&from=home&view=file')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Decision on Grid system B: Waiting for a reviewer' }).click()
     const missing = page.getByRole('dialog', { name: 'Decision on Grid system B' })

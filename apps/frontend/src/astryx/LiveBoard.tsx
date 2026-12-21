@@ -22,7 +22,8 @@ import { useOrg } from '@/context/OrgContext'
 import { HomeCheckMatrix } from '@/astryx/HomeCheckMatrix'
 import { HomeLifecycleChart } from '@/astryx/HomeLifecycleChart'
 import { useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
-import { reviewHref, useReviewUpdates } from '@/astryx/data/approvals'
+import { reviewHref } from '@/lib/assurance/reviewLinks'
+import { useReviewUpdates } from '@/astryx/data/reviewUpdates'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import type { GateCheck } from '@/lib/api/hooks/useSystemFile'
 import { checkCell, classLabel, KIND_TITLE, type CellState } from '@/components/ui/matrix'
@@ -293,7 +294,7 @@ function EstateBoard() {
           {pending.some((r) => noEvidence(r.gate)) && <p>Some release requests have no check evidence yet. Run a first evaluation before deciding.</p>}
           <ul>{pending.map(({ system, requestId }) => <li key={system.id}>
             {requestId
-              ? <Link href={reviewHref(system.id, requestId, 'home')}>Review release for {system.name}</Link>
+              ? <Link href={reviewHref({ systemId: system.id, requestId }, 'home')}>Review release for {system.name}</Link>
               : <p>{system.name}{!checkingRequests && ' · Could not verify a single pending request.'}</p>}
           </li>)}</ul>
           {pending.some(row => !row.requestId) && retryRequests}
@@ -370,9 +371,11 @@ function EstateBoard() {
             </MetadataList>
             <VStack gap={2}>
               {open.col.key === 'decision' && sel === 'needs' && (open.requestId
-                ? <Button variant="primary" label="Decide now" href={reviewHref(open.system.id, open.requestId, 'home')} />
+                ? <Button variant="primary" label="Decide now" href={reviewHref({ systemId: open.system.id, requestId: open.requestId }, 'home')} />
                 : <>{!checkingRequests && <Text>Could not verify a single pending request.</Text>}{retryRequests}</>)}
-              <Button variant={sel === 'needs' || sel === 'fails' ? 'secondary' : 'primary'} label="Open the system file" href={`/systems/${encodeURIComponent(open.system.id)}`} />
+              <Button variant={sel === 'needs' || sel === 'fails' ? 'secondary' : 'primary'} label="Open the system file" href={open.col.key === 'decision' && sel === 'needs' && open.requestId
+                ? reviewHref({ systemId: open.system.id, requestId: open.requestId }, 'home', { view: 'file' })
+                : `/systems/${encodeURIComponent(open.system.id)}`} />
             </VStack>
           </VStack>
         )}

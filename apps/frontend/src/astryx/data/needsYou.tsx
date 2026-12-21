@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
@@ -9,7 +9,9 @@ import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/u
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { useApprovalRequests, useReviewUpdates } from '@/astryx/data/approvals'
+import { useApprovalRequests } from '@/astryx/data/approvals'
+import { useReviewUpdates, useReviewRevalidation } from './reviewUpdates'
+import type { ReleaseReview } from '@/lib/assurance/reviewLinks'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
 import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
@@ -34,7 +36,7 @@ export interface Item {
   detail: string
   who: string
   href?: string
-  release?: { systemId: string; requestId: string }
+  release?: ReleaseReview
   /** What the primary button does; absent when the row is a link only. */
   cta?: string
   /** True when the action needs the side panel (notes and a choice). */
@@ -42,6 +44,7 @@ export interface Item {
 }
 
 interface NeedsYou {
+  refreshRegister: () => void
   approvals: ReturnType<typeof useApprovalRequests>
   pendingBySystem: ReadonlyMap<string, string>
   items: Item[]
@@ -92,10 +95,13 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const orgId = selectedOrg?.id ?? null
   const approvals = useApprovalRequests()
   const { records, loading: systemsLoading, error: systemsError, refreshSystems } = useSystemContext()
-  useReviewUpdates(() => {
-    approvals.reload()
+  const { reload: reloadApprovals } = approvals
+  const refreshRegister = useCallback(() => {
+    reloadApprovals()
     void refreshSystems()
-  })
+  }, [reloadApprovals, refreshSystems])
+  useReviewUpdates(refreshRegister)
+  useReviewRevalidation(orgId, approvals.data)
   const waiting = useWaitingRuns()
   const plan = usePlan()
   const policies = usePolicyResource<Policy[]>(orgId, '')
@@ -117,11 +123,11 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const out: Item[] = []
     const requests = itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)
     // The register is newest first. Only the current request of an active system can be reviewed.
-    const active = new Set(systemRows.filter(s => (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired').map(s => s.id))
+    const unseenActiveSystemIds = new Set(systemRows.filter(s => (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired').map(s => s.id))
     const pendingBySystem = new Map<string, string>()
     for (const r of requests) {
-      if (!active.has(r.entity_id)) continue
-      active.delete(r.entity_id)
+      if (!unseenActiveSystemIds.has(r.entity_id)) continue
+      unseenActiveSystemIds.delete(r.entity_id)
       if (r.status === 'pending') pendingBySystem.set(r.entity_id, r.id)
     }
     for (const r of requests) {
@@ -168,6 +174,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const loading = systemsLoading || [approvals, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
       approvals,
+      refreshRegister,
       pendingBySystem,
       items: out,
       reportAssignments,
@@ -175,8 +182,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       loading,
       errors,
       reload: () => {
-        approvals.reload()
-        void refreshSystems()
+        refreshRegister()
         waiting.reload()
         policies.reload()
         alerts.reload()
@@ -187,7 +193,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       },
       records,
     }
-  }, [approvals, records, systemsLoading, systemsError, refreshSystems, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
+  }, [approvals, records, systemsLoading, systemsError, refreshRegister, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

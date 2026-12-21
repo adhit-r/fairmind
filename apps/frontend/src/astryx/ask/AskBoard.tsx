@@ -10,7 +10,8 @@ import { Renderer } from '@openuidev/react-lang'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useEstateFailedRuns, useEstateFrameworks, useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
-import { reviewHref } from '@/astryx/data/approvals'
+import { usePathname } from 'next/navigation'
+import { reviewHref } from '@/lib/assurance/reviewLinks'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { checkCell, type CellState } from '@/components/ui/matrix'
 import '@/astryx/pages/frameworks.css'
@@ -112,6 +113,7 @@ function WaitingOnYou({ props }: { props: { kind: (typeof WAITING_KINDS)[number]
 
 function WaitingOnYouList({ props }: { props: { kind: (typeof WAITING_KINDS)[number] } }) {
   const { items, loading } = useNeedsYou()
+  const origin = usePathname() === '/dashboard' ? 'home' : 'ask'
   const shown = props.kind === 'all' ? items : items.filter((i) => i.kind === props.kind)
   if (loading && !items.length) return <Skeleton height={64} />
   if (!shown.length) return <p className="fm-askb-note">Nothing is waiting on you here.</p>
@@ -125,7 +127,7 @@ function WaitingOnYouList({ props }: { props: { kind: (typeof WAITING_KINDS)[num
               <span>{i.detail}</span>
             </div>
             {/* Deciding always happens on the page the link opens; the board never approves. */}
-            <Link className="fm-askb-link" href={i.release ? reviewHref(i.release.systemId, i.release.requestId, 'queue', props.kind) : i.href ?? '/needs-you'}>{i.cta ?? 'Open'}</Link>
+            <Link className="fm-askb-link" href={i.release ? reviewHref(i.release, origin) : i.href ?? '/needs-you'}>{i.cta ?? 'Open'}</Link>
           </li>
         ))}
       </ul>

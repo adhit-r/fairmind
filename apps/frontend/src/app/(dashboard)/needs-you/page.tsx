@@ -19,7 +19,7 @@ import { ReportReviewQueue } from './ReportReviewQueue'
 import { usePackActions } from '@/lib/api/hooks/usePacks'
 import { usePolicyActions } from '@/lib/api/hooks/usePolicies'
 import { acceptOverride } from '@/lib/api/hooks/useApplicability'
-import { reviewHref, useReviewFilter } from '@/astryx/data/approvals'
+import { reviewHref, useReviewFilter } from '@/lib/assurance/reviewLinks'
 import { KIND, useNeedsYou, type Item, type Kind } from '@/astryx/data/needsYou'
 import { TaskPanel, useNames } from '@/components/tasks/TaskViews'
 
@@ -137,7 +137,7 @@ function ReviewQueue() {
                   <span className="fm-inbox-who">{item.who}</span>
                   <div className="fm-inbox-act">
                     {item.release ? (
-                      <Button label="Review" size="sm" variant="primary" href={reviewHref(item.release.systemId, item.release.requestId, 'queue', filter)} />
+                      <Button label="Review" size="sm" variant="primary" href={reviewHref(item.release, 'queue', { filter })} />
                     ) : item.kind === 'audit' && item.href ? (
                       <Button label={item.cta ?? 'Open area'} size="sm" variant="primary" href={item.href} />
                     ) : (

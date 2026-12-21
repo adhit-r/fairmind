@@ -14,7 +14,9 @@ import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { useOrg } from '@/context/OrgContext'
-import { announceReviewChange, requestDecision, reviewHref, useApprovalDecisions, useCanDecide, useReviewFilter, useSystemSeals } from '@/astryx/data/approvals'
+import { reviewHref, useReviewFilter } from '@/lib/assurance/reviewLinks'
+import { announceReviewChange } from '@/astryx/data/reviewUpdates'
+import { requestDecision, useApprovalDecisions, useCanDecide, useSystemSeals } from '@/astryx/data/approvals'
 
 const WORD = { none: 'Not requested', pending: 'Pending', approved: 'Approved', rejected: 'Rejected', inactive: 'Inactive' }
 type Filter = keyof typeof WORD
@@ -28,8 +30,8 @@ export default function DecisionsPage() {
 }
 
 function DecisionRegister() {
-  const { systems, loading, error, refreshSystems } = useSystemContext()
-  const { approvals: requests, pendingBySystem } = useNeedsYou()
+  const { systems, loading, error } = useSystemContext()
+  const { approvals: requests, pendingBySystem, refreshRegister } = useNeedsYou()
   const registerError = error || requests.error
   const [filter, setFilter] = useReviewFilter('status', filters, 'pending')
   const canDecide = useCanDecide()
@@ -60,11 +62,7 @@ function DecisionRegister() {
     setAskError(null)
     const err = await requestDecision(systemId)
     if (err) setAskError(err)
-    else {
-      announceReviewChange(selectedOrg?.id, systemId)
-      requests.reload()
-      void refreshSystems()
-    }
+    else announceReviewChange(selectedOrg?.id, systemId, true)
     setAsking(null)
   }
   const visible = rows.filter((r) => statusOf(r) === filter)
@@ -86,7 +84,7 @@ function DecisionRegister() {
 
         {registerError ? (
           <Banner status="error" title="Decisions could not load" description={registerError} endContent={
-            <Button label="Try again" size="sm" onClick={() => { requests.reload(); void refreshSystems() }} />
+            <Button label="Try again" size="sm" onClick={refreshRegister} />
           } />
         ) : loading || requests.loading ? (
           <VStack gap={2}>{[0, 1, 2].map((i) => <Skeleton key={i} height={36} />)}</VStack>
@@ -161,7 +159,7 @@ function DecisionRegister() {
             {filter === 'pending' && canDecide && (
               <VStack gap={2} align="start">
                 <Text color="secondary">This request waits for a reviewer. The decision is made on the system file, beside the release gate it rests on.</Text>
-                <Button label="Review and decide" variant="primary" href={reviewHref(open.entity_id, open.id, 'decisions')} />
+                <Button label="Review and decide" variant="primary" href={reviewHref({ systemId: open.entity_id, requestId: open.id }, 'decisions')} />
               </VStack>
             )}
 
@@ -208,7 +206,9 @@ function DecisionRegister() {
               )}
             </VStack>
 
-            <Button label="Open the system file" variant="secondary" href={`/systems/${encodeURIComponent(open.entity_id)}`} />
+            <Button label="Open the system file" variant="secondary" href={filter === 'pending'
+              ? reviewHref({ systemId: open.entity_id, requestId: open.id }, 'decisions', { view: 'file' })
+              : `/systems/${encodeURIComponent(open.entity_id)}`} />
           </VStack>
         )}
       </Drawer>

@@ -26,7 +26,9 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
 import { toast } from '@/hooks/use-toast'
-import { announceReviewChange, replaceReviewParam, reviewReturn, useCanDecide, useReviewUpdates } from '@/astryx/data/approvals'
+import { replaceReviewParams, reviewReturn } from '@/lib/assurance/reviewLinks'
+import { announceReviewChange, useReviewUpdates } from '@/astryx/data/reviewUpdates'
+import { useCanDecide } from '@/astryx/data/approvals'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
@@ -141,12 +143,10 @@ function SystemFileBody({ id }: { id: string }) {
   const search = useSearchParams()
   const { selectedOrg } = useOrg()
   const { setSelectedSystemId, systems, refreshSystems } = useSystemContext()
-  const { approvals: { reload: refreshApprovals } } = useNeedsYou()
+  const { approvals: { reload: refreshApprovals }, refreshRegister } = useNeedsYou()
   const canDecide = useCanDecide()
   const file = useSystemFile(id)
-  useReviewUpdates(systemId => {
-    if (systemId === id) void file.refreshDecision()
-  })
+  useReviewUpdates(file.refresh, id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
@@ -241,9 +241,10 @@ function SystemFileBody({ id }: { id: string }) {
 
   // A decision is always tied to a single request, even when opened from this file.
   const linkedId = recordParam(search, 'decide')
+  const inspecting = recordParam(search, 'view') === 'file'
   // Returning to the same request, including via Back, starts a separate review visit.
   const reviewVisit = useRef(0)
-  useLayoutEffect(() => () => { reviewVisit.current += 1 }, [linkedId, origin?.href])
+  useLayoutEffect(() => () => { reviewVisit.current += 1 }, [linkedId, inspecting, origin?.href, id, selectedOrg?.id])
   const retirementRecord = retirement.data?.retired
   const retired = Boolean(retirementRecord || gate?.retired || system?.lifecycleStage === 'retired')
   const req = approval?.request
@@ -253,14 +254,14 @@ function SystemFileBody({ id }: { id: string }) {
     (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
   const writable = verified && canDecide && !retired && linkedId !== null && !staleLink
   const reviewId = writable ? pendingId : null
-  const panel: Panel | null = reviewId && linkedId === reviewId ? { kind: 'decide', requestId: reviewId } : localPanel
+  const panel: Panel | null = reviewId && linkedId === reviewId && !inspecting ? { kind: 'decide', requestId: reviewId } : localPanel
   const openDecision = () => {
     if (!reviewId) return
-    replaceReviewParam('decide', reviewId)
+    replaceReviewParams({ decide: reviewId, view: undefined })
     setPanel(null)
   }
   const closePanel = () => {
-    if (panel?.kind === 'decide') replaceReviewParam('decide')
+    if (panel?.kind === 'decide') replaceReviewParams({ view: 'file' })
     setPanel(null)
   }
 
@@ -313,16 +314,13 @@ function SystemFileBody({ id }: { id: string }) {
     env.data?.totals?.carbonKgCo2e != null ? `${env.data.totals.carbonKgCo2e.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kg CO2e` : null,
   ].filter(Boolean).join(', ')
   const canRequest = writable && (status === 'not_requested' || status === 'rejected')
-  const refreshRegister = () => {
-    refreshApprovals()
-    void refreshSystems()
-  }
   const requestRelease = () => {
     if (!canRequest || busy) return
     void act('request', async () => {
+      const visit = reviewVisit.current
       await file.requestDecision()
-      announceReviewChange(selectedOrg?.id, id)
-      refreshRegister()
+      if (visit === reviewVisit.current) refreshRegister()
+      announceReviewChange(selectedOrg?.id, id, visit !== reviewVisit.current)
     })
   }
 
@@ -621,12 +619,14 @@ function SystemFileBody({ id }: { id: string }) {
               if (visit === reviewVisit.current) refreshRegister()
               else announceReviewChange(selectedOrg?.id, id, true)
             }
-            if (!recorded || visit !== reviewVisit.current) return
+            if (visit !== reviewVisit.current) return
+            // A failed preflight can also reveal that another reviewer settled this request.
             announceReviewChange(selectedOrg?.id, id)
+            if (!recorded) return
             if (origin) {
               toast({ title: `Release ${decision} for ${s.name}.` })
               router.replace(origin.href)
-            } else closePanel()
+            } else replaceReviewParams({ decide: undefined })
           }}
           onCancel={closePanel}
         />

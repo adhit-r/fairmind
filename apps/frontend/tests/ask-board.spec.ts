@@ -74,14 +74,14 @@ async function asking(page: Page, board: string, pinned: Pinned[] = [], more?: (
 }
 
 test.describe('Ask FairMind board', () => {
-  test('a filtered waiting board links to the exact request and its release queue', async ({ page }) => {
+  test('a filtered waiting board links to the exact request and returns to Ask', async ({ page }) => {
     await asking(page, 'root = Board([w])\nw = WaitingOnYou("approval")', [], async p => {
       await p.route('**/approval-requests?**', route => json(route, [{
         id: 'request-a', entity_id: 'sys-a', entity_type: 'ai_system', status: 'pending', updatedAt: '2026-10-02T00:00:00Z',
       }]))
     })
     const list = page.getByRole('region', { name: 'Waiting on you' })
-    await expect(list.getByRole('link', { name: 'Review' })).toHaveAttribute('href', '/systems/sys-a?decide=request-a&from=queue&type=approval')
+    await expect(list.getByRole('link', { name: 'Review' })).toHaveAttribute('href', '/systems/sys-a?decide=request-a&from=ask')
   })
 
   test('draws the release matrix from the fixtures, not from the model', async ({ page }) => {
