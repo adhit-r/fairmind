@@ -77,7 +77,7 @@ export default function NeedsYouPage() {
       const evidenceId = rec?.applicability?.evidenceId
       if (!evidenceId) return
       // A 403 means the person who lowered the tier cannot sign it off; the server's message is shown as is.
-      return run(item.id, attempt(() => acceptOverride(key, evidenceId)), 'Lower tier accepted.')
+      return run(item.id, attempt(() => acceptOverride(key, evidenceId, orgId)), 'Lower tier accepted.')
     }
     if (item.kind === 'ack') return run(item.id, attempt(() => policyActions.acknowledge(key)), 'Policy acknowledged.')
     if (item.kind === 'alert') return run(item.id, attempt(() => policyActions.acknowledgeAlert(key)), 'Alert acknowledged.')

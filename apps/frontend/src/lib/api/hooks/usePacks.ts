@@ -363,6 +363,11 @@ function useResource<T>(path: string | null): Resource<T> {
 
 export const withOrg = (path: string, orgId: string) => `${path}${path.includes('?') ? '&' : '?'}org_id=${encodeURIComponent(orgId)}`
 
+export function withRequiredOrg(path: string, orgId?: string | null) {
+  if (!orgId?.trim()) throw new Error('Select an organisation to continue.')
+  return withOrg(path, orgId)
+}
+
 /** A GET scoped to the organisation picked in the org switcher; waits while organisations load. */
 export function useOrgResource<T>(path: string | null): Resource<T> {
   const { selectedOrg, isLoading } = useOrg()

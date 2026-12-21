@@ -19,8 +19,10 @@ import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { waitingHref } from '@/astryx/data/review'
 import { checkCell } from '@/components/ui/matrix'
 import { KIND_LABEL, SOURCE_LABEL, type DiscoveredAsset } from '@/astryx/data/discovery'
+import { SOURCE_LABEL as REGISTRATION_LABEL, systemSource } from '@/astryx/data/system-file'
 
-const HAND = 'hand'
+const HAND = 'manual'
+const srcLabel = (source: string) => source === HAND ? 'Added by hand' : SOURCE_LABEL[source] ?? REGISTRATION_LABEL[source] ?? source
 const SHOW = 4
 const COLUMNS = [
   { key: 'found', title: 'Found, not registered' },
@@ -73,7 +75,7 @@ function Lanes() {
       .filter((s) => s.stage !== 'retired' && (!stage || s.stage === stage))
       .map((s) => {
         const gate = byId.get(s.id)
-        const src = typeof s.metadata?.source === 'string' && s.metadata.source ? (s.metadata.source as string) : HAND
+        const src = systemSource(s.metadata)
         const kind = typeof s.metadata?.asset_kind === 'string' ? (s.metadata.asset_kind as string) : undefined
         const column: Column = gate?.approvalStatus === 'approved' ? 'approved' : 'registered'
         return { type: 'system' as const, id: s.id, name: s.name, source: src, kind, system: s, gate, column }
@@ -83,7 +85,7 @@ function Lanes() {
       .map((a) => ({ type: 'found' as const, id: a.id, name: a.name, source: a.source, kind: a.kind, asset: a, column: 'found' as Column }))
     const q = query.trim().toLowerCase()
     const all = [...found, ...registered]
-    return q ? all.filter((i) => `${i.name} ${SOURCE_LABEL[i.source] ?? i.source} ${i.kind ? KIND_LABEL[i.kind] ?? '' : ''}`.toLowerCase().includes(q)) : all
+    return q ? all.filter((i) => `${i.name} ${srcLabel(i.source)} ${i.kind ? KIND_LABEL[i.kind] ?? '' : ''}`.toLowerCase().includes(q)) : all
   }, [systems, gates.data, sightings.data, stage, query])
 
   const sources = useMemo(() => {
@@ -95,7 +97,6 @@ function Lanes() {
   const retired = useMemo(() => systems.filter((s) => s.stage === 'retired' && s.id), [systems])
   const sel = items.find((i) => `${i.type}:${i.id}` === openKey) ?? null
   const count = (c: Column) => items.filter((i) => i.column === c).length
-  const srcLabel = (s: string) => (s === HAND ? 'Added by hand' : SOURCE_LABEL[s] ?? s)
 
   if ((sysLoading && systems.length === 0) || (sightings.loading && !sightings.data)) {
     return (

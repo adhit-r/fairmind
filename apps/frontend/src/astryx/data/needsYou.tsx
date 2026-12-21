@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
+import { needsSecondReview } from '@/lib/api/hooks/useApplicability'
 import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
@@ -125,7 +126,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     }
     for (const s of systemRows) {
       const a = s.applicability
-      if (!a || !a.tierBelowSuggestion || a.overrideAcceptedBy) continue
+      if (!a || !needsSecondReview(a)) continue
       out.push({ id: `tier:${s.id}`, kind: 'tier', title: `Tier lowered on ${s.name}`, detail: `Set to ${a.tier} where the rules suggested ${a.suggestedTier}.${a.reason ? ` Reason: ${a.reason}` : ''}`, who: `Changed by ${a.confirmedBy}`, cta: 'Accept lower tier' })
     }
     for (const p of itemsFrom('Policies', policies.data, policies.error, policies.loading)) {

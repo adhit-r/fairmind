@@ -107,6 +107,7 @@ class OrganizationSummaryResponse(BaseModel):
 
 class OrganizationsListResponse(BaseModel):
     organizations: List[OrganizationSummaryResponse]
+    active_org_id: Optional[str] = None
 
 
 class InviteMemberRequest(BaseModel):
@@ -376,7 +377,7 @@ def _expired(expires_at: datetime) -> bool:
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
-@router.get("", response_model=OrganizationsListResponse)
+@router.get("", response_model=OrganizationsListResponse, response_model_exclude_unset=True)
 async def list_organizations(
     current_user: TokenData = Depends(get_current_active_user),
 ):
@@ -408,6 +409,7 @@ async def list_organizations(
                 {"user_id": current_user.user_id},
             )
         return {
+            **({"active_org_id": current_user.org_id} if current_user.org_id else {}),
             "organizations": [
                 {
                     "id": str(organization["id"]),

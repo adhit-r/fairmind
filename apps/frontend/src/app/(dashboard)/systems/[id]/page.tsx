@@ -37,14 +37,14 @@ import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
 import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
-import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
+import { needsSecondReview, shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
 import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
 import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
 import {
-  KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
+  KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, systemSource, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
 } from '@/astryx/data/system-file'
 import { AutopilotCard } from './AutopilotCard'
 import { AttestPanel } from './AttestPanel'
@@ -166,6 +166,8 @@ function SystemFileBody({ id }: { id: string }) {
   const [panel, setPanel] = useState<Panel | null>(null)
   // The stage a person picked, or the one a link names with ?stage=; with neither, the system's own stage opens.
   const urlStage = search.get('stage')
+  const fromCsv = recordParam(search, 'from') === 'csv-import'
+  const backHref = fromCsv ? '/onboard#import' : '/systems'
   const [picked, setPicked] = useState<Stage | null>(isStage(urlStage) ? urlStage : null)
   const selectedTab = search.get('tab')
   const tab = selectedTab === 'requirements' || selectedTab === 'record' ? selectedTab : 'file'
@@ -268,7 +270,7 @@ function SystemFileBody({ id }: { id: string }) {
         <EmptyState
           title="System file unavailable"
           description={error || 'This record could not be loaded for the selected organisation.'}
-          actions={<><Button label="Try again" variant="secondary" onClick={() => void refresh()} /><Button label="Back to AI systems" variant="primary" href="/systems" /></>}
+          actions={<><Button label="Try again" variant="secondary" onClick={() => void refresh()} /><Button label={fromCsv ? 'Back to CSV import' : 'Back to AI systems'} variant="primary" href={backHref} /></>}
         />
       </div>
     )
@@ -277,10 +279,10 @@ function SystemFileBody({ id }: { id: string }) {
   const s = system
   const meta = s.metadata ?? {}
   const kind = KIND_LABEL[meta.asset_kind as string] ?? (meta.asset_kind ? cap(String(meta.asset_kind)) : '')
-  const sourceKey = (meta.source as string | undefined) || 'manual'
+  const sourceKey = systemSource(meta)
   const description = typeof meta.description === 'string' ? meta.description.trim() : ''
   const applicability = s.applicability ?? null
-  const awaitingSecond = !!applicability?.tierBelowSuggestion && !applicability.overrideAcceptedBy
+  const awaitingSecond = needsSecondReview(applicability)
   const frameworks = (applicability?.frameworks ?? clauseMap?.confirmed ?? []).map((f) => shortFrameworkName(f.name))
   const status = approvalStatusOf(gate, approval) as keyof typeof REQUEST_TONE
   const verdict = gate ? VERDICT_META[gate.verdict] : null
@@ -562,11 +564,11 @@ function SystemFileBody({ id }: { id: string }) {
             currentTier={s.riskTier}
             submitLabel="Confirm"
             onCancel={() => setPanel(null)}
-            onSubmit={(body) => act('applicability', async () => {
-              await confirmApplicability(s.id, body)
+            onSubmit={async (body) => {
+              await confirmApplicability(s.id, body, selectedOrg?.id)
               setPanel(null)
-              await refresh()
-            })}
+              await Promise.all([refreshSystems(), refresh()])
+            }}
           />
         </VStack>
       )
@@ -862,7 +864,12 @@ function SystemFileBody({ id }: { id: string }) {
             <Button label="Model connection" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'target' })} />
             <Button label="EU AI Act Art 5 screen" variant="secondary" size="sm" onClick={() => setPanel({ kind: 'art5' })} />
             {awaitingSecond && applicability && (
-              <Button label="Accept the lower tier" variant="secondary" size="sm" isDisabled={busy !== null} isLoading={busy === 'accept'} onClick={() => void act('accept', async () => { await acceptOverride(id, applicability.evidenceId); await refresh() })} />
+              <Button label="Accept the lower tier" variant="secondary" size="sm" isDisabled={busy !== null} isLoading={busy === 'accept'}
+                onClick={() => void act('accept', async () => {
+                  await acceptOverride(id, applicability.evidenceId, selectedOrg?.id)
+                  await Promise.all([refreshSystems(), refresh()])
+                })}
+              />
             )}
           </HStack>
           {override && <Text type="supporting" color="secondary">{override.text}</Text>}
@@ -923,7 +930,7 @@ function SystemFileBody({ id }: { id: string }) {
       <VStack gap={5}>
         <header className="fm-sf-header">
           <div className="fm-sf-header-bar">
-            <NextLink href="/systems" className="fm-sf-crumb"><ArrowLeft size={15} aria-hidden /> AI systems</NextLink>
+            <NextLink href={backHref} className="fm-sf-crumb"><ArrowLeft size={15} aria-hidden /> {fromCsv ? 'Back to CSV import' : 'AI systems'}</NextLink>
             <div className="fm-sf-tools">
               <Pill type="button" variant="outline" className="fm-sf-details-button" onClick={() => setRailOpen(true)}>Details</Pill>
               {!retired && (

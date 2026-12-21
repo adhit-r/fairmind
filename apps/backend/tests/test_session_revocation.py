@@ -11,12 +11,14 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from tests import pg
 from config import auth as auth_module
 from config.auth import InvalidTokenException, User, UserRole, auth_manager, revoke_user_sessions
-from api.routes import org_management
+from api.routes import auth, org_management
 from tests.test_registration_approval import _Db, _rows
 
 pytestmark = pytest.mark.real_session_check
@@ -51,7 +53,8 @@ def _org(engine, owner_id: str) -> str:
     org_id = str(uuid.uuid4())
     with engine.begin() as conn:
         conn.execute(
-            text("INSERT INTO organizations (id, name, slug, owner_id) VALUES (:id, :id, :id, :owner)"),
+            text("INSERT INTO organizations (id, name, slug, owner_id, is_active, created_at) "
+                 "VALUES (:id, :id, :id, :owner, TRUE, now())"),
             {"id": org_id, "owner": owner_id},
         )
     return org_id
@@ -88,6 +91,79 @@ async def test_org_claim_comes_only_from_an_active_membership(db):
 
     _join(db, left, user)
     assert (await auth_manager.get_user_by_id(user)).org_id == left  # stored org preferred when a member
+
+
+@pytest.mark.asyncio
+async def test_refresh_selects_one_active_membership_and_its_permissions(db):
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(org_management.router)
+    user = _user(db)
+    first, second = _org(db, user), _org(db, _user(db))
+    _join(db, first, user, role="owner")
+    _join(db, second, user, role="viewer")
+    with db.begin() as conn:
+        # No users.org_id, as for accounts with multiple accepted invitations.
+        conn.execute(text("UPDATE users SET primary_org_id = :org WHERE id = :user"), {"org": first, "user": user})
+    account = await auth_manager.get_user_by_id(user)
+    assert account.org_id == first and "model:write" in account.permissions
+    refresh = await auth_manager.issue_refresh_token(account)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://app.test") as client:
+        client.cookies.set(auth.REFRESH_COOKIE, refresh, domain="app.test", path="/api")
+        # Renew in the selected org, fall back to the usual default when no org
+        # was requested, then explicitly switch from a viewer to an owner.
+        for body, expected in [
+            ({"org_id": second}, second), ({"org_id": second}, second), ({}, first),
+            ({"org_id": second}, second), ({"org_id": first}, first),
+        ]:
+            response = await client.post("/api/v1/auth/refresh", json=body)
+            assert response.status_code == 200
+            access = response.json()["access_token"]
+            rotated = response.cookies[auth.REFRESH_COOKIE]
+            assert refresh != rotated == response.json()["refresh_token"]
+            refresh = rotated
+            session = await auth_manager.verify_token(access)
+            assert session.org_id == expected
+            assert ("model:write" in session.permissions) == (expected == first)
+            assert (await auth_manager.verify_token(rotated)).org_id == expected
+            listing = await client.get("/api/v1/organizations", headers={"Authorization": f"Bearer {access}"})
+            assert listing.status_code == 200
+            assert listing.json()["active_org_id"] == expected
+            assert {org["id"] for org in listing.json()["organizations"]} == {first, second}
+    assert (await auth_manager.get_user_by_id(user)).org_id == first
+
+
+@pytest.mark.asyncio
+async def test_unavailable_organization_does_not_spend_refresh(db):
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api/v1")
+    user, owner = _user(db), _user(db)
+    active, foreign, suspended, inactive = (_org(db, owner) for _ in range(4))
+    _join(db, active, user, role="viewer")
+    _join(db, inactive, user, role="admin")
+    suspended_member = _join(db, suspended, user, role="admin")
+    with db.begin() as conn:
+        conn.execute(text("UPDATE organizations SET is_active = FALSE WHERE id = :id"), {"id": inactive})
+        conn.execute(text("UPDATE org_members SET status = 'suspended' WHERE id = :id"), {"id": suspended_member})
+    _point_at(db, user, active)
+    account = await auth_manager.get_user_by_id(user)
+    refresh = await auth_manager.issue_refresh_token(account)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://app.test") as client:
+        for org_id in [foreign, suspended, inactive, str(uuid.uuid4()), ""]:
+            response = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh, "org_id": org_id})
+            assert response.status_code == 403
+            assert auth.REFRESH_COOKIE not in response.cookies
+        assert _rows(db, "SELECT used_at FROM refresh_tokens") == [{"used_at": None}]
+        response = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh, "org_id": active})
+        assert response.status_code == 200
+        assert (await auth_manager.verify_token(response.json()["access_token"])).org_id == active
+        access = response.json()["access_token"]
+        rotated = response.json()["refresh_token"]
+        wrong_type = await client.post("/api/v1/auth/refresh", json={"refresh_token": access, "org_id": active})
+        assert wrong_type.status_code == 401
+        await revoke_user_sessions(user)
+        revoked = await client.post("/api/v1/auth/refresh", json={"refresh_token": rotated, "org_id": active})
+        assert revoked.status_code == 401
 
 
 @pytest.mark.asyncio
