@@ -12,17 +12,17 @@ description: Work through everything that waits on a person, in one list.
 
 ## What it is for
 
-This is the inbox for decisions, sign-offs and things to read. The list is the same one that drives the count beside **Review queue** in the menu, so the two agree. After you act, the list and the count reload.
+The inbox combines release requests, sign-offs, tasks and policies. The menu count includes all inbox items and reports assigned to you. Assigned reports appear separately above the inbox and stay visible when you filter by type.
 
 ## How to use it
 
 1. Open **Review queue**. Each row shows a type, a title, a detail line, who is involved, and a button.
-2. Use **Filter by type** to narrow the list. The options are **All** and one per type, each with a count.
+2. Use **Filter by type** to narrow the list. Choose **Release approval** to see pending release requests. Bookmark the filtered URL to reopen the same view.
 3. Press the row's button. What it does depends on the type:
 
 | Type | Button | What happens |
 | --- | --- | --- |
-| Release approval | **Review** | Opens the system file with the decision panel. |
+| Release approval | **Review** | Opens the exact request on its system file. Check the request ID, evidence and gate before deciding. |
 | Workflow run | **Decide**, or **Open run** | **Decide** opens a panel when the run waits on an approval. Otherwise it opens the run. |
 | Plan task | **Open plan** | Opens [Plan](../rules/plan.mdx). |
 | Tier sign-off | **Accept lower tier** | Accepts a tier that was set below the suggested one. |
@@ -31,7 +31,7 @@ This is the inbox for decisions, sign-offs and things to read. The list is the s
 | Policy alert | **Acknowledge**, **Open system** | Acknowledges an open rule failure, or goes to the system. |
 
 4. In the panel, write **Notes** if you want the reason kept with the decision. Policy approvals have no notes field. Then choose **Approve**, **Request changes** (workflow runs only) or **Reject** (**Send back** for a policy).
-5. A banner confirms the result, or shows the server's message if it was refused.
+5. After you approve or reject a release, FairMind returns to the same queue filter. The request leaves the pending list. Open [Decisions](../release/decisions.mdx) to see the recorded outcome. To inspect the file first, choose **Cancel**. **Back to review queue** returns without submitting a decision.
 
 ## Step by step
 
@@ -43,8 +43,8 @@ The recording above, one screen at a time.
 
 Rows come from several places: approval requests for your systems, workflow runs waiting on a person, plan tasks in **Waiting on owner** or **In review**, systems whose tier was lowered and not yet accepted, policies you have not acknowledged, policies in review, and open policy alerts.
 
-The server enforces who may act. Accepting a lower tier is refused for the person who lowered it, and the page shows the refusal as written. Release decisions are made on the system file, not here../../journeys/reports-approvals.mdx).
+The server enforces who may act. Accepting a lower tier is refused for the person who lowered it, and the page shows the refusal as written. If a release request was replaced or already decided, its link cannot act on a later request. Open **Decisions** to select the current one.
 
-If a list fails to load, a banner reads **Some lists could not load** with **Try again**, and the rest still show. When nothing waits, the page says **Nothing waits on you**.
+If a list fails to load, a banner reads **Some lists could not load** with **Try again**, and the rest still show. Counts are hidden while a source is incomplete. If your selected type is empty, choose **Show all types**.
 
 <PageAnatomy route="needs-you" />

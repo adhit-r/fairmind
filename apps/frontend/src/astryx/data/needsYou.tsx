@@ -42,6 +42,7 @@ export interface Item {
 
 interface NeedsYou {
   approvals: ReturnType<typeof useApprovalRequests>
+  pendingBySystem: ReadonlyMap<string, string>
   items: Item[]
   reportAssignments: Resource<ReviewAssignment[]>
   total: number | undefined
@@ -109,9 +110,20 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const planLoading = !plan.data && !plan.error
     const tasks = plan.data?.status === 'discovery' ? [] : plan.data?.tasks
     const out: Item[] = []
-    for (const r of itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)) {
-      if (r.status !== 'pending' || !names.has(r.entity_id)) continue
-      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: reviewHref(r.entity_id, r.id) })
+    const requests = itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)
+    // The register is newest first. Only the current request of an active system can be reviewed.
+    const active = new Set(systemRows.filter(s => (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired').map(s => s.id))
+    const pendingBySystem = new Map<string, string>()
+    for (const r of requests) {
+      const current = active.delete(r.entity_id)
+      if (r.status !== 'pending') continue
+      // Multiple pending rows are ambiguous. Keep their history and withhold the shortcut.
+      if (current) pendingBySystem.set(r.entity_id, r.id)
+      else pendingBySystem.delete(r.entity_id)
+    }
+    for (const r of requests) {
+      if (pendingBySystem.get(r.entity_id) !== r.id) continue
+      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: reviewHref(r.entity_id, r.id, 'queue') })
     }
     for (const run of itemsFrom('Workflow runs', waiting.data, waiting.error, waiting.loading)) {
       const approval = run.waitingFor === 'approval'
@@ -153,6 +165,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const loading = systemsLoading || [approvals, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
       approvals,
+      pendingBySystem,
       items: out,
       reportAssignments,
       total: loading || errors.length || assignments.loading || reportRows === null ? undefined : out.length + reportRows.length,

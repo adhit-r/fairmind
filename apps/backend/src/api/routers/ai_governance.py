@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -2078,8 +2079,10 @@ def get_system_approval_status(
     }
 
 
-def _tell_reviewers_a_decision_waits(db: Session, system_id: str, current_user: TokenData) -> None:
-    """Email the organisation's owners and admins (not the requester) that a release decision waits in Needs you."""
+def _tell_reviewers_a_decision_waits(
+    db: Session, system_id: str, request_id: str, current_user: TokenData,
+) -> None:
+    """Email the organisation's owners and admins (not the requester) a link to the exact release request."""
     from src.application.services.reviewer_notify import decision_email, reviewer_emails, send_in_background
 
     row = db.execute(
@@ -2095,7 +2098,7 @@ def _tell_reviewers_a_decision_waits(db: Session, system_id: str, current_user: 
             f"{name} is waiting for a release decision",
             [f"{_authenticated_actor(current_user)} asked for a release decision on {name} ({tier} risk).",
              "Open it to see what is proven, what is only claimed, and decide."],
-            "/needs-you",
+            f"/systems/{quote(system_id, safe='')}?{urlencode({'decide': request_id})}",
         ),
     )
 
@@ -2144,7 +2147,7 @@ def create_system_approval_request(
         },
     )
     db.commit()
-    _tell_reviewers_a_decision_waits(db, system_id, current_user)
+    _tell_reviewers_a_decision_waits(db, system_id, request_id, current_user)
 
     created_request = {
         "id": request_id,

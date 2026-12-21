@@ -1,5 +1,7 @@
 'use client'
 
+import { useSearchParams } from 'next/navigation'
+import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { useOrg } from '@/context/OrgContext'
 import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { apiClient } from '@/lib/api/api-client'
@@ -17,15 +19,48 @@ export function useCanDecide() {
     || selectedOrg?.permissions?.includes('model:write') === true
 }
 
-export const reviewHref = (systemId: string, requestId: string) =>
-  `/systems/${encodeURIComponent(systemId)}?decide=${encodeURIComponent(requestId)}`
+export function useReviewFilter<Key extends string>(param: string, values: readonly Key[], fallback: Key) {
+  const search = useSearchParams()
+  const value = recordParam(search, param)
+  const filter = values.find(key => key === value) ?? fallback
+  const select = (next: string) => {
+    const url = new URL(window.location.href)
+    if (next === fallback) url.searchParams.delete(param)
+    else url.searchParams.set(param, next)
+    window.history.replaceState(null, '', url)
+  }
+  return [filter, select] as const
+}
+
+type ReviewOrigin = 'queue' | 'decisions' | 'home'
+
+export function reviewHref(systemId: string, requestId: string, from?: ReviewOrigin) {
+  const query = new URLSearchParams({ decide: requestId })
+  if (from) query.set('from', from)
+  return `/systems/${encodeURIComponent(systemId)}?${query}`
+}
+
+// Only the All and Release approval filters can lead to a release review.
+export function reviewReturn(search: Pick<URLSearchParams, 'getAll'>) {
+  switch (recordParam(search, 'from')) {
+    case 'queue': return {
+      label: 'Back to review queue',
+      href: recordParam(search, 'type') === 'approval' ? '/needs-you?type=approval' : '/needs-you',
+    }
+    case 'decisions': return { label: 'Back to Decisions', href: '/decisions' }
+    case 'home': return { label: 'Back to Home', href: '/dashboard' }
+    default: return null
+  }
+}
+
+const validId = (id: unknown) => typeof id === 'string' && id.length > 0 && id === id.trim()
 
 /** Only a complete register can establish that a system has never had a request. */
 export function useApprovalRequests() {
   const requests = useOrgResource<ApprovalRequest[]>(`${API_ENDPOINTS.aiGovernance.approvalRequests}?entity_type=ai_system`)
   if (requests.loading || requests.error) return { ...requests, data: null }
   if (!Array.isArray(requests.data) || !requests.data.every((row) =>
-    row?.id && row.entity_id && typeof row.updatedAt === 'string' && ['pending', 'approved', 'rejected'].includes(row.status)
+    validId(row?.id) && validId(row.entity_id) && typeof row.updatedAt === 'string' && ['pending', 'approved', 'rejected'].includes(row.status)
   )) {
     return { ...requests, data: null, error: 'Incomplete approval register. Please try again.' }
   }
