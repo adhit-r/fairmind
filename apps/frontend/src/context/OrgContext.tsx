@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { apiClient } from '@/lib/api/api-client';
 
 /**
@@ -80,7 +80,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
       }
       if (org) {
         // A saved choice is a preference. Confirm it with the server before
-        // mounting any pages that may load or write organisation records.
+        // exposing an organisation to scoped reads and writes.
         if (activeId && activeId !== org.id) choice = org.id;
         const ready = await apiClient.selectOrganization(org.id, activeId);
         if (revision !== request.current) return;
@@ -103,7 +103,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     // Start only after mount commits, including React's development remount.
     const revision = request.current;
     queueMicrotask(() => {
@@ -129,7 +129,8 @@ export function OrgProvider({ children }: { children: ReactNode }) {
   };
   const refreshOrgs = () => reloadOrgs();
 
-  if (isLoading) return <p role="status">Loading organisation…</p>;
+  // Keep consumers mounted while loading, with selectedOrg null. Their scoped
+  // reads start once on selection, even when React replays mount effects.
   if (failedChoice) {
     return (
       <div role="alert" className="p-6">
