@@ -25,7 +25,7 @@ FairMind is alpha (November 2026). The main path works end to end: discover syst
 
 | Area | Where it stands |
 | --- | --- |
-| Agent steps | The agent drafts a workflow step when a person asks. It uses your own model (19 providers, key encrypted at rest) or built-in rules. It writes to the ledger only; it changes nothing outside FairMind. |
+| Agent steps | The agent drafts a workflow step when a person asks. It uses your own model (19 providers, key encrypted at rest) or built-in rules. The reviewer edits and accepts the draft before the step is recorded. Any external action needs separate verification. |
 | Agent, attack and detector evaluations | 21 evaluations (agent scenarios, kill-switch drills, multi-agent faults, attacks on models, deepfake, voice-clone and phishing results) judge a results file you produce in your own sandbox or tool. FairMind computes the metric from the raw rows but does not run the scenario or attack itself. The CBRN and abuse-material refusal tests run only on a restricted probe set you upload. |
 | Monitoring | You upload snapshots from the system file on your own schedule. FairMind flags stale snapshots and opens a finding on sustained drift. It does not pull data. |
 | Catalogue workflows | 86 of the 90 are marked *proposed* until organisations run them in practice. |

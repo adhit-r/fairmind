@@ -1,24 +1,19 @@
 'use client'
 
 import { useParams } from 'next/navigation'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import Link from 'next/link'
 import { withPackSystem } from '@/lib/assurance/packScope'
-import { GATE_KINDS, decisionsFor, usePackActions, useRun, useWaitingRuns, useWorkflow, versionName, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
+import { GATE_KINDS, useRun, useWorkflow, versionName, workflowStepStatus, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
+import { DECISION_LABEL, ReplacedRequest, useWorkflowLink, WorkflowReview } from '@/components/packs/WorkflowReview'
+import { useNeedsYou } from '@/astryx/data/needsYou'
 import { StepEditor } from '@/components/packs/StepEditor'
 import { IsoFigure } from '@/components/packs/IsoFigure'
 import { runFigure } from '@/components/packs/figures'
-import { BTN, BTN_P, Crumbs, ErrorNote, Heading, LABEL, LINE, Loading, MUTED, Num, Pill, StatusPill, lifecycleStage, cap, when } from '@/components/packs/parts'
+import { Crumbs, ErrorNote, Heading, LABEL, LINE, Loading, MUTED, Num, Pill, StatusPill, lifecycleStage, cap, when } from '@/components/packs/parts'
 import { cn } from '@/lib/utils'
 import { useOrg } from '@/context/OrgContext'
-import { useSession } from '@/context/SessionContext'
 import { evaluationScopeKey } from '@/lib/evaluation-scope-state'
-
-const DECISION_LABEL: Record<Decision, [string, string]> = {
-  approve: ['Approve', 'Approving'],
-  request_changes: ['Request changes', 'Sending back'],
-  reject: ['Reject', 'Rejecting'],
-}
 
 /** What an event recorded: a step's submitted output, a decision, or the evidence seal. */
 function detailOf(e: RunEvent): string {
@@ -29,7 +24,7 @@ function detailOf(e: RunEvent): string {
     return [p.summary, typeof p.route === 'string' ? `(${p.route})` : null, how ? `[${how}]` : null].filter(Boolean).join(' ')
   }
   if (typeof p.decision === 'string') {
-    const label = DECISION_LABEL[p.decision as Decision]?.[0] ?? p.decision
+    const label = DECISION_LABEL[p.decision as Decision] ?? p.decision
     return [label, p.notes, p.escalated ? `Escalated after ${p.escalated}` : null, p.selfReview ? 'Decided by the person who recorded the proposal' : null]
       .filter(Boolean)
       .join('. ')
@@ -67,20 +62,20 @@ export default function RunPage() {
 }
 
 function RunView({ runId }: { runId: string }) {
-  const me = useSession().user?.id ?? null
   const run = useRun(runId)
-  const { decideRun } = usePackActions()
   const workflow = useWorkflow(run.data?.workflowId, run.data?.systemId ?? undefined)
-  const waiting = useWaitingRuns()
-  const [notes, setNotes] = useState('')
-  const [deciding, setDeciding] = useState<Decision | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
+  const { waiting } = useNeedsYou()
+  const refresh = () => {
+    run.reload()
+    waiting.reload()
+  }
 
+  const link = useWorkflowLink(run.data, refresh)
   const view = useMemo(() => {
     const r = run.data
     if (!r) return null
     const steps = r.steps
-    const completed = new Set(r.events.filter((e) => e.kind === 'step.completed' && e.stepId).map((e) => e.stepId))
+    const stepStatus = workflowStepStatus(r)
     // A gate is any step where the run stops for a person: ask, exception or decide.
     const gateIds = new Set(steps.filter((s) => GATE_KINDS.includes(s.kind)).map((s) => s.id))
     const reachedAsk = r.waitingFor === 'approval' || r.events.some((e) => e.stepId !== null && gateIds.has(e.stepId))
@@ -91,7 +86,7 @@ function RunView({ runId }: { runId: string }) {
       waitNo,
       figure: runFigure({
         systems: [...new Set(steps.flatMap((s) => s.systems))],
-        steps: steps.map((s) => ({ status: completed.has(s.id) ? 'done' : r.currentStep === s.id ? 'current' : 'next' })),
+        steps: steps.map((s) => ({ status: stepStatus(s.id) })),
         gate: !reachedAsk ? 'none' : approved ? 'open' : 'closed',
         waitNo,
         agent: r.status === 'waiting' ? 'need' : r.status === 'blocked' ? 'held' : 'idle',
@@ -104,19 +99,8 @@ function RunView({ runId }: { runId: string }) {
     }
   }, [run.data, waiting.data])
 
-  async function decide(decision: Decision) {
-    setDeciding(decision)
-    setFailure(null)
-    const res = await decideRun(runId, decision, notes.trim() || undefined)
-    setDeciding(null)
-    if (res.error) setFailure(res.error)
-    else setNotes('')
-    run.reload()
-    waiting.reload()
-  }
-
-  if (run.loading && !run.data) return <Loading label="Loading run" />
-  if (run.error || !run.data || !view) {
+  if (run.loading) return <Loading label="Loading run" />
+  if (run.error || !run.data || run.data.id !== runId || !view) {
     return (
       <div className="flex flex-col gap-4">
         <Crumbs items={[{ label: 'Runs', href: '/runs' }, { label: 'Run' }]} />
@@ -125,9 +109,9 @@ function RunView({ runId }: { runId: string }) {
     )
   }
 
+  if (link.stale) return <ReplacedRequest onOpen={link.openCurrent} />
   const r = run.data
   const isWaiting = r.status === 'waiting'
-  const decisions = view.current ? decisionsFor(view.current) : []
   const stage = workflow.data ? lifecycleStage(workflow.data.stage) : null
   const stepsTotal = r.steps.length
 
@@ -179,14 +163,14 @@ function RunView({ runId }: { runId: string }) {
                     </div>
                   ))}
               </dl>
-              <StepEditor key={view.current.id} runId={r.id} step={view.current} onAccepted={() => { run.reload(); waiting.reload() }} />
+              <StepEditor run={r} step={view.current} onRefresh={refresh} />
             </div>
           ) : r.waitingFor === 'approval' ? (
             <>
               <p className="m-0 leading-normal text-[var(--fm-ink)]">
                 The agent is holding at {view.titleOf(r.currentStep) ? <b className="font-semibold">{view.titleOf(r.currentStep)}</b> : 'the gate'}. Your decision controls which branch the workflow follows.
               </p>
-              {view.current?.detail && <p className={`m-0 text-[13px] leading-normal ${MUTED}`}>{view.current.detail}</p>}
+              {view.current?.detail && <p className={`m-0 text-[13px] leading-normal ${MUTED}`}><b>Workflow guidance</b> · {view.current.detail}</p>}
               {workflow.data && (workflow.data.approver || workflow.data.gateConditions || workflow.data.separationOfDuties) && (
                 <dl className="m-0 flex flex-col gap-2.5 text-[13px]">
                   {([
@@ -203,33 +187,7 @@ function RunView({ runId }: { runId: string }) {
                     ))}
                 </dl>
               )}
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="notes" className="text-[13px] font-semibold text-[var(--fm-ink)]">Notes (optional)</label>
-                <textarea
-                  id="notes"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  rows={3}
-                  className="resize-y rounded-[10px] border border-[var(--fm-line)] bg-white p-2.5 text-sm text-[var(--fm-ink)] focus:border-[var(--fm-ink)] focus:outline-none"
-                />
-              </div>
-              {r.proposalBy && r.proposalBy !== me && (
-                <p className={cn('m-0 text-[13px]', MUTED)}>Proposal recorded by {r.proposalBy === 'agent' ? 'the agent' : 'a person'}. Approval is pending.</p>
-              )}
-              {me && r.proposalBy === me && (
-                <p role="note" className="m-0 rounded-[10px] border border-[#f3d38a] bg-[#fff8e6] px-3 py-2.5 text-[13px] leading-snug text-[#7a5200]">
-                  You recorded the proposal this decision is about.
-                  {workflow.data?.separationOfDuties ? ` The workflow asks: ${workflow.data.separationOfDuties.replace(/\.$/, '')}.` : ''} You can still decide; the ledger will show it was a self-review.
-                </p>
-              )}
-              {failure && <ErrorNote message={failure} />}
-              <div className="flex flex-wrap gap-2.5">
-                {decisions.map((d, i) => (
-                  <button key={d} type="button" className={i === 0 ? BTN_P : BTN} disabled={deciding !== null} onClick={() => decide(d)}>
-                    {DECISION_LABEL[d][deciding === d ? 1 : 0]}
-                  </button>
-                ))}
-              </div>
+              <WorkflowReview run={r} onAccepted={link.openCurrent} onReload={refresh} />
             </>
           ) : (
             <>
@@ -250,7 +208,6 @@ function RunView({ runId }: { runId: string }) {
                   ))}
               </dl>
               {r.status !== 'done' && <p className={`m-0 text-[13px] leading-normal ${MUTED}`}>Nothing to decide until the agent reaches a gate.</p>}
-              {failure && <ErrorNote message={failure} />}
             </>
           )}
         </div>

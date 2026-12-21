@@ -14,16 +14,15 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import { TextArea } from '@astryxdesign/core/TextArea'
+import { ReplacedRequest, useWorkflowLink, WorkflowReview } from '@/components/packs/WorkflowReview'
+import { useNeedsYou } from '@/astryx/data/needsYou'
 import { Token } from '@astryxdesign/core/Token'
 import {
   GATE_KINDS,
-  decisionsFor,
-  usePackActions,
   useRun,
   useRuns,
   versionName,
-  type Decision,
+  workflowStepStatus,
   type RunStatus,
   type RunSummary,
 } from '@/lib/api/hooks/usePacks'
@@ -34,40 +33,31 @@ import { STATUS_COLOR, STATUS_WORD } from './status'
 import { StepEditor } from '@/components/packs/StepEditor'
 import { Workflows } from './Workflows'
 
-const DECISION_LABEL: Record<Decision, string> = { approve: 'Approve', request_changes: 'Request changes', reject: 'Reject' }
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void }) {
   const run = useRun(runId)
-  const { decideRun } = usePackActions()
-  const [notes, setNotes] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
+  const { waiting } = useNeedsYou()
+  const refresh = () => {
+    run.reload()
+    waiting.reload()
+    onChanged()
+  }
 
   const r = run.data
+  const link = useWorkflowLink(r, refresh)
   const view = useMemo(() => {
     if (!r) return null
-    const completed = new Set(r.events.filter((e) => e.kind === 'step.completed' && e.stepId).map((e) => e.stepId))
+    const stepStatus = workflowStepStatus(r)
     return {
-      completed,
+      stepStatus,
       current: r.steps.find((s) => s.id === r.currentStep) ?? null,
       titleOf: (id: string | null) => (id ? r.steps.find((s) => s.id === id)?.title ?? id : ''),
     }
   }, [r])
 
-  async function act(key: string, call: () => Promise<{ error: string | null }>, clear?: () => void) {
-    setBusy(key)
-    setFailure(null)
-    const res = await call()
-    setBusy(null)
-    if (res.error) setFailure(res.error)
-    else clear?.()
-    run.reload()
-    onChanged()
-  }
-
-  if (run.loading && !r) return <Skeleton height={320} />
-  if (run.error || !r || !view) {
+  if (run.loading) return <Skeleton height={320} />
+  if (run.error || !r || r.id !== runId || !view) {
     return (
       <Banner
         status="error"
@@ -78,8 +68,12 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
     )
   }
 
+  if (link.stale) return <ReplacedRequest onOpen={link.openCurrent} />
+  const fullRun = `/compliance/runs/${encodeURIComponent(r.id)}`
+  const fullHref = r.waitingFor === 'approval' && r.approvalRequestId
+    ? `${fullRun}?approval=${encodeURIComponent(r.approvalRequestId)}` : fullRun
+
   const { current } = view
-  const decisions = current ? decisionsFor(current) : []
 
   return (
     <VStack gap={4}>
@@ -107,8 +101,6 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
         )}
       </MetadataList>
 
-      {failure && <Banner status="error" title="That did not go through" description={failure} />}
-
       {r.waitingFor === 'approval' && (
         <>
           <Divider />
@@ -117,24 +109,8 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
             <Text color="secondary">
               The run is holding at {current ? current.title : 'the gate'}. Your decision controls which branch the workflow follows.
             </Text>
-            {current?.detail && <Text type="supporting" color="secondary">{current.detail}</Text>}
-            <TextArea label="Notes (optional)" value={notes} onChange={setNotes} rows={3} />
-            <HStack gap={2} wrap="wrap">
-              {decisions.map((d, i) => (
-                <Button
-                  key={d}
-                  label={DECISION_LABEL[d]}
-                  variant={i === 0 ? 'primary' : 'secondary'}
-                  size="sm"
-                  isLoading={busy === d}
-                  isDisabled={busy !== null}
-                  onClick={() => act(d, () => decideRun(r.id, d, notes.trim() || undefined), () => setNotes(''))}
-                />
-              ))}
-            </HStack>
-            {decisions.length === 0 && (
-              <Text type="supporting" color="secondary">This step offers no decision buttons. Open the workflow to see how it proceeds.</Text>
-            )}
+            {current?.detail && <Text type="supporting" color="secondary">Workflow guidance · {current.detail}</Text>}
+            <WorkflowReview run={r} onAccepted={link.openCurrent} onReload={refresh} />
           </VStack>
         </>
       )}
@@ -146,7 +122,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
             <Heading level={3}>This step needs output</Heading>
             <Text color="secondary">{current.title}. {current.detail}</Text>
             {current.output && <Text type="supporting" color="secondary">Expected: {current.output}</Text>}
-            <StepEditor key={current.id} runId={r.id} step={current} onAccepted={() => { run.reload(); onChanged() }} />
+            <StepEditor run={r} step={current} onRefresh={refresh} />
           </VStack>
         </>
       )}
@@ -156,7 +132,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
         <Heading level={3}>Steps</Heading>
         <ol className="fm-rn-steps">
           {r.steps.map((s) => {
-            const state = view.completed.has(s.id) ? 'done' : r.currentStep === s.id ? 'current' : 'next'
+            const state = view.stepStatus(s.id)
             return (
               <li key={s.id} className={state === 'current' ? 'is-current' : undefined}>
                 <span className={`fm-rn-dot ${state}`} aria-hidden />
@@ -210,7 +186,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
       </VStack>
 
       <Text type="supporting" color="secondary">
-        <Link href={`/compliance/runs/${r.id}`}>Open the full run page</Link>
+        <Link href={fullHref}>Open the full run page</Link>
       </Text>
     </VStack>
   )
@@ -230,6 +206,7 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
   const select = (id: string) => {
     const next = new URLSearchParams(params)
     next.set('run', id)
+    next.delete('approval')
     router.replace(`/runs?${next}`, { scroll: false })
   }
 

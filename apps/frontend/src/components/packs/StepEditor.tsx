@@ -5,10 +5,36 @@ import { Button } from '@astryxdesign/core/Button'
 import { VStack, HStack } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { Banner } from '@astryxdesign/core/Banner'
-import { usePackActions, type Step } from '@/lib/api/hooks/usePacks'
+import { useCanDecide } from '@/astryx/data/approvals'
+import { RunChanged, WorkflowTarget } from './WorkflowReview'
+import { usePackActions, type Run, type Step } from '@/lib/api/hooks/usePacks'
 
-/** The caller keys this editor by run and step so unsaved work stays local to one input. */
-export function StepEditor({ runId, step, onAccepted }: { runId: string; step: Step; onAccepted: () => void }) {
+export function StepEditor({ run, step, onRefresh }: { run: Run; step: Step; onRefresh: () => void }) {
+  const canEdit = useCanDecide()
+  const event = run.events.at(-1)
+  if (!run.chainValid || run.status !== 'waiting' || run.waitingFor !== 'input' || step.id !== run.currentStep ||
+      event?.kind !== 'step.started' || event.stepId !== step.id || !Number.isSafeInteger(event.seq) || event.seq < 1) {
+    return <RunChanged onReload={onRefresh} />
+  }
+  if (!canEdit) return <Text color="secondary">You have read-only access to this step.</Text>
+  const previous = run.events.at(-2)
+  const changes = previous?.kind === 'gate.decided' && previous.payload?.decision === 'request_changes' ? previous.payload.notes : null
+  return (
+    <VStack gap={2}>
+      <WorkflowTarget systemId={run.systemId} />
+      {typeof changes === 'string' && changes.trim() && (
+        <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]"><b>Requested changes</b> · {changes}</p>
+      )}
+      <InputForm key={`${run.id}:${event.seq}`} runId={run.id} step={step} eventSeq={event.seq} onRefresh={onRefresh} />
+    </VStack>
+  )
+}
+
+// Each return to a revision step starts with its own blank input and external reference.
+function InputForm({ runId, step, eventSeq, onRefresh }: {
+  runId: string; step: Step; eventSeq: number; onRefresh: () => void
+}) {
+  const input = { runId, stepId: step.id, eventSeq }
   const { draftStep, submitStepOutput } = usePackActions()
   const [output, setOutput] = useState('')
   const [route, setRoute] = useState('')
@@ -17,12 +43,14 @@ export function StepEditor({ runId, step, onAccepted }: { runId: string; step: S
   const [reference, setReference] = useState('')
   const [busy, setBusy] = useState<'draft' | 'record' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const branches = step.next.length > 1 ? step.next : []
 
   async function generate() {
     setBusy('draft')
     setError(null)
-    const result = await draftStep(runId, step.id)
+    const result = await draftStep(input)
+    // Draft generation can also fail because of provider setup. Manual input stays available.
     setBusy(null)
     if (!result.data?.summary) return setError(result.error || 'No draft was returned.')
     setMode(result.data.mode)
@@ -33,15 +61,16 @@ export function StepEditor({ runId, step, onAccepted }: { runId: string; step: S
   async function accept() {
     setBusy('record')
     setError(null)
-    const result = await submitStepOutput(runId, step.id, output.trim(), route || undefined, {
+    const result = await submitStepOutput(input, output.trim(), route || undefined, {
       draft_mode: mode,
       ...(external ? { external_completed: true, external_reference: reference.trim() } : {}),
     })
+    if (result.status === 409) return setStale(true)
     if (result.error || !result.data) {
       setBusy(null)
       return setError(result.error || 'Could not record the step.')
     }
-    onAccepted()
+    onRefresh()
   }
 
   function discard() {
@@ -53,6 +82,7 @@ export function StepEditor({ runId, step, onAccepted }: { runId: string; step: S
     setError(null)
   }
 
+  if (stale) return <RunChanged onReload={onRefresh} />
   return (
     <VStack gap={3}>
       <Text color="secondary">Write the input or generate an editable draft. Only accepting records it on the ledger and advances this run. Approval decisions still require a person.</Text>
@@ -87,7 +117,8 @@ export function StepEditor({ runId, step, onAccepted }: { runId: string; step: S
           <input className="w-full rounded-lg border border-[var(--fm-line)] p-2" required maxLength={500} value={reference} disabled={!!busy} onChange={(e) => setReference(e.target.value)} />
         </label>
       )}
-      {error && <Banner status="error" title="Step not recorded" description={error} />}
+      {error && <Banner status="error" title="Step not recorded" description={error}
+        endContent={<Button size="sm" variant="secondary" label="Reload run" onClick={onRefresh} />} />}
       <div>
         <Button label="Accept and record step" size="sm" isLoading={busy === 'record'} isDisabled={!!busy || !output.trim() || (!!branches.length && !route) || (external && !reference.trim())} onClick={accept} />
       </div>

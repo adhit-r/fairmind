@@ -3,7 +3,7 @@ title: Review queue
 description: Work through everything that waits on a person, in one list.
 ---
 
-<Access where="Home › Review queue" address="/needs-you" change="Organisation mutation access (owner or admin role, or the model:write permission), except acknowledging a policy" />
+<Access where="Home › Review queue" address="/needs-you" change="Organisation mutation access (owner, admin or editor role, or the model:write permission), except acknowledging a policy" />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/home/needs-you" /></Tab>
@@ -30,8 +30,10 @@ The inbox combines release requests, sign-offs, tasks and policies. The menu cou
 | Policy approval | **Review** | Opens a panel with **Approve** and **Send back**. |
 | Policy alert | **Acknowledge**, **Open system** | Acknowledges an open rule failure, or goes to the system. |
 
-4. In the panel, write **Notes** if you want the reason kept with the decision. Policy approvals have no notes field. Then choose **Approve**, **Request changes** (workflow runs only) or **Reject** (**Send back** for a policy).
+4. For a workflow, check the target, request and latest submitted output. Add notes if needed. The panel offers the choices available at that step. **Open run** takes you to the same request in [Runs](../testing/runs.mdx). If someone has already changed it, choose **Refresh queue** and review the current item. Policy approvals offer **Approve** and **Send back** without a notes field.
 5. After you approve or reject a release, FairMind returns to the same queue filter. The request leaves the pending list. Open [Decisions](../release/decisions.mdx) to see the recorded outcome. To inspect the file first, choose **Cancel**. **Back to review queue** returns without submitting a decision.
+
+![The AI policy review panel shows the Claims triage system, its pending request, the submitted proposal and available decisions.](/media/app/home/needs-you/workflow-review.png)
 
 The file keeps the selected request when you close the decision panel to inspect evidence. Choose **Decide** to reopen it. If another reviewer has already decided or replaced the request, open **Decisions** to find the current record.
 

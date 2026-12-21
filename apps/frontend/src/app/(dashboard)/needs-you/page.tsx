@@ -11,12 +11,12 @@ import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { ReviewFilters } from '@/astryx/ReviewFilters'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import { TextArea } from '@astryxdesign/core/TextArea'
+import { RunChanged, WorkflowReview } from '@/components/packs/WorkflowReview'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import { ReportReviewQueue } from './ReportReviewQueue'
-import { usePackActions } from '@/lib/api/hooks/usePacks'
+import { useRun } from '@/lib/api/hooks/usePacks'
 import { usePolicyActions } from '@/lib/api/hooks/usePolicies'
 import { acceptOverride } from '@/lib/api/hooks/useApplicability'
 import { reviewHref, useReviewFilter } from '@/lib/assurance/reviewLinks'
@@ -29,18 +29,41 @@ export default function NeedsYouPage() {
   return <Suspense fallback={<Skeleton height={64} />}><ReviewQueue /></Suspense>
 }
 
+function QueuedWorkflow({ workflow, href, onRefresh }: {
+  href?: string
+  workflow: NonNullable<Item['workflow']>
+  onRefresh: (recorded: boolean) => void
+}) {
+  const { runId, requestId } = workflow
+  const { data, error, loading, reload } = useRun(runId)
+  if (loading) return <Skeleton height={120} />
+  if (error || !data) {
+    return <Banner status="error" title="Could not load this workflow" description={error ?? undefined}
+      endContent={<Button label="Try again" size="sm" onClick={reload} />} />
+  }
+  if (!requestId || data.id !== runId || data.approvalRequestId !== requestId) {
+    return <RunChanged queue onReload={() => onRefresh(false)} />
+  }
+  const current = data.steps.find(step => step.id === data.currentStep)
+  return (
+    <VStack gap={3}>
+      {current && <Text weight="semibold">{current.title}</Text>}
+      <WorkflowReview queue run={data} onAccepted={() => onRefresh(true)} onReload={() => onRefresh(false)} />
+      {href && <Button label="Open run" variant="ghost" href={href} />}
+    </VStack>
+  )
+}
+
 function ReviewQueue() {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const orgId = selectedOrg?.id ?? null
   const { user } = useSession()
   const { items, reportAssignments, loading, errors, reload: reloadAll, records } = useNeedsYou()
-  const packActions = usePackActions()
   const policyActions = usePolicyActions(orgId)
 
   const [filter, setFilter] = useReviewFilter('type', kinds, 'all')
   const names = useNames()
   const [openId, setOpenId] = useState<string | null>(null)
-  const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<{ status: 'error' | 'success'; text: string } | null>(null)
 
@@ -59,7 +82,6 @@ function ReviewQueue() {
     else {
       setMessage({ status: 'success', text: done })
       setOpenId(null)
-      setNotes('')
       reloadAll()
     }
   }
@@ -85,14 +107,9 @@ function ReviewQueue() {
     if (item.kind === 'alert') return run(item.id, attempt(() => policyActions.acknowledgeAlert(key)), 'Alert acknowledged.')
   }
 
-  const decide = (item: Item, choice: string) => {
+  const decidePolicy = (item: Item, choice: 'approve' | 'reject') => {
     const [, key] = item.id.split(/:(.+)/)
-    if (item.kind === 'run') {
-      return run(item.id, async () => (await packActions.decideRun(key, choice as 'approve' | 'request_changes' | 'reject', notes.trim() || undefined)).error, 'Decision recorded.')
-    }
-    if (item.kind === 'policy') {
-      return run(item.id, attempt(() => policyActions.act(key, choice as 'approve' | 'reject')), choice === 'approve' ? 'Policy approved.' : 'Policy sent back.')
-    }
+    return run(item.id, attempt(() => policyActions.act(key, choice)), choice === 'approve' ? 'Policy approved.' : 'Policy sent back.')
   }
 
   return (
@@ -141,7 +158,7 @@ function ReviewQueue() {
                     ) : item.kind === 'audit' && item.href ? (
                       <Button label={item.cta ?? 'Open area'} size="sm" variant="primary" href={item.href} />
                     ) : (
-                      <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
+                      <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setMessage(null) }} />
                     )}
                   </div>
                 </div>
@@ -163,26 +180,33 @@ function ReviewQueue() {
             <VStack gap={2} align="start">
               <Token size="sm" color={KIND[open.kind].color} label={KIND[open.kind].label} />
               <Heading level={2}>{open.title}</Heading>
-              <Text color="secondary">{open.detail}</Text>
-              <Text type="supporting">{open.who}</Text>
+              {!open.workflow && <>
+                <Text color="secondary">{open.detail}</Text>
+                <Text type="supporting">{open.who}</Text>
+              </>}
             </VStack>
-            {open.panel && open.kind !== 'policy' && <TextArea label="Notes" description="Kept with the decision on the record." value={notes} onChange={setNotes} />}
+            {open.workflow && (
+              <QueuedWorkflow key={open.id} href={open.href} workflow={open.workflow} onRefresh={recorded => {
+                setOpenId(current => current === open.id ? null : current)
+                if (recorded) setMessage({ status: 'success', text: 'Decision recorded.' })
+                reloadAll()
+              }} />
+            )}
             {message?.status === 'error' && <Banner status="error" title={message.text} />}
             {/* What can be done here is done here; anything else opens the object it belongs to. */}
-            <HStack gap={2} wrap="wrap">
-              {open.panel ? (
+            {!open.workflow && <HStack gap={2} wrap="wrap">
+              {open.kind === 'policy' ? (
                 <>
-                  <Button label="Approve" variant="primary" isLoading={busy === open.id} onClick={() => decide(open, 'approve')} />
-                  {open.kind === 'run' && <Button label="Request changes" variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'request_changes')} />}
-                  <Button label={open.kind === 'policy' ? 'Send back' : 'Reject'} variant="secondary" isDisabled={busy === open.id} onClick={() => decide(open, 'reject')} />
+                  <Button label="Approve" variant="primary" isLoading={busy === open.id} onClick={() => decidePolicy(open, 'approve')} />
+                  <Button label="Send back" variant="secondary" isDisabled={busy === open.id} onClick={() => decidePolicy(open, 'reject')} />
                 </>
               ) : open.kind === 'tier' || open.kind === 'ack' || open.kind === 'alert' ? (
                 <Button label={open.cta ?? 'Done'} variant="primary" isLoading={busy === open.id} onClick={() => quick(open)} />
               ) : (
                 open.href && <Button label={open.cta ?? 'Open'} variant="primary" href={open.href} />
               )}
-              {open.href && (open.panel || open.kind === 'alert') && <Button label={open.kind === 'alert' ? 'Open system' : 'Open run'} variant="ghost" href={open.href} />}
-            </HStack>
+              {open.href && open.kind === 'alert' && <Button label="Open system" variant="ghost" href={open.href} />}
+            </HStack>}
           </VStack>
         )}
       </Drawer>

@@ -3,7 +3,7 @@ title: Runs
 description: Follow workflow runs, decide at gates, prepare evaluations and review results for a selected system.
 ---
 
-<Access where="Testing › Runs" address="/runs" change="Owners and admins for workflow decisions. Members with evaluation:run:create for sandboxed runs." />
+<Access where="Testing › Runs" address="/runs" change="Owners, admins, editors and members with model:write for workflow decisions. Members with evaluation:run:create for sandboxed runs." />
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/testing/runs" /></Tab>
@@ -37,11 +37,18 @@ Start a workflow from a framework or a system. When the list is empty, select **
 1. Open **Runs**. The line under the title gives the number of runs and how many are waiting on a person.
 2. Use **Filter by status** to narrow the list. Only statuses that exist in your runs appear: Queued, Running, Waiting, Blocked, Done, Failed.
 3. Click a run. The detail opens beside the list and the address gains a `?run=` value, so you can share the link.
-4. If the run shows **Needs a decision**, add optional **Notes (optional)**, then choose one of the decision buttons. The buttons offered come from the step: **Approve**, **Request changes** or **Reject**. Nothing changes in your systems until you decide.
-5. If the run shows **This step needs output**, either press **Let the agent draft this step**, or write **What you did and found**, choose a branch under **Where next** if the step has more than one, and press **Record and continue**.
-6. Read **Steps** and **Ledger** to see where the run is and what has been recorded.
+4. For **This step needs output**, check the organisation, system and any requested changes. Write the input yourself or choose **Generate draft** and edit **Step output**. If **Where next** appears, review the proposed branch or choose another. **Discard draft** clears your edits and leaves the run where it is.
+5. If you completed work outside FairMind, tick **I completed an action outside FairMind** and enter the ticket or record reference. FairMind keeps your reference. Verify completion in the external system separately.
+6. Choose **Accept and record step** to save the reviewed output and follow the selected branch. Read **Steps** and **Ledger** to check the recorded result.
+7. For **Needs a decision**, compare the request, target and latest submitted output. Add notes if needed. The workflow determines which of **Approve**, **Request changes** and **Reject** are available. Asking for changes can return the run to a previous step.
 
-Deciding and recording output need owner or admin rights. Other members can read the page. FairMind refuses the change otherwise.
+When another person has moved the run forward, choose **Reload run** to review the new round. If you followed an older approval link, choose **Open current run**. The new round starts with empty inputs and notes. A withdrawn or replaced request cannot be decided from the old form.
+
+Owners, admins, editors and members with the `model:write` permission can decide and record output. Other members can read the submitted work. If you recorded the proposal, FairMind warns you before you decide and marks your decision as a self-review in the ledger.
+
+### API clients
+
+Read the run before submitting work. Send the sequence number of the current `step.started` event as `expected_event_seq` when requesting a draft, submitting output or requesting immediate agent execution. Send the displayed `approvalRequestId` as `approval_request_id` for a decision. These fields are required on repeated visits to the same input step and after the first gate decision, respectively. If the API reports a changed run with HTTP 409, fetch the run again and review the replacement before submitting.
 
 ## Step by step
 
@@ -55,7 +62,7 @@ The detail shows status, workflow version, start and update times, the current s
 
 The **Ledger** is an ordered list of events. Each row shows its number, event kind, step, the previous hash and its own hash, shortened to eight characters. The token beside the heading reads **Chain intact** or **Chain broken**, which is the result of FairMind checking the hash chain. A broken chain means an event was changed or removed.
 
-The agent draft is written to the ledger with who did it. It does not decide anything; every decision still waits for a person. See [Status and limits](../../get-started/status-and-limits.mdx).
+Generating a draft leaves the ledger unchanged. Acceptance records the output and who submitted it. Any approval gate still waits for a person. See [Status and limits](../../get-started/status-and-limits.mdx).
 
 **Open the full run page** leads to the older, longer run view.
 

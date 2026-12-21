@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
 const check = 'EV-OVS-04'
@@ -122,13 +122,17 @@ test('workflow drafts remain editable until an explicit acceptance records the s
   await installGridFixtures(page)
   const run = {
     id: 'w1', status: 'waiting', waitingFor: 'input', currentStep: 'collect',
-    workflowName: 'Release review', version: '1', events: [], chainValid: true,
+    workflowName: 'Release review', version: '1', chainValid: true,
+    events: [workflowEvent(1, 'run.created', null), workflowEvent(2, 'step.started', 'collect')],
     steps: [{ id: 'collect', title: 'Collect records', kind: 'collect', next: [] }],
   }
   const writes: unknown[] = []
   await page.route('**/packs/runs**', (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api\/proxy/, '')
-    if (path.endsWith('/steps/collect/draft')) return route.fulfill({ json: { summary: 'Proposed input', mode: 'rules', route: null } })
+    if (path.endsWith('/steps/collect/draft')) {
+      expect(route.request().postDataJSON()).toEqual({ expected_event_seq: 2 })
+      return route.fulfill({ json: { summary: 'Proposed input', mode: 'rules', route: null } })
+    }
     if (route.request().method() === 'POST') writes.push({ path, payload: route.request().postDataJSON() })
     return route.fulfill({ json: path.endsWith('/runs') ? [run] : run })
   })
@@ -151,9 +155,99 @@ test('workflow drafts remain editable until an explicit acceptance records the s
   await accept.click()
   await expect.poll(() => writes).toEqual([{
     path: '/api/v1/packs/runs/w1/steps/collect/output',
-    payload: { summary: 'Reviewed input', draft_mode: 'rules', external_completed: true, external_reference: 'CASE-42' },
+    payload: { expected_event_seq: 2, summary: 'Reviewed input', draft_mode: 'rules', external_completed: true, external_reference: 'CASE-42' },
   }])
 })
+
+function workflowEvent(seq: number, kind: string, stepId: string | null, payload: Record<string, unknown> = {}) {
+  return { seq, kind, stepId, payload, createdAt: record.createdAt, hash: String(seq).repeat(64), prevHash: seq > 1 ? String(seq - 1).repeat(64) : null }
+}
+
+// The same run can return to both the same input step and the same approval step.
+async function reviewRounds(page: Page, waitingFor: 'input' | 'approval', mismatchedGate = false) {
+  await installGridFixtures(page)
+  await page.route('**/packs/workflows/wf-1?**', route => route.fulfill({ json: { stage: 'govern' } }))
+  const events = [
+    workflowEvent(1, 'run.created', null),
+    workflowEvent(2, 'step.started', 'revise'),
+    workflowEvent(3, 'step.completed', 'revise', { summary: 'Initial proposal', submittedBy: 'author' }),
+    workflowEvent(4, 'gate.opened', 'ask', { approvalRequestId: 'gate-1' }),
+    workflowEvent(5, 'gate.decided', 'ask', { decision: 'request_changes' }),
+    workflowEvent(6, 'step.started', 'revise'),
+    workflowEvent(7, 'step.completed', 'revise', { summary: 'Revised proposal', submittedBy: 'author' }),
+    workflowEvent(8, 'gate.opened', 'ask', { approvalRequestId: 'gate-2' }),
+  ]
+  const posts: unknown[] = []
+  await page.route('**/packs/runs**', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'POST') {
+      expect(url.searchParams.get('org_id')).toBe('org-1')
+      posts.push({ action: url.pathname.split('/runs/w1/')[1], body: request.postDataJSON() })
+      if (posts.length === 1) return route.fulfill({ status: 409, json: { detail: 'This round has changed.' } })
+    }
+    const gate = waitingFor === 'approval'
+    const run = {
+      id: 'w1', workflowId: 'wf-1', workflowName: 'Release review', version: '1',
+      createdAt: record.createdAt, updatedAt: record.createdAt, status: 'waiting', waitingFor,
+      currentStep: gate ? 'ask' : 'revise', chainValid: true,
+      events: events.slice(0, (gate ? 4 : 2) + (posts.length ? 4 : 0)),
+      approvalRequestId: gate ? (mismatchedGate || posts.length ? 'gate-2' : 'gate-1') : null,
+      approval: gate ? { status: 'pending', decisionNotes: '' } : null,
+      steps: [
+        { id: 'revise', title: 'Revise evidence', kind: 'suggest', systems: [], next: [{ to: 'ask', label: null }] },
+        { id: 'ask', title: 'Review evidence', kind: 'ask', systems: [], next: [{ to: 'record', label: 'approved' }, { to: 'revise', label: 'changes asked' }] },
+      ],
+    }
+    return route.fulfill({ json: url.pathname.endsWith('/runs') ? [run] : run })
+  })
+  return posts
+}
+
+for (const url of ['/runs?run=w1', '/compliance/runs/w1']) {
+  test(`reloads a repeated input step without carrying over stale output on ${url}`, async ({ page }) => {
+    const posts = await reviewRounds(page, 'input')
+    await page.goto(url)
+    const output = page.getByRole('textbox', { name: 'Step output' })
+    const accept = page.getByRole('button', { name: 'Accept and record step' })
+    await output.fill('Original input')
+    await accept.click()
+    await page.getByRole('button', { name: 'Reload run' }).click()
+    await expect(output).toHaveValue('')
+    await expect(accept).toBeDisabled()
+    expect(posts).toEqual([{ action: 'steps/revise/output', body: { expected_event_seq: 2, summary: 'Original input' } }])
+    await output.fill('New input')
+    await accept.click()
+    await expect.poll(() => posts.slice(1)).toEqual([{ action: 'steps/revise/output', body: { expected_event_seq: 6, summary: 'New input' } }])
+  })
+
+  test(`requires a fresh review and notes after the gate reopens on ${url}`, async ({ page }) => {
+    const posts = await reviewRounds(page, 'approval')
+    await page.goto(url)
+    const panel = url.startsWith('/compliance/') ? page.getByRole('region', { name: 'Run overview' }) : page
+    const notes = panel.getByRole('textbox', { name: 'Notes (optional)' })
+    const approve = panel.getByRole('button', { name: 'Approve', exact: true })
+    await expect(panel.getByText('Initial proposal')).toBeVisible()
+    await notes.fill('First review')
+    await approve.click()
+    await page.getByRole('button', { name: 'Reload run' }).click()
+    await expect(panel.getByText('Revised proposal')).toBeVisible()
+    await expect(notes).toHaveValue('')
+    expect(posts).toEqual([{ action: 'decision', body: { approval_request_id: 'gate-1', decision: 'approve', notes: 'First review' } }])
+    await notes.fill('Reviewed revision')
+    await approve.click()
+    await expect.poll(() => posts.slice(1)).toEqual([{ action: 'decision', body: { approval_request_id: 'gate-2', decision: 'approve', notes: 'Reviewed revision' } }])
+  })
+
+  test(`withholds decisions when the run and gate event disagree on ${url}`, async ({ page }) => {
+    const posts = await reviewRounds(page, 'approval', true)
+    await page.goto(url)
+    await expect(page.getByRole('button', { name: 'Reload run' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^(Approve|Request changes|Reject)$/ })).toHaveCount(0)
+    await expect(page.getByRole('textbox', { name: 'Notes (optional)' })).toHaveCount(0)
+    expect(posts).toEqual([])
+  })
+}
 
 test('the workflow ledger keeps review details visible and long output readable by keyboard', async ({ page }) => {
   await installGridFixtures(page)

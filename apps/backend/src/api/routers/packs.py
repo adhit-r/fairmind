@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -45,6 +45,7 @@ from api.routes.pack_catalogue import (
 )
 from config.auth import TokenData, get_current_active_user
 from database.connection import get_db
+from database.governance_models import WorkflowRun
 from src.application.services.governance_assurance_service import (
     GovernanceAssuranceService,
     OrgMembership,
@@ -65,7 +66,12 @@ class StartRunBody(BaseModel):
     system_id: Optional[str] = None
 
 
-class StepOutputBody(BaseModel):
+class StepRound(BaseModel):
+    # The step.started event seen by the editor. Step IDs repeat after a request for changes.
+    expected_event_seq: Optional[int] = Field(default=None, strict=True, ge=1)
+
+
+class StepOutputBody(StepRound):
     summary: str = Field(min_length=1, max_length=20000)
     # Required when the step branches: the label of the branch to take, e.g. "routine" or "exception".
     route: Optional[str] = None
@@ -77,6 +83,7 @@ class StepOutputBody(BaseModel):
 class DecisionBody(BaseModel):
     decision: Literal["approve", "request_changes", "reject"]
     notes: str = ""
+    approval_request_id: Optional[str] = None
 
 
 def _member(
@@ -221,8 +228,10 @@ def _summary(db: Session, run) -> dict:
         "workflowName": WORKFLOWS[run["workflow_id"]].name,
         "status": run["status"],
         "currentStep": run["current_step"],
+        "systemId": run["ai_system_id"],
         "version": run["workflow_version"],
         "waitingFor": _waiting_for(db, run),
+        "approvalRequestId": run["approval_request_id"],
         "createdAt": run["created_at"],
         "updatedAt": run["updated_at"],
     }
@@ -323,7 +332,10 @@ def _proposal_by(events) -> Optional[str]:
 
 
 def _run_json(db: Session, run_id: str) -> dict:
-    run = db.execute(text("SELECT * FROM workflow_runs WHERE id = :id"), {"id": run_id}).mappings().fetchone()
+    # A claim must update this row before changing its events or approval. Shared readers can
+    # proceed together, but a claim cannot mix two revisions in the same response.
+    query = select(WorkflowRun.__table__).where(WorkflowRun.id == run_id).with_for_update(read=True)
+    run = db.execute(query).mappings().one()
     events = (
         db.execute(text("SELECT * FROM workflow_run_events WHERE run_id = :id ORDER BY seq"), {"id": run_id})
         .mappings()
@@ -340,8 +352,6 @@ def _run_json(db: Session, run_id: str) -> dict:
     return {
         **_summary(db, run),
         "steps": [_step_summary(s) for s in _run_steps(db, run)],
-        "systemId": run["ai_system_id"],
-        "approvalRequestId": run["approval_request_id"],
         "approval": approval,
         # Separation of duties is warned, not enforced: one-person organisations must still be able to decide.
         "proposalBy": _proposal_by(events),
@@ -360,6 +370,13 @@ def _run_json(db: Session, run_id: str) -> dict:
         ],
         "chainValid": _verify_chain(events),
     }
+
+
+def _commit_run(db: Session, run_id: str) -> dict:
+    # Capture the mutation's own result before another caller can advance the run.
+    result = _run_json(db, run_id)
+    db.commit()
+    return result
 
 
 def _run_or_404(db: Session, org_id: str, run_id: str):
@@ -896,8 +913,7 @@ def start_run(
         "approval_request_id": None,
     }
     _advance(db, run, steps[0].id, m.user_id)
-    db.commit()
-    return _run_json(db, run_id)
+    return _commit_run(db, run_id)
 
 
 @router.get("/runs")
@@ -1142,18 +1158,48 @@ def _file_gate_evidence(db: Session, run, wf, approval_request_id: Optional[str]
     )
 
 
-def _claim(db: Session, run_id: str, step_id: str) -> None:
-    """Take a waiting run off its step; a concurrent second caller updates zero rows and gets 409."""
+def _step_round(db: Session, run_id: str, step_id: str, expected_seq: Optional[int]) -> int:
+    """Match the waiting input, permitting an older client only on the first visit to this step."""
+    head = db.execute(
+        text("SELECT seq, kind, step_id FROM workflow_run_events WHERE run_id = :id ORDER BY seq DESC LIMIT 1"),
+        {"id": run_id},
+    ).first()
+    if head and head.kind == "step.started" and head.step_id == step_id:
+        if expected_seq == head.seq:
+            return head.seq
+        if expected_seq is None and not db.execute(
+            text(
+                "SELECT 1 FROM workflow_run_events WHERE run_id = :id AND kind = 'step.started' "
+                "AND step_id = :step AND seq < :seq LIMIT 1"
+            ),
+            {"id": run_id, "step": step_id, "seq": head.seq},
+        ).first():
+            return head.seq
+    raise HTTPException(status_code=409, detail="This step has changed. Reload the run and review the current input.")
+
+
+def _claim(
+    db: Session,
+    run_id: str,
+    step_id: str,
+    *,
+    expected_event_seq: Optional[int] = None,
+    approval_request_id: Optional[str] = None,
+) -> None:
+    """Lock the waiting row before checking the round. A revision can return to the very same step."""
     claimed = db.execute(
         text(
             "UPDATE workflow_runs SET status = 'running', updated_at = :now "
-            "WHERE id = :id AND status = 'waiting' AND current_step = :step"
+            "WHERE id = :id AND status = 'waiting' AND current_step = :step RETURNING approval_request_id"
         ),
         {"now": _utc_now_iso(), "id": run_id, "step": step_id},
-    ).rowcount
-    if not claimed:
+    ).first()
+    if not claimed or (approval_request_id is not None and claimed.approval_request_id != approval_request_id):
         db.rollback()
-        raise HTTPException(status_code=409, detail="Run is no longer waiting on this step")
+        raise HTTPException(status_code=409, detail="This run has changed. Reload it to review the current step.")
+    if approval_request_id is None:
+        # Use a fresh read after the lock, including when the UPDATE waited for a concurrent transaction.
+        _step_round(db, run_id, step_id, expected_event_seq)
 
 
 @router.post("/runs/{run_id}/steps/{step_id}/output")
@@ -1181,7 +1227,7 @@ def submit_step_output(
         raise HTTPException(status_code=422, detail="Enter a step summary before recording it")
     if body.external_completed and not reference:
         raise HTTPException(status_code=422, detail="Provide an external record or ticket reference for completed work")
-    _claim(db, run_id, step_id)
+    _claim(db, run_id, step_id, expected_event_seq=body.expected_event_seq)
     payload = {"summary": body.summary, "source": "manual", "submittedBy": m.user_id}
     if body.external_completed:
         payload["externalReference"] = reference
@@ -1191,8 +1237,7 @@ def submit_step_output(
         payload["route"] = body.route
     _append(db, run_id, "step.completed", step_id, payload)
     _advance(db, run, target, m.user_id)
-    db.commit()
-    return _run_json(db, run_id)
+    return _commit_run(db, run_id)
 
 
 # --- the agent ---------------------------------------------------------------
@@ -1294,8 +1339,10 @@ def _rules_draft(facts: dict, step: Step, labels: List[str]) -> tuple:
     elif step.kind == "suggest":
         lines = [f"Drafted by rules for {subject}."]
         lines.append("Gaps to resolve: " + "; ".join(gaps) + "." if gaps else "No gaps found in the evidence on file.")
-        notes = next((h["notes"] for h in reversed(facts["runSoFar"]) if h.get("decision") and h.get("notes")), None)
-        if notes:
+        # A blank request for changes supersedes instructions from earlier reviews.
+        latest = next((event for event in reversed(facts["runSoFar"]) if "decision" in event), {})
+        notes = (latest.get("notes") or "").strip()
+        if latest.get("decision") == "request_changes" and notes:
             lines.append(f"Changes asked: {notes}")
         lines.append("Rules list what is on file and what is missing; the reviewer supplies the judgement.")
     else:
@@ -1322,19 +1369,27 @@ def _stored_connection(row) -> llm.Connection:
 
 
 @router.post("/runs/{run_id}/steps/{step_id}/draft")
-async def draft_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+async def draft_step(
+    run_id: str,
+    step_id: str,
+    body: Optional[StepRound] = None,
+    m: OrgMembership = Depends(_manager),
+    db: Session = Depends(get_db),
+):
     """Generate editable input without claiming the step, writing events or following a branch."""
-    _, _, payload = await _generate_step(db, m, run_id, step_id)
+    _, _, payload, seq = await _generate_step(db, m, run_id, step_id, body)
+    _step_round(db, run_id, step_id, seq)
     return {key: payload.get(key) for key in ("summary", "route", "mode", "model", "routeBy")}
 
 
-async def _generate_step(db: Session, m: OrgMembership, run_id: str, step_id: str):
+async def _generate_step(db: Session, m: OrgMembership, run_id: str, step_id: str, body: Optional[StepRound]):
     run = dict(_run_or_404(db, m.org_id, run_id))
     step = next((s for s in _run_steps(db, run) if s.id == step_id), None)
     if not step:
         raise HTTPException(status_code=404, detail="Step not found")
     if run["status"] != "waiting" or run["current_step"] != step_id or step.kind in GATE_KINDS:
         raise HTTPException(status_code=409, detail="This step is not waiting for output")
+    seq = _step_round(db, run_id, step_id, body.expected_event_seq if body else None)
     labels = [e.label or "" for e in step.next] if len(step.next) > 1 else []
     facts = _agent_facts(db, run, step, labels)
     row = _ai_row(db, m.org_id)
@@ -1368,20 +1423,25 @@ async def _generate_step(db: Session, m: OrgMembership, run_id: str, step_id: st
     payload["summary"] = summary
     if labels:
         payload["route"] = route
-    return run, step, payload
+    return run, step, payload, seq
 
 
 @router.post("/runs/{run_id}/steps/{step_id}/agent")
-async def agent_step(run_id: str, step_id: str, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
+async def agent_step(
+    run_id: str,
+    step_id: str,
+    body: Optional[StepRound] = None,
+    m: OrgMembership = Depends(_manager),
+    db: Session = Depends(get_db),
+):
     """Compatibility endpoint for clients explicitly requesting immediate execution."""
-    run, step, payload = await _generate_step(db, m, run_id, step_id)
-    _claim(db, run_id, step_id)
+    run, step, payload, seq = await _generate_step(db, m, run_id, step_id, body)
+    _claim(db, run_id, step_id, expected_event_seq=seq)
     payload.update({"source": "agent", "submittedBy": "agent", "requestedBy": m.user_id})
     _append(db, run_id, "step.completed", step_id, payload)
     target = next(e.to for e in step.next if e.label == payload["route"]) if "route" in payload else _edge(step)
     _advance(db, run, target, m.user_id)
-    db.commit()
-    return _run_json(db, run_id)
+    return _commit_run(db, run_id)
 
 
 # --- Ask FairMind: questions about the estate, answered by the organisation's model ---
@@ -1792,6 +1852,17 @@ def decide_run(
     run = _run_or_404(db, m.org_id, run_id)
     if _waiting_for(db, run) != "approval" or not run["approval_request_id"]:
         raise HTTPException(status_code=409, detail="Run is not waiting for a decision")
+    # Legacy decision clients name only the run. After any gate decision that is ambiguous,
+    # including when the new gate has a different step ID.
+    if body.approval_request_id is None:
+        current = not db.execute(
+            text("SELECT 1 FROM workflow_run_events WHERE run_id = :id AND kind = 'gate.decided' LIMIT 1"),
+            {"id": run_id},
+        ).first()
+    else:
+        current = body.approval_request_id == run["approval_request_id"]
+    if not current:
+        raise HTTPException(status_code=409, detail="This approval has changed. Reload the run and review the new request.")
     step = next(s for s in _run_steps(db, run) if s.id == run["current_step"])
     target = _edge(step, *DECISION_EDGES[body.decision])
     if target is None:
@@ -1807,7 +1878,7 @@ def decide_run(
         )
         if rounds >= MAX_REVISIONS and _edge(step, "sla"):
             target, escalated = _edge(step, "sla"), True
-    _claim(db, run_id, step.id)
+    _claim(db, run_id, step.id, approval_request_id=run["approval_request_id"])
     decision = DECISION_STATUS[body.decision]
     now = _utc_now_iso()
     decided = db.execute(
@@ -1836,7 +1907,12 @@ def decide_run(
             "created_at": now,
         },
     )
-    payload = {"decision": body.decision, "notes": body.notes, "decidedBy": m.user_id}
+    payload = {
+        "approvalRequestId": run["approval_request_id"],
+        "decision": body.decision,
+        "notes": body.notes,
+        "decidedBy": m.user_id,
+    }
     events = db.execute(
         text("SELECT kind, payload_json FROM workflow_run_events WHERE run_id = :id ORDER BY seq"), {"id": run_id}
     ).mappings().all()
@@ -1846,8 +1922,7 @@ def decide_run(
         payload["escalated"] = f"more than {MAX_REVISIONS} rounds of changes"
     _append(db, run_id, "gate.decided", step.id, payload)
     _advance(db, run, target, m.user_id)
-    db.commit()
-    return _run_json(db, run_id)
+    return _commit_run(db, run_id)
 
 
 # --- builder ---------------------------------------------------------------
