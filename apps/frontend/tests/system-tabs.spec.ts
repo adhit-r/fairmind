@@ -58,6 +58,23 @@ test.describe('System page tabs', () => {
     })
   })
 
+  test('CSV imports have a searchable source in the register and the same source on the file', async ({ page }) => {
+    const imported = { ...system, metadata: { created_from: 'csv_import' } }
+    await page.route('**/api/v1/ai-governance/systems**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/systems')) return json(route, [imported, otherSystem])
+      if (path.endsWith('/systems/sys-a')) return json(route, imported)
+      return route.fallback()
+    })
+    await page.route('**/api/v1/integrations/discovered**', route => json(route, []))
+    await page.goto('/systems')
+    await page.getByPlaceholder('Search systems').fill('csv')
+    await expect(page.getByText('Imported from CSV', { exact: true })).toBeVisible()
+    await expect(page.getByText(systemName, { exact: true }).first()).toBeVisible()
+    await page.goto('/systems/sys-a?stage=onboard')
+    await expect(page.getByText(/Imported from CSV · Created/)).toBeVisible()
+  })
+
   test('an imported system confirms in the selected organisation and refreshes the import register', async ({ page }) => {
     // The grid fixture selects org-1, which is deliberately the second membership.
     await page.route('**/api/v1/organizations', (route) => json(route, { organizations: [

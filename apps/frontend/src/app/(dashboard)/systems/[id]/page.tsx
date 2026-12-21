@@ -44,7 +44,7 @@ import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
 import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
 import {
-  KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
+  KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, systemSource, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
 } from '@/astryx/data/system-file'
 import { AutopilotCard } from './AutopilotCard'
 import { AttestPanel } from './AttestPanel'
@@ -279,7 +279,7 @@ function SystemFileBody({ id }: { id: string }) {
   const s = system
   const meta = s.metadata ?? {}
   const kind = KIND_LABEL[meta.asset_kind as string] ?? (meta.asset_kind ? cap(String(meta.asset_kind)) : '')
-  const sourceKey = (meta.source as string | undefined) || 'manual'
+  const sourceKey = systemSource(meta)
   const description = typeof meta.description === 'string' ? meta.description.trim() : ''
   const applicability = s.applicability ?? null
   const awaitingSecond = !!applicability?.tierBelowSuggestion && !applicability.overrideAcceptedBy
