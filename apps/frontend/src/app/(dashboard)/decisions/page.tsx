@@ -1,33 +1,41 @@
 'use client'
 
 import '@/astryx/pages/decisions.css'
-import { useMemo, useState } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
+import { ReviewFilters } from '@/astryx/ReviewFilters'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useNeedsYou } from '@/astryx/data/needsYou'
-import { requestDecision, reviewHref, useApprovalDecisions, useCanDecide, useSystemSeals } from '@/astryx/data/approvals'
+import { useOrg } from '@/context/OrgContext'
+import { reviewHref, useReviewFilter } from '@/lib/assurance/reviewLinks'
+import { announceReviewChange } from '@/astryx/data/reviewUpdates'
+import { requestDecision, useApprovalDecisions, useCanDecide, useSystemSeals } from '@/astryx/data/approvals'
 
-type Status = 'pending' | 'approved' | 'rejected'
-const WORD: Record<Status, string> = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' }
-type Filter = Status | 'none'
+const WORD = { none: 'Not requested', pending: 'Pending', approved: 'Approved', rejected: 'Rejected', inactive: 'Inactive' }
+type Filter = keyof typeof WORD
+const filters = Object.keys(WORD) as Filter[]
 const RISK_COLOR = { low: 'green', medium: 'orange', high: 'red', critical: 'red' } as const
-const COLOR: Record<Status, 'orange' | 'green' | 'red'> = { pending: 'orange', approved: 'green', rejected: 'red' }
+const COLOR = { pending: 'orange', approved: 'green', rejected: 'red', inactive: 'gray' } as const
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not recorded')
 
 export default function DecisionsPage() {
-  const { systems, loading, error, refreshSystems } = useSystemContext()
-  const { approvals: requests } = useNeedsYou()
+  return <Suspense fallback={<Skeleton height={64} />}><DecisionRegister /></Suspense>
+}
+
+function DecisionRegister() {
+  const { systems, loading, error } = useSystemContext()
+  const { approvals: requests, pendingBySystem, refreshRegister } = useNeedsYou()
   const registerError = error || requests.error
-  const [filter, setFilter] = useState<Filter>('pending')
+  const [filter, setFilter] = useReviewFilter('status', filters, 'pending')
   const canDecide = useCanDecide()
+  const { selectedOrg } = useOrg()
   const [asking, setAsking] = useState<string | null>(null)
   const [askError, setAskError] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -42,20 +50,23 @@ export default function DecisionsPage() {
     const asked = new Set((requests.data ?? []).map((r) => r.entity_id))
     return systems.filter((s) => s.stage !== 'retired' && !asked.has(s.id)).sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
   }, [requests.data, systems])
-  const count = (s: Filter) => (s === 'none' ? notRequested.length : rows.filter((r) => r.status === s).length)
+  const statusOf = (row: typeof rows[number]) =>
+    row.status === 'pending' && pendingBySystem.get(row.entity_id) !== row.id ? 'inactive' : row.status
+  const statusToken = (row: typeof rows[number]) => {
+    const status = statusOf(row)
+    return <Token size="sm" color={COLOR[status]} label={WORD[status]} />
+  }
+  const count = (s: Filter) => (s === 'none' ? notRequested.length : rows.filter((r) => statusOf(r) === s).length)
   const ask = async (systemId: string) => {
     setAsking(systemId)
     setAskError(null)
     const err = await requestDecision(systemId)
     if (err) setAskError(err)
-    else {
-      requests.reload()
-      void refreshSystems()
-    }
+    else announceReviewChange(selectedOrg?.id, systemId, true)
     setAsking(null)
   }
-  const visible = rows.filter((r) => r.status === filter)
-  const open = rows.find((r) => r.id === openId) ?? null
+  const visible = rows.filter((r) => statusOf(r) === filter)
+  const open = visible.find((r) => r.id === openId) ?? null
 
   // Decisions and seals are read only for the request that is open.
   const decisions = useApprovalDecisions(open?.id ?? null)
@@ -73,18 +84,15 @@ export default function DecisionsPage() {
 
         {registerError ? (
           <Banner status="error" title="Decisions could not load" description={registerError} endContent={
-            <Button label="Try again" size="sm" onClick={() => { requests.reload(); void refreshSystems() }} />
+            <Button label="Try again" size="sm" onClick={refreshRegister} />
           } />
         ) : loading || requests.loading ? (
           <VStack gap={2}>{[0, 1, 2].map((i) => <Skeleton key={i} height={36} />)}</VStack>
         ) : (
           <>
-            <SegmentedControl label="Filter by status" value={filter} onChange={(v) => setFilter(v as Filter)}>
-              <SegmentedControlItem value="none" label={`Not requested ${count('none')}`} />
-              {(Object.keys(WORD) as Status[]).map((s) => (
-                <SegmentedControlItem key={s} value={s} label={`${WORD[s]} ${count(s)}`} />
-              ))}
-            </SegmentedControl>
+            <ReviewFilters label="Filter by status" value={filter} onChange={setFilter} options={filters
+              .map(value => ({ value, label: WORD[value], count: count(value) }))
+              .filter(option => option.value !== 'inactive' || option.count > 0 || filter === 'inactive')} />
 
             {askError && <Banner status="error" title="The request was not sent" description={askError} />}
 
@@ -115,7 +123,7 @@ export default function DecisionsPage() {
             ) : (
               <section className="fm-card" aria-label="Approval requests">
                 {visible.length === 0 ? (
-                  <EmptyState title={`No ${WORD[filter as Status].toLowerCase()} requests`} description="Release approval requests appear here once a system asks for one from its file." />
+                  <EmptyState title={`No ${filter} requests`} description="Release approval requests appear here once a system asks for one from its file." />
                 ) : (
                   <div>
                     <div className="fm-dec-row fm-dec-head" aria-hidden>
@@ -125,7 +133,7 @@ export default function DecisionsPage() {
                       <button key={r.id} type="button" className="fm-dec-row" onClick={() => setOpenId(r.id)}>
                         <b>{names.get(r.entity_id)}</b>
                         <span>{r.requested_by ?? 'Not recorded'}</span>
-                        <Token size="sm" color={COLOR[r.status]} label={WORD[r.status]} />
+                        {statusToken(r)}
                         <span>{when(r.updatedAt)}</span>
                       </button>
                     ))}
@@ -141,15 +149,17 @@ export default function DecisionsPage() {
         {open && (
           <VStack gap={5}>
             <VStack gap={2} align="start">
-              <Token size="sm" color={COLOR[open.status]} label={WORD[open.status]} />
+              {statusToken(open)}
               <Heading level={2}>{names.get(open.entity_id)}</Heading>
               <Text type="supporting">Requested {when(open.createdAt)}{open.requested_by ? ` by ${open.requested_by}` : ''}</Text>
             </VStack>
 
-            {open.status === 'pending' && canDecide && (
+            {filter === 'inactive' && <Text color="secondary">The system was retired or a newer request replaced this one. The record is read-only.</Text>}
+
+            {filter === 'pending' && canDecide && (
               <VStack gap={2} align="start">
                 <Text color="secondary">This request waits for a reviewer. The decision is made on the system file, beside the release gate it rests on.</Text>
-                <Button label="Review and decide" variant="primary" href={reviewHref(open.entity_id, open.id)} />
+                <Button label="Review and decide" variant="primary" href={reviewHref({ systemId: open.entity_id, requestId: open.id }, 'decisions')} />
               </VStack>
             )}
 
@@ -196,7 +206,9 @@ export default function DecisionsPage() {
               )}
             </VStack>
 
-            <Button label="Open the system file" variant="secondary" href={`/systems/${encodeURIComponent(open.entity_id)}`} />
+            <Button label="Open the system file" variant="secondary" href={filter === 'pending'
+              ? reviewHref({ systemId: open.entity_id, requestId: open.id }, 'decisions', { view: 'file' })
+              : `/systems/${encodeURIComponent(open.entity_id)}`} />
           </VStack>
         )}
       </Drawer>

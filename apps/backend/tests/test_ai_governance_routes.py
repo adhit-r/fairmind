@@ -464,7 +464,11 @@ def test_ai_governance_workflow_and_request_decision(authenticated_org_database)
     assert trail[-1]["decided_by"] == "governance@example.test"
 
 
-def test_ai_governance_system_approval_request_flow(authenticated_org_database):
+def test_ai_governance_system_approval_request_flow(authenticated_org_database, monkeypatch):
+    from src.application.services import reviewer_notify
+
+    messages = []
+    monkeypatch.setattr(reviewer_notify, "send_in_background", lambda _to, _subject, html: messages.append(html))
     system_id = _create_scoped_system(authenticated_org_database, "System approval flow")
 
     initial_resp = client.get(f"/api/v1/ai-governance/approval/system/{system_id}")
@@ -490,6 +494,12 @@ def test_ai_governance_system_approval_request_flow(authenticated_org_database):
     request_list = list_resp.json()
     assert len(request_list) == 1
     request_id = request_list[0]["id"]
+
+    assert len(messages) == 1
+    assert f'/systems/{system_id}?decide={request_id}"' in messages[0]
+    repeat = client.post(f"/api/v1/ai-governance/approval/system/{system_id}/request", json={})
+    assert repeat.json()["request"]["id"] == request_id
+    assert len(messages) == 1
 
     decision_resp = client.post(
         f"/api/v1/ai-governance/approval-requests/{request_id}/decision",

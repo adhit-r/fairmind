@@ -3,7 +3,7 @@
 import '@/astryx/pages/system-file.css'
 import NextLink from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ChevronDown } from 'lucide-react'
 import { Divider } from '@astryxdesign/core/Divider'
 import { useMediaQuery } from '@astryxdesign/core/hooks'
@@ -25,6 +25,9 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { Token } from '@astryxdesign/core/Token'
 import { useOrg } from '@/context/OrgContext'
+import { toast } from '@/hooks/use-toast'
+import { replaceReviewParams, reviewReturn } from '@/lib/assurance/reviewLinks'
+import { announceReviewChange, useReviewUpdates } from '@/astryx/data/reviewUpdates'
 import { useCanDecide } from '@/astryx/data/approvals'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { useSystemContext } from '@/components/workflow/SystemContext'
@@ -140,9 +143,10 @@ function SystemFileBody({ id }: { id: string }) {
   const search = useSearchParams()
   const { selectedOrg } = useOrg()
   const { setSelectedSystemId, systems, refreshSystems } = useSystemContext()
-  const { approvals } = useNeedsYou()
+  const { approvals: { reload: refreshApprovals }, refreshRegister } = useNeedsYou()
   const canDecide = useCanDecide()
   const file = useSystemFile(id)
+  useReviewUpdates(file.refresh, id)
   // The latest Explanation quality run on live runs: whether the reasons this system states for its decisions hold.
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
@@ -163,11 +167,13 @@ function SystemFileBody({ id }: { id: string }) {
   const gateSystemId = system?.id === id && gate?.systemId === id ? id : undefined
   const proof = useHomeFailureRecord(gateSystemId, lead)
 
-  const [panel, setPanel] = useState<Panel | null>(null)
+  const [localPanel, setPanel] = useState<Exclude<Panel, { kind: 'decide' }> | null>(null)
   // The stage a person picked, or the one a link names with ?stage=; with neither, the system's own stage opens.
   const urlStage = search.get('stage')
   const fromCsv = recordParam(search, 'from') === 'csv-import'
-  const backHref = fromCsv ? '/onboard#import' : '/systems'
+  const origin = reviewReturn(search)
+  const backHref = origin?.href ?? (fromCsv ? '/onboard#import' : '/systems')
+  const backLabel = origin?.label ?? (fromCsv ? 'Back to CSV import' : 'AI systems')
   const [picked, setPicked] = useState<Stage | null>(isStage(urlStage) ? urlStage : null)
   const selectedTab = search.get('tab')
   const tab = selectedTab === 'requirements' || selectedTab === 'record' ? selectedTab : 'file'
@@ -233,9 +239,12 @@ function SystemFileBody({ id }: { id: string }) {
 
   const trace = useMemo(() => buildTrace(ap.data?.events, approval), [ap.data?.events, approval])
 
-  // The board links to a system with ?decide. A register link pins a specific request.
-  const linkedId = search.get('decide')
-  const openedLink = useRef<string | null>(null)
+  // A decision is always tied to a single request, even when opened from this file.
+  const linkedId = recordParam(search, 'decide')
+  const inspecting = recordParam(search, 'view') === 'file'
+  // Returning to the same request, including via Back, starts a separate review visit.
+  const reviewVisit = useRef(0)
+  useLayoutEffect(() => () => { reviewVisit.current += 1 }, [linkedId, inspecting, origin?.href, id, selectedOrg?.id])
   const retirementRecord = retirement.data?.retired
   const retired = Boolean(retirementRecord || gate?.retired || system?.lifecycleStage === 'retired')
   const req = approval?.request
@@ -243,15 +252,23 @@ function SystemFileBody({ id }: { id: string }) {
   const staleLink = Boolean(linkedId && req !== undefined && linkedId !== pendingId)
   const verified = req !== undefined && !!gateSystemId &&
     (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
-  const writable = verified && canDecide && !retired && !staleLink
+  const writable = verified && canDecide && !retired && linkedId !== null && !staleLink
   const reviewId = writable ? pendingId : null
+  const panel: Panel | null = reviewId && linkedId === reviewId && !inspecting ? { kind: 'decide', requestId: reviewId } : localPanel
+  const openDecision = () => {
+    if (!reviewId) return
+    replaceReviewParams({ decide: reviewId, view: undefined })
+    setPanel(null)
+  }
+  const closePanel = () => {
+    if (panel?.kind === 'decide') replaceReviewParams({ view: 'file' })
+    setPanel(null)
+  }
+
+  // A reviewer may follow a link after someone else has settled its request.
   useEffect(() => {
-    if (linkedId === null) openedLink.current = null
-    if (linkedId !== null && reviewId && openedLink.current !== linkedId) {
-      openedLink.current = linkedId
-      setPanel({ kind: 'decide', requestId: reviewId })
-    }
-  }, [linkedId, reviewId])
+    if (staleLink) refreshApprovals()
+  }, [staleLink, refreshApprovals])
 
   if (loading && !system) {
     return (
@@ -270,7 +287,7 @@ function SystemFileBody({ id }: { id: string }) {
         <EmptyState
           title="System file unavailable"
           description={error || 'This record could not be loaded for the selected organisation.'}
-          actions={<><Button label="Try again" variant="secondary" onClick={() => void refresh()} /><Button label={fromCsv ? 'Back to CSV import' : 'Back to AI systems'} variant="primary" href={backHref} /></>}
+          actions={<><Button label="Try again" variant="secondary" onClick={() => void refresh()} /><Button label={origin || fromCsv ? backLabel : 'Back to AI systems'} variant="primary" href={backHref} /></>}
         />
       </div>
     )
@@ -297,15 +314,13 @@ function SystemFileBody({ id }: { id: string }) {
     env.data?.totals?.carbonKgCo2e != null ? `${env.data.totals.carbonKgCo2e.toLocaleString('en-GB', { maximumFractionDigits: 2 })} kg CO2e` : null,
   ].filter(Boolean).join(', ')
   const canRequest = writable && (status === 'not_requested' || status === 'rejected')
-  const refreshRegister = () => {
-    approvals.reload()
-    void refreshSystems()
-  }
   const requestRelease = () => {
     if (!canRequest || busy) return
     void act('request', async () => {
+      const visit = reviewVisit.current
       await file.requestDecision()
-      refreshRegister()
+      if (visit === reviewVisit.current) refreshRegister()
+      announceReviewChange(selectedOrg?.id, id, visit !== reviewVisit.current)
     })
   }
 
@@ -327,7 +342,7 @@ function SystemFileBody({ id }: { id: string }) {
   const openFromExplainer = (href: string) => {
     const kind = HASH_PANEL[href]
     if (kind && kind !== 'decide') return setPanel({ kind })
-    if (kind === 'decide' && reviewId) return setPanel({ kind, requestId: reviewId })
+    if (kind === 'decide' && reviewId) return openDecision()
     setPanel(null)
     if (kind === 'decide') return requestRelease()
     if (!href.startsWith('#')) open(href)
@@ -343,7 +358,7 @@ function SystemFileBody({ id }: { id: string }) {
   const primary = retired ? null : canRequest
     ? <Button label={status === 'rejected' ? 'Request a new decision' : 'Request release decision'} variant="primary" isDisabled={busy !== null} isLoading={busy === 'request'} onClick={requestRelease} />
     : reviewId
-      ? <Button label="Decide" variant="primary" onClick={() => setPanel({ kind: 'decide', requestId: reviewId })} />
+      ? <Button label="Decide" variant="primary" onClick={openDecision} />
       : null
   const showRequestInMenu = canRequest && !retired && (Boolean(lead) || gate?.verdict === 'no_go')
   const visibleChecks = (gate?.checks ?? []).slice().sort((a, b) =>
@@ -596,17 +611,24 @@ function SystemFileBody({ id }: { id: string }) {
             override?.text,
           ].filter(Boolean).join(' ')}
           onDecide={async (decision, notes) => {
-            const recorded = await file.recordDecision(panel.requestId, decision, notes).finally(refreshRegister)
-            if (recorded && linkedId !== null) {
-              const next = new URLSearchParams(search)
-              next.delete('decide')
-              router.replace(`/systems/${encodeURIComponent(id)}${next.size ? `?${next}` : ''}`, { scroll: false })
-            } else if (!recorded && !linkedId) {
-              setActionError('This request is no longer pending.')
+            const visit = reviewVisit.current
+            let recorded: boolean
+            try {
+              recorded = await file.recordDecision(panel.requestId, decision, notes)
+            } finally {
+              if (visit === reviewVisit.current) refreshRegister()
+              else announceReviewChange(selectedOrg?.id, id, true)
             }
-            setPanel(null)
+            if (visit !== reviewVisit.current) return
+            // A failed preflight can also reveal that another reviewer settled this request.
+            announceReviewChange(selectedOrg?.id, id)
+            if (!recorded) return
+            if (origin) {
+              toast({ title: `Release ${decision} for ${s.name}.` })
+              router.replace(origin.href)
+            } else replaceReviewParams({ decide: undefined })
           }}
-          onCancel={() => setPanel(null)}
+          onCancel={closePanel}
         />
       ) : null
     }
@@ -930,7 +952,7 @@ function SystemFileBody({ id }: { id: string }) {
       <VStack gap={5}>
         <header className="fm-sf-header">
           <div className="fm-sf-header-bar">
-            <NextLink href={backHref} className="fm-sf-crumb"><ArrowLeft size={15} aria-hidden /> {fromCsv ? 'Back to CSV import' : 'AI systems'}</NextLink>
+            <NextLink href={backHref} className="fm-sf-crumb"><ArrowLeft size={15} aria-hidden /> {backLabel}</NextLink>
             <div className="fm-sf-tools">
               <Pill type="button" variant="outline" className="fm-sf-details-button" onClick={() => setRailOpen(true)}>Details</Pill>
               {!retired && (
@@ -965,8 +987,9 @@ function SystemFileBody({ id }: { id: string }) {
           <Tab value="record" label="Record" />
         </TabList>
 
+        {linkedId === null && <Banner status="warning" title="Invalid release request link." description="Open Decisions to select a request." />}
         {staleLink && <Banner status="warning" title="This request is no longer pending." description="Open Decisions to review the current requests." />}
-        {linkedId !== null && !loading && !staleLink && !verified && <Banner status="error" title="Could not verify this request" description="Reload the system file before reviewing a release." />}
+        {linkedId && !loading && !staleLink && !verified && <Banner status="error" title="Could not verify this request" description="Reload the system file before reviewing a release." />}
         {actionError && <Banner status="error" title="That did not work" description={actionError} isDismissable onDismiss={() => setActionError(null)} />}
         {tab === 'file' && (retirementRecord ? (
           <div className="fm-sf-main">
@@ -993,7 +1016,7 @@ function SystemFileBody({ id }: { id: string }) {
         )}
       </VStack>
 
-      <Drawer isOpen={panel !== null && (panel.kind !== 'decide' || panel.requestId === reviewId)} onOpenChange={(o) => !o && setPanel(null)} label={panel ? PANEL_TITLE[panel.kind] : 'Panel'} width={560} padding={5}>
+      <Drawer isOpen={panel !== null && (panel.kind !== 'decide' || panel.requestId === reviewId)} onOpenChange={(o) => !o && closePanel()} label={panel ? PANEL_TITLE[panel.kind] : 'Panel'} width={560} padding={5}>
         {panel && (
           <VStack gap={4}>
             <Heading level={2}>{PANEL_TITLE[panel.kind]}</Heading>
