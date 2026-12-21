@@ -37,7 +37,7 @@ import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
 import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
 import { checkCell, classLabel } from '@/components/ui/matrix'
-import { shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
+import { needsSecondReview, shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
 import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
@@ -282,7 +282,7 @@ function SystemFileBody({ id }: { id: string }) {
   const sourceKey = systemSource(meta)
   const description = typeof meta.description === 'string' ? meta.description.trim() : ''
   const applicability = s.applicability ?? null
-  const awaitingSecond = !!applicability?.tierBelowSuggestion && !applicability.overrideAcceptedBy
+  const awaitingSecond = needsSecondReview(applicability)
   const frameworks = (applicability?.frameworks ?? clauseMap?.confirmed ?? []).map((f) => shortFrameworkName(f.name))
   const status = approvalStatusOf(gate, approval) as keyof typeof REQUEST_TONE
   const verdict = gate ? VERDICT_META[gate.verdict] : null

@@ -1,17 +1,19 @@
+import { z } from 'zod'
 import { csvRecords } from './csvRows'
 
 export const TIERS = ['low', 'medium', 'high', 'critical'] as const
 export const STAGE_KEYS = ['onboard', 'assess', 'govern', 'remediate', 'operate'] as const
 
-export type SystemRow = {
-  line: number
-  name: string
-  owner: string
-  riskTier: (typeof TIERS)[number]
-  stage: (typeof STAGE_KEYS)[number]
-  businessLine?: string
-  version?: string
-}
+export const systemRowSchema = z.object({
+  line: z.number().int().positive(),
+  name: z.string().min(1),
+  owner: z.string(),
+  riskTier: z.enum(TIERS),
+  stage: z.enum(STAGE_KEYS),
+  businessLine: z.string().optional(),
+  version: z.string().optional(),
+})
+export type SystemRow = z.infer<typeof systemRowSchema>
 
 /** The header a systems CSV needs, offered as a template. */
 export const SYSTEMS_CSV_TEMPLATE = 'name,owner,risk_tier,stage,business_line,version\n'

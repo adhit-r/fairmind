@@ -1,6 +1,6 @@
 import { apiClient, type ApiResponse } from './api-client'
 import { API_ENDPOINTS } from './endpoints'
-import { withOrg } from './hooks/usePacks'
+import { withRequiredOrg } from './hooks/usePacks'
 import type { SystemRecord } from './hooks/useSystemFile'
 
 type Registration = {
@@ -21,11 +21,6 @@ export type SystemRegistration = Registration & {
   complianceFrameworks?: string[]
 }
 
-function registrationPath(path: string, orgId: string) {
-  if (!orgId?.trim()) throw new Error('Choose an organisation before registering an AI system.')
-  return withOrg(path, orgId)
-}
-
 // Batch-wide problems should pause the importer instead of sending the same
 // failing request for every remaining row.
 export class RegistrationPaused extends Error {}
@@ -35,7 +30,7 @@ function created<T extends { id: string }>(response: ApiResponse<T>, expectedId:
   if (!response.success || !response.data) {
     const status = response.apiError?.status
     if (status === 429) throw new RegistrationPaused('Request limit reached. Wait a minute, then retry the unfinished rows.')
-    if (status === 0) throw new RegistrationPaused('The server did not confirm the save. Check your connection, then retry from this checklist.')
+    if (status === 0 || (status !== undefined && status >= 500)) throw new RegistrationPaused('The server did not confirm the save. Check your connection, then retry from this checklist.')
     if (status === 401 || status === 403) throw new RegistrationPaused('Check your access to this organisation before retrying.')
     throw new Error(response.error || `Failed to create ${label}`)
   }
@@ -48,7 +43,7 @@ function created<T extends { id: string }>(response: ApiResponse<T>, expectedId:
 
 export async function createRegistrationWorkspace(orgId: string, input: Registration) {
   const response = await apiClient.post<{ id: string }>(
-    registrationPath(API_ENDPOINTS.aiGovernance.workspaces, orgId),
+    withRequiredOrg(API_ENDPOINTS.aiGovernance.workspaces, orgId),
     { ...(input.id !== undefined && { id: input.id }), name: input.name, owner: input.owner },
   )
   return created(response, input.id, 'workspace')
@@ -57,7 +52,7 @@ export async function createRegistrationWorkspace(orgId: string, input: Registra
 export async function createRegisteredSystem(orgId: string, input: SystemRegistration): Promise<SystemRecord> {
   if (!input.workspaceId?.trim()) throw new Error('A workspace is required before registering an AI system.')
   const response = await apiClient.post<SystemRecord>(
-    registrationPath(API_ENDPOINTS.aiGovernance.systems, orgId),
+    withRequiredOrg(API_ENDPOINTS.aiGovernance.systems, orgId),
     {
       ...(input.id !== undefined && { id: input.id }),
       workspace_id: input.workspaceId,

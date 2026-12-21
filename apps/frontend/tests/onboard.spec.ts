@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { installGridFixtures } from './grid-fixtures'
 
 test.beforeEach(async ({ page }) => {
@@ -209,6 +209,98 @@ test('a workspace retry retains its ID and rate limiting pauses the batch at the
   await expect(form).toContainText('3 of 3 registered')
   expect(writes.map(w => w.name)).toEqual(['Support', 'Support', 'First', 'Second', 'Second', 'Third'])
   expect(writes[3]).toEqual(writes[4])
+})
+
+async function startCsvBatch(page: Page, interruptSecondRow?: 401 | 502) {
+  const writes: { name: string; id: string; token: string }[] = []
+  const systems = new Map<string, Record<string, unknown>>()
+  await page.route('**/api/v1/ai-governance/{systems,workspaces}**', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname.endsWith('/systems')) {
+      expect(url.searchParams.get('org_id')).toBe('org-1')
+      return route.fulfill({ json: [...systems.values()] })
+    }
+    if (request.method() !== 'POST') return route.fallback()
+    expect(url.searchParams.get('org_id')).toBe('org-1')
+    const body = request.postDataJSON()
+    expect(body.id).toBeTruthy()
+    writes.push({ name: body.name, id: body.id, token: request.headers().authorization })
+    if (url.pathname.endsWith('/workspaces')) return route.fulfill({ json: body })
+    if (interruptSecondRow && body.name === 'Second' && writes.length === 3) {
+      return route.fulfill({ status: interruptSecondRow, json: { detail: 'Interrupted' } })
+    }
+    const record = {
+      id: body.id, workspaceId: body.workspace_id, name: body.name, owner: body.owner,
+      riskTier: body.risk_tier, lifecycleStage: body.lifecycle_stage, metadata: body.metadata,
+    }
+    systems.set(body.id, record)
+    return route.fulfill({ json: record })
+  })
+  await page.goto('/onboard#import')
+  const form = page.locator('#import')
+  await form.getByLabel('CSV file').setInputFiles({
+    name: 'systems.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,risk_tier\nFirst,medium\nSecond,low\nThird,low\n'),
+  })
+  await form.getByLabel('Workspace for these systems').fill('Support')
+  await form.getByLabel('Owner when a row names none').fill('Owner')
+  await form.getByRole('button', { name: 'Register 3 systems' }).click()
+  return { form, writes, systems }
+}
+
+test('an initially unscoped token refreshes in the selected organisation when it expires during CSV import', async ({ page }) => {
+  const refreshes: unknown[] = []
+  await page.route('**/api/v1/auth/refresh', route => {
+    refreshes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { access_token: 'renewed-org-1' } })
+  })
+  const { form, writes } = await startCsvBatch(page, 401)
+  await expect(form).toContainText('3 of 3 registered')
+  expect(refreshes).toEqual([{ org_id: 'org-1' }])
+  expect(writes.map(w => w.name)).toEqual(['Support', 'First', 'Second', 'Second', 'Third'])
+  expect(writes[2].token).toBe('Bearer playwright-token')
+  expect(writes[3]).toEqual({ ...writes[2], token: 'Bearer renewed-org-1' })
+  expect(writes[4].token).toBe('Bearer renewed-org-1')
+})
+
+test('a gateway failure pauses CSV registration until the unfinished rows are retried', async ({ page }) => {
+  const { form, writes } = await startCsvBatch(page, 502)
+  const retry = form.getByRole('button', { name: 'Retry 2 systems' })
+  await expect(form).toContainText('The server did not confirm the save')
+  await expect(retry).toBeEnabled()
+  expect(writes.map(w => w.name)).toEqual(['Support', 'First', 'Second'])
+  await page.reload()
+  await retry.click()
+  await expect(form).toContainText('3 of 3 registered')
+  expect(writes.map(w => w.name)).toEqual(['Support', 'First', 'Second', 'Second', 'Third'])
+  expect(writes[3]).toEqual(writes[2])
+})
+
+test('the restored CSV checklist refreshes a second review without registering again', async ({ page }) => {
+  const { form, systems, writes } = await startCsvBatch(page)
+  const row = form.getByRole('listitem').filter({ hasText: 'Second' })
+  await expect(form.getByRole('link', { name: 'Confirm tier and rules' })).toHaveCount(3)
+  const id = writes[2].id
+  const review = { tier: 'low', suggestedTier: 'high', tierBelowSuggestion: true, evidenceId: 'ev-second' }
+  systems.set(id, { ...systems.get(id), applicability: { ...review, overrideAcceptedBy: null } })
+  await page.reload()
+  await expect(row).toContainText('Awaiting second review')
+
+  systems.set(id, { ...systems.get(id), applicability: { ...review, overrideAcceptedBy: 'reviewer-2' } })
+  await form.getByRole('button', { name: 'Refresh confirmations' }).click()
+  await expect(row).toContainText('Confirmed')
+  await expect(form.getByRole('link', { name: 'Confirm tier and rules' })).toHaveCount(2)
+
+  // A colleague confirms another row while the importer is viewing the inventory.
+  await page.getByRole('link', { name: 'AI systems', exact: true }).last().click()
+  await expect(page.getByRole('heading', { name: 'AI systems', exact: true })).toBeVisible()
+  const first = writes[1].id
+  systems.set(first, { ...systems.get(first), applicability: { tier: 'medium', evidenceId: 'ev-first' } })
+  await page.getByRole('link', { name: 'Register systems', exact: true }).click()
+  await expect(form.getByRole('listitem').filter({ hasText: 'First' })).toContainText('Confirmed')
+  await expect(form.getByRole('link', { name: 'Confirm tier and rules' })).toHaveCount(1)
+  expect(writes).toHaveLength(4)
 })
 
 test('CSV files above the batch limit cannot register a partial inventory', async ({ page }) => {

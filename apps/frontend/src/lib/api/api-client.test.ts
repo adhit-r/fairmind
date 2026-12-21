@@ -497,7 +497,7 @@ test('ignores a download that finishes after the organisation changes', async ()
   assert.equal((await download).success, false)
 })
 
-test('does not infer an active token scope from an unscoped organisation list', async () => {
+test('renewal retains a selected membership when the original access token was unscoped', async () => {
   installBrowser()
   const client = new ApiClient('https://fairmind.test')
   const bodies: unknown[] = []
@@ -506,6 +506,7 @@ test('does not infer an active token scope from an unscoped organisation list', 
     return response(200, { access_token: 'renewed' })
   }
   assert.equal(await client.selectOrganization('A'), true)
+  assert.deepEqual(bodies, [])
   assert.equal(await client.refreshSession(), true)
-  assert.deepEqual(bodies, [{}])
+  assert.deepEqual(bodies, [{ org_id: 'A' }])
 })

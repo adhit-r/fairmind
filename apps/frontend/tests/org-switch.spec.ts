@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 async function installMemberships(page: Page, saved?: string) {
   const rotations: unknown[] = []
+  const memberships: string[] = []
   const systems: { id: string | null, token: string }[] = []
   let deny = false
   await page.addInitScript(saved => {
@@ -17,6 +18,7 @@ async function installMemberships(page: Page, saved?: string) {
       return route.fulfill({ json: { id: 'member', username: 'member', email: 'member@example.test' } })
     }
     if (url.pathname.endsWith('/organizations')) {
+      memberships.push(token)
       return route.fulfill({ json: {
         active_org_id: token === 'Bearer access-A' ? 'A' : 'B',
         organizations: [
@@ -38,7 +40,7 @@ async function installMemberships(page: Page, saved?: string) {
     return route.fulfill({ json: [] })
   })
   return {
-    rotations, systems,
+    rotations, systems, memberships,
     deny: (value: boolean) => { deny = value },
     switcher: page.getByRole('combobox', { name: 'Organisation', exact: true }),
     preference: () => page.evaluate(() => localStorage.getItem('selected_org_id')),
@@ -49,14 +51,18 @@ test('starts in the active organisation even when it is second, then switches an
   const scope = await installMemberships(page)
   await page.goto('/onboard')
   await expect(scope.switcher).toHaveValue('B')
-  await expect.poll(() => scope.systems).toContainEqual({ id: 'B', token: 'Bearer access-B' })
+  await expect.poll(() => scope.systems).toEqual([{ id: 'B', token: 'Bearer access-B' }])
+  expect(scope.memberships).toEqual(['Bearer access-B'])
   expect(scope.rotations).toEqual([])
   await Promise.all([
     page.waitForEvent('load'),
     scope.switcher.selectOption('A'),
   ])
   await expect(scope.switcher).toHaveValue('A')
-  await expect.poll(() => scope.systems).toContainEqual({ id: 'A', token: 'Bearer access-A' })
+  await expect.poll(() => scope.systems).toEqual([
+    { id: 'B', token: 'Bearer access-B' }, { id: 'A', token: 'Bearer access-A' },
+  ])
+  expect(scope.memberships).toEqual(['Bearer access-B', 'Bearer access-B', 'Bearer access-A'])
   expect(scope.rotations).toEqual([{ org_id: 'A' }])
   expect(await scope.preference()).toBe('A')
 })
@@ -65,8 +71,8 @@ test('aligns a saved membership before mounting the system registry', async ({ p
   const scope = await installMemberships(page, 'A')
   await page.goto('/onboard')
   await expect(scope.switcher).toHaveValue('A')
-  await expect.poll(() => scope.systems.length).toBeGreaterThan(0)
-  expect(scope.systems.every(({ id, token }) => id === 'A' && token === 'Bearer access-A')).toBe(true)
+  await expect.poll(() => scope.systems).toEqual([{ id: 'A', token: 'Bearer access-A' }])
+  expect(scope.memberships).toEqual(['Bearer access-B'])
   expect(scope.rotations).toEqual([{ org_id: 'A' }])
 })
 
@@ -108,4 +114,42 @@ test('retrying a failed membership lookup on Discovery uses the confirmed organi
   await expect(scope.switcher).toHaveValue('B')
   await expect.poll(() => scope.systems).toContainEqual({ id: 'B', token: 'Bearer access-B' })
   expect(scope.rotations).toEqual([])
+})
+
+test('losing a membership pauses work until a fresh session can load the remaining organisation', async ({ page }) => {
+  const scope = await installMemberships(page)
+  await page.goto('/onboard')
+  await expect(scope.switcher).toHaveValue('B')
+  // The current membership disappears while switching. A renewal for B is
+  // declined, but the account can still renew without specifying an org.
+  await page.route('**/api/v1/organizations', route => route.fulfill({
+    status: 401, json: { detail: 'Membership changed' },
+  }), { times: 1 })
+  scope.deny(true)
+  await scope.switcher.selectOption('A')
+  await expect(page.getByRole('alert').filter({ hasText: 'Your current organisation is no longer available' })).toBeVisible()
+  await expect(scope.switcher).toHaveCount(0)
+  await expect(page.getByLabel('CSV file')).toHaveCount(0)
+  expect(scope.rotations).toEqual([{ org_id: 'B' }])
+  expect(await scope.preference()).toBeNull()
+  expect(scope.systems.map(system => system.id)).toEqual(['B'])
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401, json: {} }), { times: 1 })
+  await page.route('**/api/v1/auth/refresh', route => {
+    expect(route.request().postDataJSON()).toEqual({})
+    return route.fulfill({ json: { access_token: 'access-A' } })
+  })
+  await page.getByRole('button', { name: 'Reload organisations' }).click()
+  await expect(scope.switcher).toHaveValue('A')
+  await expect.poll(() => scope.systems.map(system => system.id)).toEqual(['B', 'A'])
+})
+
+test('a fully expired session returns to sign-in instead of looping on organisation retry', async ({ page }) => {
+  const scope = await installMemberships(page)
+  await page.goto('/onboard')
+  await expect(scope.switcher).toHaveValue('B')
+  await page.route('**/api/v1/auth/refresh', route => route.fulfill({ status: 401, json: {} }))
+  await scope.switcher.selectOption('A')
+  await expect(page).toHaveURL(/\/login\?next=%2Fonboard/)
+  await expect(page.getByLabel('CSV file')).toHaveCount(0)
+  expect(await scope.preference()).toBeNull()
 })

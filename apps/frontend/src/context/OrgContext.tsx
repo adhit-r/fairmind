@@ -1,7 +1,8 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
-import { apiClient } from '@/lib/api/api-client';
+import { apiClient, ORGANIZATION_UNAVAILABLE } from '@/lib/api/api-client';
+import { Button } from '@/components/ui/button';
 
 /**
  * Organization type structure
@@ -54,6 +55,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [membershipLost, setMembershipLost] = useState(false);
   const [failedChoice, setFailedChoice] = useState<string | null>(null);
   const request = useRef(0);
   const busy = useRef(true);
@@ -104,12 +106,18 @@ export function OrgProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const onMembershipLost = () => {
+      request.current += 1;
+      setMembershipLost(true);
+    };
+    window.addEventListener(ORGANIZATION_UNAVAILABLE, onMembershipLost);
     // Start only after mount commits, including React's development remount.
     const revision = request.current;
     queueMicrotask(() => {
       if (revision === request.current) void loadOrgs();
     });
     return () => {
+      window.removeEventListener(ORGANIZATION_UNAVAILABLE, onMembershipLost);
       request.current += 1;
       busy.current = true;
     };
@@ -131,12 +139,22 @@ export function OrgProvider({ children }: { children: ReactNode }) {
 
   // Keep consumers mounted while loading, with selectedOrg null. Their scoped
   // reads start once on selection, even when React replays mount effects.
+  if (membershipLost) {
+    return (
+      <div role="alert" className="grid justify-items-start gap-3 p-6">
+        <p>Your current organisation is no longer available. Reload to check your remaining memberships.</p>
+        <Button type="button" onClick={() => window.location.reload()}>Reload organisations</Button>
+      </div>
+    );
+  }
   if (failedChoice) {
     return (
       <div role="alert" className="p-6">
         <p>{error}</p>
-        <button type="button" className="underline" onClick={() => void reloadOrgs(failedChoice)}>Try again</button>{' '}
-        <button type="button" className="underline" onClick={() => void reloadOrgs(undefined, true)}>Use current organisation</button>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button type="button" onClick={() => void reloadOrgs(failedChoice)}>Try again</Button>
+          <Button type="button" variant="outline" onClick={() => void reloadOrgs(undefined, true)}>Use current organisation</Button>
+        </div>
       </div>
     );
   }

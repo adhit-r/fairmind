@@ -6,6 +6,9 @@
 import { z } from 'zod'
 
 import { API_ENDPOINTS } from './endpoints'
+import { SESSION_CLEARED_EVENT } from '../session-state'
+
+export const ORGANIZATION_UNAVAILABLE = 'fairmind:organization-unavailable'
 
 /** Set while the browser is signed in to the public read-only demo; cleared with the session. */
 export const DEMO_FLAG = 'fm_demo'
@@ -268,7 +271,7 @@ export class ApiClient {
   private baseUrl: string
   private accessToken: string | null = null
   private refreshToken: string | null = null
-  private activeOrgId?: string
+  private refreshOrgId?: string
   private refreshPromise: { orgId?: string, promise: Promise<boolean> } | null = null
   private sessionEpoch = 0
 
@@ -278,7 +281,7 @@ export class ApiClient {
 
   setAccessToken(token: string | null) {
     if (this.accessToken !== token) {
-      this.activeOrgId = undefined
+      this.refreshOrgId = undefined
       if (typeof window !== 'undefined') window.localStorage.removeItem('selected_org_id')
       this.sessionEpoch += 1
       this.refreshPromise = null
@@ -302,7 +305,7 @@ export class ApiClient {
     const accessToken = window.localStorage.getItem('access_token')
     const refreshToken = window.localStorage.getItem('refresh_token')
     if (this.accessToken !== accessToken || this.refreshToken !== refreshToken) {
-      this.activeOrgId = undefined
+      this.refreshOrgId = undefined
       this.sessionEpoch += 1
       this.refreshPromise = null
       this.clearCache()
@@ -318,7 +321,7 @@ export class ApiClient {
   clearSession() {
     this.sessionEpoch += 1
     this.accessToken = null
-    this.activeOrgId = undefined
+    this.refreshOrgId = undefined
     this.refreshToken = null
     this.refreshPromise = null
     this.clearCache()
@@ -340,19 +343,16 @@ export class ApiClient {
 
   /** Only the server's /organizations response confirms a session's scope. */
   async selectOrganization(orgId: string, activeOrgId?: string): Promise<boolean> {
-    // Unscoped sessions use the explicit organization in each API path.
-    if (!activeOrgId) {
-      this.activeOrgId = undefined
-      return true
-    }
     if (!this.refreshPromise) {
-      this.activeOrgId = activeOrgId
-      if (orgId === activeOrgId) return true
+      // A newly invited user may still have an unscoped access token. Keep
+      // the chosen membership for renewal so a retry won't use the default.
+      this.refreshOrgId = activeOrgId || orgId
+      if (!activeOrgId || orgId === activeOrgId) return true
     }
     return this.refreshAccessToken(orgId)
   }
 
-  private async refreshAccessToken(orgId = this.activeOrgId): Promise<boolean> {
+  private async refreshAccessToken(orgId = this.refreshOrgId): Promise<boolean> {
     const refreshEpoch = this.sessionEpoch
     // A rotating refresh token can only be used once. Share an existing refresh
     // for this org, but wait for a different one before requesting a switch.
@@ -374,7 +374,7 @@ export class ApiClient {
 
   private async rotateAccessToken(orgId: string | undefined, refreshEpoch: number): Promise<boolean> {
     const refreshToken = this.refreshToken
-    const switching = orgId !== this.activeOrgId
+    const switching = orgId !== this.refreshOrgId
     try {
       const response = await fetch(`${this.baseUrl}${API_ENDPOINTS.auth.refresh}`, {
         method: 'POST',
@@ -384,8 +384,20 @@ export class ApiClient {
       })
 
       if (!response.ok) {
-        // A rejected choice leaves the existing session and refresh cookie usable.
-        if (this.sessionEpoch === refreshEpoch && (!switching || response.status === 401)) this.clearSession()
+        if (this.sessionEpoch !== refreshEpoch) return false
+        if (response.status === 401) {
+          this.clearSession()
+          if (typeof window !== 'undefined') window.dispatchEvent?.(new Event(SESSION_CLEARED_EVENT))
+        } else if (response.status === 403 && orgId && !switching) {
+          // The current membership ended. Prevent stale requests from replaying
+          // in a different organisation. The account can still refresh on reload.
+          this.sessionEpoch += 1
+          this.clearCache()
+          if (typeof window !== 'undefined') {
+            if (window.localStorage.getItem('selected_org_id') === orgId) window.localStorage.removeItem('selected_org_id')
+            window.dispatchEvent?.(new Event(ORGANIZATION_UNAVAILABLE))
+          }
+        }
         return false
       }
 
@@ -400,7 +412,7 @@ export class ApiClient {
         // Old requests must not populate the cache or retry under a new org.
         this.sessionEpoch += 1
         this.clearCache()
-        this.activeOrgId = orgId
+        this.refreshOrgId = orgId
       }
       this.accessToken = payload.access_token
       if (typeof window !== 'undefined') {

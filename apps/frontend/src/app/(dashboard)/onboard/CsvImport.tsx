@@ -1,16 +1,19 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import type { Organization } from '@/context/OrgContext'
+import { needsSecondReview } from '@/lib/api/hooks/useApplicability'
 import { createRegisteredSystem, createRegistrationWorkspace, RegistrationPaused } from '@/lib/api/systemRegistration'
 import { restoreImport, saveImport, type SystemImport } from '@/lib/systemImportProgress'
 import { readSystemsCsv, SYSTEMS_CSV_TEMPLATE } from '@/lib/systemsCsv'
 
 type Preview = ReturnType<typeof readSystemsCsv> & { name: string }
 
-const field = 'mt-1 h-10 w-full rounded-[10px] border border-[var(--fm-line)] bg-white px-3 text-[14px]'
+const field = 'mt-1 min-w-0 rounded-[10px]'
 const action = 'font-medium text-[var(--fm-ink)] underline underline-offset-2'
 const problem = 'text-[#b4232c]'
 
@@ -19,6 +22,15 @@ export function CsvImport({ org, userId }: { org: Organization; userId: string }
   const { records, loading, error: inventoryError, refreshSystems } = useSystemContext()
   const [preview, setPreview] = useState<Preview | null>(null)
   const [progress, setProgress] = useState(() => restoreImport(scope))
+  // A client-side return can reuse an older inventory. On a full reload the
+  // provider is already fetching it, so do not start a second request.
+  const refreshOnReturn = useRef(!!progress && !loading)
+  useEffect(() => {
+    if (!refreshOnReturn.current) return
+    refreshOnReturn.current = false
+    void refreshSystems()
+  }, [refreshSystems])
+
   const [busy, setBusy] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -144,7 +156,7 @@ export function CsvImport({ org, userId }: { org: Organization; userId: string }
             </a>
           </p>
           <label className="font-medium" htmlFor="importFile">CSV file</label>
-          <input id="importFile" disabled={busy} type="file" accept=".csv,text/csv" onChange={e => void read(e.target.files?.[0])} className="mt-1 block w-full" />
+          <Input id="importFile" disabled={busy} type="file" accept=".csv,text/csv" onChange={e => void read(e.target.files?.[0])} className={`${field} file:mr-3`} />
         </div>
       )}
       {file && (
@@ -168,25 +180,30 @@ export function CsvImport({ org, userId }: { org: Organization; userId: string }
             </div>
           )}
           {!progress && file.rows.length > 0 && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label>Workspace for these systems
-                <input name="importWorkspace" required className={field} autoComplete="off" />
+                <Input name="importWorkspace" required className={field} autoComplete="off" />
               </label>
               <label>Owner when a row names none
-                <input name="importOwner" required className={field} autoComplete="off" />
+                <Input name="importOwner" required className={field} autoComplete="off" />
               </label>
             </div>
           )}
-          {progress && registered > 0 && inventoryError && (
-            <p role="alert">Could not check confirmation status. <button type="button" className={action} onClick={() => void refreshSystems()}>Check again</button></p>
+          {progress && registered > 0 && !busy && (
+            <div className="flex flex-wrap items-center gap-2">
+              {inventoryError && <p role="alert">Could not check confirmation status.</p>}
+              <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void refreshSystems()}>
+                Refresh confirmations
+              </Button>
+            </div>
           )}
           <ul className="max-h-96 divide-y divide-[var(--fm-line)] overflow-auto">
             {file.rows.map((row, index) => {
               const result = progress?.rows[index]
               const record = result?.registered ? inventory.get(result.id) : null
               const confirmation = record?.applicability
-              const review = confirmation?.tierBelowSuggestion && !confirmation.overrideAcceptedBy
-              const status = record?.lifecycleStage === 'retired' ? 'Retired' : review ? 'Awaiting second review' : confirmation ? 'Confirmed' : null
+              const review = needsSecondReview(confirmation)
+              const status = loading ? null : record?.lifecycleStage === 'retired' ? 'Retired' : review ? 'Awaiting second review' : confirmation ? 'Confirmed' : null
               return (
                 <li key={row.line} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
                   <div>
@@ -214,18 +231,18 @@ export function CsvImport({ org, userId }: { org: Organization; userId: string }
       {clearing ? (
         <div>
           <p>Registered systems will stay in the inventory. Clearing removes this checklist and its retry IDs. Importing the same rows again can create duplicates.</p>
-          <div className="mt-2 flex gap-4">
-            <button type="button" className={action} onClick={clear}>Clear import progress</button>
-            <button type="button" className={action} onClick={() => setClearing(false)}>Cancel</button>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <Button type="button" variant="destructive" onClick={clear}>Clear import progress</Button>
+            <Button type="button" variant="outline" onClick={() => setClearing(false)}>Cancel</Button>
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center justify-end gap-4">
-          {progress && !busy && <button type="button" className={action} onClick={() => setClearing(true)}>Start another import</button>}
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+          {progress && !busy && <Button type="button" variant="outline" onClick={() => setClearing(true)}>Start another import</Button>}
           {remaining > 0 && (
-            <button type="submit" disabled={busy} className="h-10 rounded-full bg-[var(--fm-ink)] px-5 font-semibold text-white disabled:opacity-60">
+            <Button type="submit" disabled={busy}>
               {busy ? 'Registering…' : `${progress ? 'Retry' : 'Register'} ${remaining} ${remaining === 1 ? 'system' : 'systems'}`}
-            </button>
+            </Button>
           )}
         </div>
       )}

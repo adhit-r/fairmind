@@ -74,6 +74,7 @@ test('after a failed suggest nothing is sent, so no tier or framework comes from
 test('no suggestion, confirmation or override request can fall back to a default organisation', async (t) => {
   const post = t.mock.method(apiClient, 'post', async () => ({ success: true, data: {} }))
   const put = t.mock.method(apiClient, 'put', async () => ({ success: true, data: {} }))
+  await assert.rejects(suggestApplicability(answered, '  '), /Select an organisation/)
   await assert.rejects(suggestApplicability(answered, undefined), /Select an organisation/)
   await assert.rejects(confirmApplicability('sys-1', { answers: answered, tier: 'high', frameworks: [] }, ''), /Select an organisation/)
   await assert.rejects(acceptOverride('sys-1', 'ev-42', null), /Select an organisation/)
