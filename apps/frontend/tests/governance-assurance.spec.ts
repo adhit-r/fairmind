@@ -1258,29 +1258,42 @@ test('a release decision refreshes the queue, Decisions and an open system file 
   expect(navigations).toEqual([])
 })
 
-test('a delayed decision cannot navigate away from the page the reviewer moved to', async ({ page }) => {
-  await mockReviewQueue(page)
-  let release!: () => void
-  const wait = new Promise<void>(resolve => { release = resolve })
-  await page.route('**/approval-requests/approval-1/decision', async route => {
-    await wait
-    await route.fallback()
+for (const reopen of [false, true]) {
+  test(`a delayed decision cannot redirect a reviewer who ${reopen ? 'reopened the same request' : 'left the file'}`, async ({ page }) => {
+    await mockReviewQueue(page)
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/approval-requests/approval-1/decision', async route => {
+      await wait
+      await route.fallback()
+    })
+    await page.goto('/needs-you?type=approval')
+    await page.getByRole('link', { name: 'Review', exact: true }).click()
+    const form = page.getByRole('dialog', { name: 'Release decision' })
+    const sent = page.waitForRequest(r => r.url().endsWith('/approval-1/decision'))
+    await form.getByRole('button', { name: 'Reject' }).click()
+    await sent
+    try {
+      await page.goBack()
+      await page.getByRole('radio', { name: 'All 2' }).click()
+      if (reopen) {
+        await page.getByRole('link', { name: 'Review', exact: true }).click()
+        await expect(page).toHaveURL(decisionUrl + '&from=queue')
+        await expect(form).toBeVisible()
+      }
+    } finally {
+      release()
+    }
+    if (reopen) {
+      await expect(page.getByText('This request is no longer pending.')).toBeVisible()
+      await expect(page).toHaveURL(decisionUrl + '&from=queue')
+      await expect(form).toHaveCount(0)
+    } else {
+      await expect(page.getByRole('radio', { name: 'All 1' })).toBeChecked()
+      await expect(page).toHaveURL(/\/needs-you$/)
+    }
   })
-  await page.goto('/needs-you?type=approval')
-  await page.getByRole('link', { name: 'Review', exact: true }).click()
-  const form = page.getByRole('dialog', { name: 'Release decision' })
-  const sent = page.waitForRequest(r => r.url().endsWith('/approval-1/decision'))
-  await form.getByRole('button', { name: 'Reject' }).click()
-  await sent
-  try {
-    await page.goBack()
-    await page.getByRole('radio', { name: 'All 2' }).click()
-  } finally {
-    release()
-  }
-  await expect(page.getByRole('radio', { name: 'All 1' })).toBeChecked()
-  await expect(page).toHaveURL(/\/needs-you$/)
-})
+}
 
 test('a superseded pending record cannot hide or replace the current review', async ({ page }) => {
   await mockWorkbench(page, { initialApprovalRequest: pending, pastApprovalRequests: [{ ...rejected, status: 'pending' }] })

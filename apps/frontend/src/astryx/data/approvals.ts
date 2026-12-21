@@ -21,11 +21,16 @@ export function useCanDecide() {
 }
 
 // Share only an invalidation signal. Each tab reads its own authorised records.
-const updates = typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
+const channel = typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
   ? new window.BroadcastChannel('fairmind-release-reviews') : null
+const updates = channel ?? new EventTarget()
 
-export function announceReviewChange(orgId: string | undefined, systemId: string) {
-  if (orgId) updates?.postMessage({ orgId, systemId })
+export function announceReviewChange(orgId: string | undefined, systemId: string, includeCurrentTab = false) {
+  if (!orgId) return
+  const data = { orgId, systemId }
+  channel?.postMessage(data)
+  // A response from a previous visit also invalidates the view now open in this tab.
+  if (includeCurrentTab) updates.dispatchEvent(new MessageEvent('message', { data }))
 }
 
 export function useReviewUpdates(refresh: (systemId: string) => void) {
@@ -36,9 +41,9 @@ export function useReviewUpdates(refresh: (systemId: string) => void) {
     }
   })
   useEffect(() => {
-    const listener = (event: MessageEvent) => receive(event)
-    updates?.addEventListener('message', listener)
-    return () => updates?.removeEventListener('message', listener)
+    const listener = (event: Event) => { if (event instanceof MessageEvent) receive(event) }
+    updates.addEventListener('message', listener)
+    return () => updates.removeEventListener('message', listener)
   }, [])
 }
 

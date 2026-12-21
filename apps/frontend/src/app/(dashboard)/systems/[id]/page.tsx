@@ -3,7 +3,7 @@
 import '@/astryx/pages/system-file.css'
 import NextLink from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ChevronDown } from 'lucide-react'
 import { Divider } from '@astryxdesign/core/Divider'
 import { useMediaQuery } from '@astryxdesign/core/hooks'
@@ -241,6 +241,9 @@ function SystemFileBody({ id }: { id: string }) {
 
   // A decision is always tied to a single request, even when opened from this file.
   const linkedId = recordParam(search, 'decide')
+  // Returning to the same request, including via Back, starts a separate review visit.
+  const reviewVisit = useRef(0)
+  useLayoutEffect(() => () => { reviewVisit.current += 1 }, [linkedId, origin?.href])
   const retirementRecord = retirement.data?.retired
   const retired = Boolean(retirementRecord || gate?.retired || system?.lifecycleStage === 'retired')
   const req = approval?.request
@@ -610,12 +613,16 @@ function SystemFileBody({ id }: { id: string }) {
             override?.text,
           ].filter(Boolean).join(' ')}
           onDecide={async (decision, notes) => {
-            const recorded = await file.recordDecision(panel.requestId, decision, notes).finally(refreshRegister)
-            if (!recorded) return
+            const visit = reviewVisit.current
+            let recorded: boolean
+            try {
+              recorded = await file.recordDecision(panel.requestId, decision, notes)
+            } finally {
+              if (visit === reviewVisit.current) refreshRegister()
+              else announceReviewChange(selectedOrg?.id, id, true)
+            }
+            if (!recorded || visit !== reviewVisit.current) return
             announceReviewChange(selectedOrg?.id, id)
-            // A delayed response must not redirect a reviewer who has already left this request.
-            const url = new URL(window.location.href)
-            if (url.pathname !== `/systems/${encodeURIComponent(id)}` || recordParam(url.searchParams, 'decide') !== panel.requestId) return
             if (origin) {
               toast({ title: `Release ${decision} for ${s.name}.` })
               router.replace(origin.href)
