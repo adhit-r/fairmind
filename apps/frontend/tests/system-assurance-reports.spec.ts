@@ -400,7 +400,7 @@ test('previews, saves and pauses a recurrence from a named report', async ({ pag
   await page.goto(`/reports/system?system=${definition.systemId}&definition=${definition.id}`)
   await page.getByRole('link', { name: 'Report schedule', exact: true }).click({ timeout: 30_000 })
   await expect(page).toHaveURL(new RegExp(`${scheduleHref.replace('?', '\\?')}$`), { timeout: 30_000 })
-  await expect(page.getByRole('heading', { name: 'Report schedules', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'System assurance schedules', exact: true })).toBeVisible()
   await expect(page.getByLabel('Saved report', { exact: true })).toHaveValue(definition.id)
   await page.getByLabel('Cadence', { exact: true }).selectOption('monthly')
   await page.getByLabel('Time zone', { exact: true }).fill('Asia/Kolkata')

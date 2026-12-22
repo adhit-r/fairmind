@@ -31,6 +31,7 @@ import { fmtWhen } from '@/astryx/data/evaluations'
 import { packSystem } from '@/lib/assurance/packScope'
 import { EvaluationRuns } from './EvaluationRuns'
 import { STATUS_COLOR, STATUS_WORD } from './status'
+import { StepEditor } from '@/components/packs/StepEditor'
 import { Workflows } from './Workflows'
 
 const DECISION_LABEL: Record<Decision, string> = { approve: 'Approve', request_changes: 'Request changes', reject: 'Reject' }
@@ -38,10 +39,8 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void }) {
   const run = useRun(runId)
-  const { decideRun, submitStepOutput, runAgent } = usePackActions()
+  const { decideRun } = usePackActions()
   const [notes, setNotes] = useState('')
-  const [output, setOutput] = useState('')
-  const [route, setRoute] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
 
@@ -80,7 +79,6 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
   }
 
   const { current } = view
-  const branches = current && current.next.length > 1 ? current.next : []
   const decisions = current ? decisionsFor(current) : []
 
   return (
@@ -98,6 +96,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
         <MetadataListItem label="Updated">{fmtWhen(r.updatedAt) || 'Unknown'}</MetadataListItem>
         {r.finishedAt && <MetadataListItem label="Finished">{fmtWhen(r.finishedAt)}</MetadataListItem>}
         <MetadataListItem label="Current step">{current ? current.title : 'None'}</MetadataListItem>
+        <MetadataListItem label="Proposal">{r.proposalBy ? (r.proposalBy === 'agent' ? 'Recorded by the agent' : 'Recorded by a person') : 'No proposal submitted for review'}</MetadataListItem>
         <MetadataListItem label="Approval">
           {r.approval ? `${cap(r.approval.status)}${r.approval.decisionNotes ? `. ${r.approval.decisionNotes}` : ''}` : 'No decision on record'}
         </MetadataListItem>
@@ -116,7 +115,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
           <VStack gap={3}>
             <Heading level={3}>Needs a decision</Heading>
             <Text color="secondary">
-              The run is holding at {current ? current.title : 'the gate'}. Nothing changes in your systems until you decide.
+              The run is holding at {current ? current.title : 'the gate'}. Your decision controls which branch the workflow follows.
             </Text>
             {current?.detail && <Text type="supporting" color="secondary">{current.detail}</Text>}
             <TextArea label="Notes (optional)" value={notes} onChange={setNotes} rows={3} />
@@ -147,46 +146,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
             <Heading level={3}>This step needs output</Heading>
             <Text color="secondary">{current.title}. {current.detail}</Text>
             {current.output && <Text type="supporting" color="secondary">Expected: {current.output}</Text>}
-            <div className="fm-rn-box">
-              <Text type="supporting" color="secondary">The agent can draft this step. It goes on the ledger with who did it, and every decision still waits for a person.</Text>
-              <div>
-                <Button
-                  label="Let the agent draft this step"
-                  size="sm"
-                  isLoading={busy === 'agent'}
-                  isDisabled={busy !== null}
-                  onClick={() => act('agent', () => runAgent(r.id, current.id))}
-                />
-              </div>
-            </div>
-            <Text weight="bold">Or record it yourself</Text>
-            {branches.length > 0 && (
-              <fieldset className="fm-rn-branches">
-                <legend>Where next</legend>
-                {branches.map((b) => (
-                  <label key={b.to}>
-                    <input type="radio" name="route" checked={route === (b.label ?? '')} onChange={() => setRoute(b.label ?? '')} />
-                    {cap(b.label ?? view.titleOf(b.to))}
-                  </label>
-                ))}
-              </fieldset>
-            )}
-            <TextArea label="What you did and found" value={output} onChange={setOutput} rows={4} />
-            <div>
-              <Button
-                label="Record and continue"
-                variant="secondary"
-                size="sm"
-                isLoading={busy === 'submit'}
-                isDisabled={busy !== null || !output.trim() || (branches.length > 0 && !route)}
-                onClick={() =>
-                  act('submit', () => submitStepOutput(r.id, current.id, output.trim(), route || undefined), () => {
-                    setOutput('')
-                    setRoute('')
-                  })
-                }
-              />
-            </div>
+            <StepEditor key={current.id} runId={r.id} step={current} onAccepted={() => { run.reload(); onChanged() }} />
           </VStack>
         </>
       )}
@@ -263,11 +223,15 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
   const [status, setStatus] = useState<'all' | RunStatus>('all')
   const selectedId = params.get('run')
 
-  const all: RunSummary[] = runs.data ?? []
+  const all: RunSummary[] = useMemo(() => runs.data ?? [], [runs.data])
   const present = useMemo(() => (Object.keys(STATUS_WORD) as RunStatus[]).filter((s) => all.some((r) => r.status === s)), [all])
   const visible = status === 'all' ? all : all.filter((r) => r.status === status)
   const waitingOnPerson = all.filter((r) => r.status === 'waiting').length
-  const select = (id: string) => router.replace(`/runs?run=${encodeURIComponent(id)}`, { scroll: false })
+  const select = (id: string) => {
+    const next = new URLSearchParams(params)
+    next.set('run', id)
+    router.replace(`/runs?${next}`, { scroll: false })
+  }
 
   return (
     <div className="fm-page">
@@ -276,9 +240,9 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
           <VStack gap={1}>
             <Heading level={1}>Runs</Heading>
             <Text color="secondary">
-              {runs.loading && !runs.data
-                ? 'Loading runs.'
-                : `${all.length} run${all.length === 1 ? '' : 's'}, ${waitingOnPerson} waiting on a person.`}
+              {runs.error ? 'Workflow run counts are unavailable.' : runs.loading && !runs.data
+                ? 'Loading workflow runs.'
+                : `${all.length} workflow run${all.length === 1 ? '' : 's'}, ${waitingOnPerson} waiting on a person.`}
             </Text>
           </VStack>
           {all.length > 0 && (
@@ -304,10 +268,10 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
 
         {runs.loading && !runs.data ? (
           <Skeleton height={320} />
-        ) : runs.data && all.length === 0 ? (
+        ) : !runs.error && runs.data && all.length === 0 ? (
           <EmptyState
-            title="No runs yet"
-            description="A run starts when a workflow is started from a framework or a system. Open Frameworks to start one."
+            title="No workflow runs yet"
+            description="Start a workflow from a framework or a system. Individual check results are under Evaluations."
             actions={<Button label="Open frameworks" variant="secondary" href="/frameworks" />}
           />
         ) : runs.data ? (

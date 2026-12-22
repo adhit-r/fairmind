@@ -23,9 +23,9 @@ from src.application.services.plan_assignment_service import plan_frameworks, sc
 
 ROLES = ("executive", "compliance", "engineering", "auditor", "risk")
 
-# The four states a person reads readiness in; mirrors READINESS_OF on the frameworks page (frameworks/parts.tsx).
+# Readiness of applicable clauses, with exclusions counted separately, mirrors READINESS_OF on the frameworks page (frameworks/parts.tsx).
 READINESS_OF = {
-    "proven": "met", "attested": "met", "excluded": "met",
+    "proven": "met", "attested": "met", "excluded": "excluded",
     "partial": "progress", "estimated": "progress", "planned": "progress", "atorg": "progress",
     "fails": "attention", "stale": "attention",
     "open": "notstarted", "none": "notstarted",
@@ -129,12 +129,15 @@ class Estate:
 
 
 def readiness_section(e: Estate) -> Dict[str, Any]:
-    counts = {"met": 0, "progress": 0, "attention": 0, "notstarted": 0}
+    counts = {"met": 0, "progress": 0, "attention": 0, "notstarted": 0, "excluded": 0}
+    proof = {"proven": 0, "attested": 0}
     for s in e.in_scope:
         for c in e.clauses(s):
             counts[readiness(c["cell"])] += 1
-    total = sum(counts.values())
-    return {**counts, "total": total, "pct": _pct(counts["met"], total), "systems": len(e.in_scope)}
+            if c["cell"] in proof:
+                proof[c["cell"]] += 1
+    total = sum(counts.values()) - counts["excluded"]
+    return {**counts, **proof, "total": total, "pct": _pct(counts["met"], total), "systems": len(e.in_scope)}
 
 
 def _owners(e: Estate) -> Dict[Tuple[str, str], str]:
@@ -159,7 +162,7 @@ def road_section(e: Estate, ready: Dict[str, Any]) -> Dict[str, Any]:
     owners = _owners(e) if e.in_scope else {}
     steps: List[Dict[str, Any]] = []
     for s in e.in_scope:
-        open_keys = {c["key"]: c for c in e.clauses(s) if readiness(c["cell"]) != "met"}
+        open_keys = {c["key"]: c for c in e.clauses(s) if readiness(c["cell"]) not in ("met", "excluded")}
         path = e.gate(s).get("path") or {}
         option = next((o for o in path.get("options") or [] if o.get("kind") == "measured_first"), None) or next(iter(path.get("options") or []), None)
         taken: set = set()
@@ -211,7 +214,7 @@ def _proof_of(clause: Dict[str, Any]) -> str:
         return "measured"
     if any(c["state"] == "proven" and c.get("evidenceClass") == "tool_estimated" for c in backing):
         return "estimated"
-    return "attested" if backing or clause.get("state") == "excluded" else "none"
+    return "attested" if backing else "none"
 
 
 def proof_section(e: Estate) -> Dict[str, Any]:
@@ -241,6 +244,7 @@ def systems_section(e: Estate) -> List[Dict[str, Any]]:
         out.append({
             "id": s["id"], "name": s["name"], "tier": s["tier"], "verdict": g.get("verdict"), "approvalStatus": g.get("approvalStatus"),
             "confidence": g.get("confidence"),
+            "monitoringSnapshot": g.get("monitoringSnapshot"),
             "checks": [{"key": c["key"], "label": c.get("label"), "state": c["state"], "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))} for c in g.get("checks", [])],
         })
     return out
@@ -253,7 +257,7 @@ def grid_section(e: Estate, limit: int = 12) -> Dict[str, Any]:
         for c in e.clauses(s):
             row = rows.setdefault(c["key"], {"key": c["key"], "control": c["control"], "title": c["title"], "group": c.get("group"), "cells": {}})
             row["cells"][s["id"]] = c["cell"]
-    ranked = sorted(rows.values(), key=lambda r: (-sum(readiness(v) != "met" for v in r["cells"].values()), r["control"]))
+    ranked = sorted(rows.values(), key=lambda r: (-sum(readiness(v) not in ("met", "excluded") for v in r["cells"].values()), r["control"]))
     systems = [{"id": s["id"], "name": s["name"]} for s in e.in_scope]
     return {"systems": systems, "requirements": [{**r, "cells": [r["cells"].get(s["id"], "none") for s in e.in_scope]} for r in ranked[:limit]]}
 
@@ -335,6 +339,7 @@ def crosswalk_section(e: Estate) -> Dict[str, Any]:
     """What evidence covers, per framework the organisation follows, through the clause map and by source.
     Frameworks it does not follow are left out: coverage of those is not something it asked to be measured on."""
     cat = _catalogue()["frameworks"]
+    applicable: Dict[str, set[str]] = {}
     covered: Dict[str, Dict[str, str]] = {}  # framework -> clause key -> source of its strongest backing
     for s in e.systems:
         self_maps = e._maps.get(s["id"]) or {fw["key"]: fw for fw in clause_map(e.gate(s))["frameworks"]}
@@ -343,12 +348,13 @@ def crosswalk_section(e: Estate) -> Dict[str, Any]:
             if key not in s["frameworks"]:  # only the frameworks this system answers to
                 continue
             for c in fw["clauses"]:
+                if c["cell"] != "excluded":
+                    applicable.setdefault(key, set()).add(c["key"])
                 if readiness(c["cell"]) in ("met", "progress"):
                     backing = next((x for x in c.get("checks") or [] if not x.get("fails") and x.get("state") in ("proven", "attested")), None)
                     if backing:
                         covered.setdefault(key, {}).setdefault(c["key"], _source_of(backing))
-    totals = {k: len(_catalogue()["by_framework"].get(k, [])) for k in covered}
-    coverage = {k: _pct(len(v), totals[k]) for k, v in covered.items() if totals.get(k)}
+    coverage = {k: _pct(len(v), len(applicable[k])) for k, v in covered.items()}
     frameworks = [k for k in e.followed if k in coverage]
     sources = sorted({src for k in frameworks for src in covered[k].values()})
     links = [[sum(1 for v in covered[k].values() if v == src) for k in frameworks] for src in sources]
@@ -405,23 +411,25 @@ def engineering_section(e: Estate) -> Dict[str, Any]:
             if isinstance(r, dict) and r.get("tool"):
                 tools.append({"systemId": s["id"], "systemName": s["name"], "agent": r.get("agent"), "tool": r["tool"], "policy": r.get("policy"),
                               "gated": bool(r.get("gated")), "effect": r.get("effect")})
-    drift = []
+    history = []
     for s in gate_systems(e):
         rows = e.db.execute(
-            text("SELECT content_json, created_at FROM governance_evidence WHERE system_id = :sid AND evidence_type = 'fairness_test' ORDER BY created_at LIMIT 26"),
+            text("SELECT id, content_json, created_at FROM governance_evidence "
+                 "WHERE system_id = :sid AND evidence_type = 'fairness_test' ORDER BY created_at DESC, id DESC LIMIT 26"),
             {"sid": s["id"]},
         ).fetchall()
         points, threshold = [], None
-        for content, at in rows:
+        for evidence_id, content, at in reversed(rows):
             body = _json(content, {})
             attributes = body.get("attributes") if isinstance(body.get("attributes"), list) else []
             ratios = [a["disparate_impact_ratio"] for a in attributes if isinstance(a, dict) and isinstance(a.get("disparate_impact_ratio"), (int, float))]
             if ratios:
-                points.append({"at": at, "value": round(min(ratios), 3)})
-                threshold = (body.get("thresholds") or {}).get("disparate_impact_ratio", threshold)
-        if len(points) >= 2:
-            drift.append({"systemId": s["id"], "systemName": s["name"], "threshold": threshold, "points": points})
-    return {"toolExposure": tools, "fairnessDrift": drift, "fixes": fixes_section(e)}
+                points.append({"evidenceId": evidence_id, "at": at, "value": round(min(ratios), 3)})
+                threshold = (body.get("thresholds") or {}).get("disparate_impact_ratio")
+        if points:
+            history.append({"systemId": s["id"], "systemName": s["name"], "threshold": threshold, "points": points})
+    # Keep the stored field name for existing readers. Only the gate compares monitoring snapshots.
+    return {"toolExposure": tools, "fairnessDrift": history, "fixes": fixes_section(e)}
 
 
 PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -506,6 +514,15 @@ def _chains(e: Estate) -> Dict[str, Any]:
             "head": recent[-1]["hash"] if recent else None}
 
 
+def _pack_evidence_count(raw: Any) -> int:
+    manifest = _json(raw, {}) or {}
+    if report := manifest.get("approvedReport"):
+        return len(report["data"].get("evidence") or [])
+    if systems := manifest.get("systems"):
+        return sum(len(system.get("evidence") or []) for system in systems)
+    return len(manifest.get("evidence") or [])
+
+
 def auditor_section(e: Estate) -> Dict[str, Any]:
     ledger = _chains(e)
     ids = [s["id"] for s in e.systems]
@@ -532,7 +549,7 @@ def auditor_section(e: Estate) -> Dict[str, Any]:
             for c in e.clauses(soa_system)
         ]}
     packs = [
-        {"id": r[0], "title": r[1], "createdAt": r[2], "manifestHash": r[3], "items": len((_json(r[4], {}) or {}).get("evidence") or [])}
+        {"id": r[0], "title": r[1], "createdAt": r[2], "manifestHash": r[3], "items": _pack_evidence_count(r[4])}
         for r in e.db.execute(
             text("SELECT id, title, created_at, manifest_hash, manifest_json FROM governance_evidence_packs WHERE org_id = :org ORDER BY created_at DESC LIMIT 6"),
             {"org": e.org_id},
@@ -547,12 +564,12 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
         return {"risks": [], "heat": [], "acceptanceWaiting": []}
     marks = ", ".join(f":s{i}" for i in range(len(ids)))
     rows = e.db.execute(
-        text(f"SELECT r.id, r.title, s.name, r.severity, r.likelihood, r.status, r.metadata_json, r.updated_at FROM governance_risks r "
+        text(f"SELECT r.id, r.title, s.name, r.severity, r.likelihood, r.status, r.metadata_json, r.system_id FROM governance_risks r "
              f"JOIN governance_ai_systems s ON s.id = r.system_id WHERE r.system_id IN ({marks}) ORDER BY r.risk_score DESC"),
         {f"s{i}": sid for i, sid in enumerate(ids)},
     ).fetchall()
     risks, waiting, heat = [], [], {}
-    for rid, title, system, severity, likelihood, status, metadata, updated in rows:
+    for rid, title, system, severity, likelihood, status, metadata, system_id in rows:
         meta = _json(metadata, {})
         pending = meta.get("pendingAcceptance") or {}
         impact, chance = SEVERITY_LEVEL.get(severity, 2), LIKELIHOOD_LEVEL.get(likelihood, 3)
@@ -562,7 +579,7 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
             heat[(chance, impact)] = heat.get((chance, impact), 0) + 1
         if status == "acceptance_pending":
             proposed = _parse(pending.get("proposedAt"))
-            waiting.append({"id": rid, "title": title, "systemName": system, "owner": pending.get("owner"), "proposedBy": pending.get("proposedBy"),
+            waiting.append({"id": rid, "title": title, "systemId": system_id, "systemName": system, "owner": pending.get("owner"), "proposedBy": pending.get("proposedBy"),
                             "waitingDays": (today - proposed.date()).days if proposed else None})
     return {"risks": risks, "heat": [{"chance": c, "impact": i, "count": n} for (c, i), n in sorted(heat.items())], "acceptanceWaiting": waiting}
 

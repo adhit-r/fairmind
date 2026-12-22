@@ -179,7 +179,9 @@ export function AcceptanceCard({ list }: { list: RiskModel['acceptanceWaiting'] 
           {list.map((r) => (
             <li key={r.id}>
               <div>
-                <div className="t">{r.title}</div>
+                <div className="t">{r.systemId
+                  ? <Link href={{ pathname: '/findings', query: { system: r.systemId, finding: r.id } }}>{r.title}</Link>
+                  : r.title}</div>
                 <div className="s">{r.systemName} · owner {r.owner ?? 'unassigned'}{r.proposedBy ? ` · proposed by ${r.proposedBy}` : ''}</div>
               </div>
               <Pill tone="need">{dayWord(r.waitingDays)}</Pill>

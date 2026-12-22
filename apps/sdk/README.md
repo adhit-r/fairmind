@@ -21,6 +21,30 @@ for check in gate["checks"]:
     print(check["label"], check["state"])
 ```
 
+## Check the intended release in CI
+
+This example assumes a strict pipeline that needs a fresh passing fairness run and human approval. Save the `evidenceId` returned by the successful upload with the candidate build. Stop the job if the upload fails. After review, have CI compare the stored ID with the current check for that same system.
+
+```python
+import os
+from fairmind import FairMind
+
+system = os.environ["SYSTEM_ID"]
+expected = os.environ["FAIRNESS_EVIDENCE_ID"]
+with FairMind() as fm:
+    gate = fm.gate(system)
+checks = gate.get("checks", [])
+fairness = next((c for c in checks if c["key"] == "fairness"), None)
+if not expected or not fairness or fairness.get("evidenceId") != expected:
+    raise SystemExit("The gate does not reference this build's fairness result")
+if fairness.get("state") != "proven" or any(c.get("fails") or c.get("stale") for c in checks):
+    raise SystemExit("Review the failing, stale or unproven result")
+if gate.get("verdict") != "go" or gate.get("approvalStatus") != "approved":
+    raise SystemExit("A go verdict and approval are both required")
+```
+
+The release pipeline owns deployment and rollback. Run the check again immediately before deployment. A check can have strong evidence (`state=proven`) and still fail (`fails=true`). A low-risk system can therefore have a conditional verdict even with a measured failure. The example deliberately stops on that verdict. Approval status is a separate system-level decision. Keep the reviewed build and evidence identifiers in the release record.
+
 ## Methods
 
 | Method | Endpoint |

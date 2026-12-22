@@ -102,10 +102,14 @@ export default function RegisterPage() {
         <Card className="w-full max-w-lg p-8 fm-card">
           <div className="flex flex-col items-center text-center">
             <OrangeLogo size="lg" />
-            <h1 className="text-[24px] font-semibold tracking-tight mt-4">Request sent</h1>
+            <h1 className="text-[24px] font-semibold tracking-tight mt-4">Request saved for review</h1>
             <p className="text-muted-foreground mt-2">
-              We review every request. When yours is approved, an email to {form.email} will
-              let you choose a password and sign in.
+              If your work domain belongs to an existing team, its owners or admins review your request.
+              FairMind reviews requests for new workspaces. If approved, look for a sign-in email at {form.email}.
+            </p>
+            <p className="text-muted-foreground mt-2 text-sm">
+              If you need an update, contact your team admin or{' '}
+              <a className="underline" href="mailto:support@fairmind.xyz">support@fairmind.xyz</a>.
             </p>
             <a href="/login" className="mt-6 text-sm font-medium underline">Back to sign in</a>
           </div>
@@ -124,11 +128,17 @@ export default function RegisterPage() {
           </h1>
           <p className="text-muted-foreground mt-2 text-center">
             {joining
-              ? 'Create your account to accept the invitation.'
-              : 'Tell us who you are. Once approved, you own the new organization and can invite your team.'}
+              ? 'Create an account with the invited address. Already have one? Sign in below to accept the invitation.'
+              : 'Use your work email. An existing team that owns your email domain reviews your request to join. FairMind reviews new workspace requests.'}
           </p>
         </div>
 
+        {!joining && (
+          <p className="mb-4 text-sm text-muted-foreground">
+            Have an invitation? Open the link in your email to join directly. For help planning a pilot,{' '}
+            <a href="https://fairmind.xyz/request-access/" className="underline">contact FairMind</a>.
+          </p>
+        )}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="name">Full name</Label>

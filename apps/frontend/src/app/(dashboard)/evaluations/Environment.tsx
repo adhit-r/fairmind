@@ -21,6 +21,7 @@ import { FindingRetestDraft } from '@/components/workflow/FindingRetestDraft'
 import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { EnvAssessForm } from '@/astryx/EnvAssessForm'
 import { Categories } from './Categories'
+import { EnvCondition } from './EnvCondition'
 import { EnvDetail } from './EnvDetail'
 
 type Coverage = CellState | 'unknown'
@@ -45,10 +46,11 @@ const yesNo = (v: boolean | undefined) => (v == null ? 'Not recorded' : v ? 'Yes
 
 type Sys = { id: string; name: string }
 
-function SystemRow({ system, orgId, state, focused, onAssess }: { system: Sys; orgId: string | undefined; state: Coverage; focused: boolean; onAssess: (s: Sys) => void }) {
-  const { latest, history, loading, error, reload } = useEnvAssessments(orgId, system.id)
+function SystemRow({ system, orgId, state, focused, onAssess, onSaved }: { onSaved: () => void; system: Sys; orgId: string | undefined; state: Coverage; focused: boolean; onAssess: (s: Sys) => void }) {
+  const { latest, history, gate, loading, error, reload } = useEnvAssessments(orgId, system.id)
   const [exporting, setExporting] = useState<string | null>(null)
   const s = STATE[state] ?? STATE.unknown
+  const liveCondition = gate && latest?.assessment && latest.recommendation === 'conditional_go' && gate.assessmentId === latest.assessmentId
   const tier = latest?.impactTier ?? latest?.riskTier ?? null
 
   const exportIt = async () => {
@@ -84,10 +86,10 @@ function SystemRow({ system, orgId, state, focused, onAssess }: { system: Sys; o
               Confidence <b>{words(latest.confidenceBand)}</b>
             </span>
             <span>
-              Needs a plan to reduce impact <b>{yesNo(latest.result?.requires_mitigation)}</b>
+              Conditional result <b>{yesNo(latest.result?.requires_mitigation)}</b>
             </span>
             <span>
-              Blocks approval <b>{yesNo(latest.result?.approval_blocking)}</b>
+              Blocks approval <b>{state === 'excluded' ? 'Outside release gate' : yesNo(gate?.blocked)}</b>
             </span>
             <span>
               Version <b>{latest.version}</b>, {day(latest.createdAt)}
@@ -99,12 +101,16 @@ function SystemRow({ system, orgId, state, focused, onAssess }: { system: Sys; o
       </div>
       <div className="fm-env-acts">
         <Button label="Start an assessment" size="sm" variant="secondary" onClick={() => onAssess(system)} />
+        {!focused && gate?.code === 'environmental_mitigation_required' && <Button label="Resolve condition" size="sm" href={`/evaluations?category=environment&system=${encodeURIComponent(system.id)}`} />}
         {latest && <Button label="Export for CSRD" size="sm" variant="ghost" onClick={() => void exportIt()} />}
       </div>
       {exporting && <div className="fm-env-detail"><Banner status="error" title="The export failed" description={exporting} /></div>}
       {focused && latest && (
         <div className="fm-env-detail">
-          <EnvDetail latest={latest} />
+          {liveCondition && gate && orgId && (
+            <EnvCondition key={latest.assessmentId} latest={latest} gate={gate} orgId={orgId} systemId={system.id} onSaved={onSaved} />
+          )}
+          <EnvDetail latest={latest} hasLiveCondition={Boolean(liveCondition && orgId)} />
         </div>
       )}
       {focused && history.length > 0 && (
@@ -238,7 +244,7 @@ export function Environment() {
             Energy and carbon for active registered AI systems, scored into an impact tier with a stated confidence. {focus && <Link href="/evaluations?category=environment">Show every system</Link>}
           </Text>
         </VStack>
-        <Categories current="environment" />
+        <Categories current="environment" systemId={focus} />
 
         {rows.length > 0 && rows.every((row) => row.state === 'excluded') && (
           <Banner
@@ -300,7 +306,7 @@ export function Environment() {
                   </Heading>
                   <ul className="fm-env-list">
                     {rows.map((r) => (
-                      <SystemRow key={`${r.system.id}-${saved}`} system={r.system} orgId={orgId} state={r.state} focused={Boolean(focus)} onAssess={setAssessing} />
+                      <SystemRow key={`${r.system.id}-${saved}`} system={r.system} orgId={orgId} state={r.state} focused={Boolean(focus)} onAssess={setAssessing} onSaved={() => { setSaved((n) => n + 1); gates.reload() }} />
                     ))}
                   </ul>
                 </VStack>

@@ -103,7 +103,7 @@ class CacheManager:
             return self._deserialize_value(value)
             
         except Exception as e:
-            logger.error(f"Cache get error for key {key}: {e}")
+            logger.error(f"Cache get error: {e}")
             return None
     
     async def set(
@@ -148,7 +148,7 @@ class CacheManager:
             return bool(result)
             
         except Exception as e:
-            logger.error(f"Cache delete error for key {key}: {e}")
+            logger.error(f"Cache delete error: {e}")
             return False
     
     async def exists(self, key: str) -> bool:
@@ -162,7 +162,7 @@ class CacheManager:
             return bool(result)
             
         except Exception as e:
-            logger.error(f"Cache exists error for key {key}: {e}")
+            logger.error(f"Cache exists error: {e}")
             return False
     
     async def increment(self, key: str, amount: int = 1) -> Optional[int]:
@@ -176,7 +176,7 @@ class CacheManager:
             return result
             
         except Exception as e:
-            logger.error(f"Cache increment error for key {key}: {e}")
+            logger.error(f"Cache increment error: {e}")
             return None
     
     async def expire(self, key: str, ttl: int) -> bool:
@@ -190,7 +190,7 @@ class CacheManager:
             return bool(result)
             
         except Exception as e:
-            logger.error(f"Cache expire error for key {key}: {e}")
+            logger.error(f"Cache expire error: {e}")
             return False
     
     async def get_many(self, keys: List[str]) -> Dict[str, Any]:
@@ -250,7 +250,7 @@ class CacheManager:
             return 0
             
         except Exception as e:
-            logger.error(f"Cache delete_pattern error for pattern {pattern}: {e}")
+            logger.error(f"Cache delete_pattern error: {e}")
             return 0
     
     async def health_check(self) -> bool:

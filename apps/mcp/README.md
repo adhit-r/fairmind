@@ -30,6 +30,10 @@ An MCP server that lets a coding agent ask FairMind whether an AI system may shi
 
 Each tool returns a compact text summary and the full API response as structured content. `run_evaluation` waits for behaviour tests, which run as background jobs and can take minutes. The evaluation tools act in the key's first organisation; set `FAIRMIND_ORG_ID` to pick another. API failures come back as tool errors carrying the HTTP status and the server's message. `attest_check` writes manual evidence, and `record_finding` writes a finding, so the tools tell the agent to use only statements and observations that are real.
 
+## Read a release decision
+
+Call `release_gate` with the registered `system_id`. Compare the structured result's `checks[].evidenceId` with the recorded upload, and inspect `fails` and `stale` even on a proven check. For example, a low-risk system may return `conditional_go`, a failed fairness check and `approvalStatus=not_requested` together. A pipeline requiring a passing result and human approval should stop there. See the [worked SDK example](../sdk/README.md#check-the-intended-release-in-ci) for that policy. Approval, deployment and rollback remain separate operations.
+
 ## Install
 
 ```bash

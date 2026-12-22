@@ -14,17 +14,25 @@ description: Build a hashed pack of evidence and decisions, share a read-only li
 
 Open **Audits** in **Records**. Select **Auditor packs** for external review or **Internal audit** for work your own team runs.
 
-A pack is a frozen snapshot for an auditor: the evidence, release decisions and framework coverage for the systems and frameworks you choose, with a hash that shows it was not changed. How packs work, and what verifying one proves, is in [Inspection packs](../../journeys/inspection-packs.mdx).
+A pack freezes evidence, release decisions and framework coverage for an auditor. See [Inspection packs](/docs/journeys/inspection-packs) to review remediation and check the file’s integrity.
 
 The heading counts your packs and how many are currently shared. A pack is a snapshot, so evidence added later is not in it. Build a new one to capture it.
+
+## Choose the right scope
+
+To share a specific approved report, open its version in **Records › Reports** and choose **Send as auditor pack**. The link contains the report as approved, including its UTC period, mapped evidence, findings, reviewer note and original report hash. New evidence and organisation-wide records stay outside this snapshot. **Manage auditor link** lets you replace or revoke an existing link. The address appears once and expires after 30 days.
+
+For a standalone pack, the selected frameworks filter the clause map. The pack also includes the selected systems’ evidence and decision notes, organisation attestations, completed workflows, policies and the organisation ledger. Preview these records before sharing. Published Policy Centre versions include acknowledgement counts and the latest rule outcomes for each selected system on the published version. Changes still in draft are excluded. Older packs keep the contents they had when built.
+
+Where supported, standalone packs automatically include Plan tasks and findings linked to violations on the selected systems. **Review verification notes before sharing.** Anyone with the link can download the full notes, reviewer IDs, verification times and retest evidence IDs recorded in the pack.
 
 ## How to use it
 
 1. Choose **Build a pack**.
 2. Enter a **Title**, tick one or more **Frameworks** and one or more **AI systems**. **Build pack** stays disabled until all three are filled. If no system is registered, the dialog tells you to register one first.
-3. On a pack card, choose **Open** to see its contents.
-4. Choose **Share a link**. A **Read-only link** dialog shows the address once. Use **Copy link** now: it cannot be read again. Anyone holding it can read the pack until it expires or you stop sharing.
-5. Choose **Stop sharing** to end access. The button appears only while a link is live.
+3. Choose **Preview as auditor** on the pack card. Expand **Full record**, then **Remediation** under each system where present. Previewing creates no link.
+4. Choose **Review and share**. Check the scope, dates and policy versions against the auditor’s request, then choose **Create auditor link**. Use **Copy** while the address is visible. The link expires after 30 days.
+5. Choose **Revoke link** on the pack or **Stop sharing** in the list to end access. **Replace auditor link** immediately disables the previous address.
 6. Choose **Download** to save the pack as a file.
 7. Choose **How to verify a pack** to see the offline check. It recomputes the pack hash and each evidence chain without calling FairMind, and reports anything that changed or went missing.
 

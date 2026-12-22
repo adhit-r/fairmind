@@ -17,7 +17,7 @@ import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { Button as Pill } from '@/components/ui/button'
 import { SourceMark, where } from '@/astryx/DiscoveryParts'
 import { CandidatePanel, WaitingList } from '@/astryx/DiscoveryReview'
-import { useCandidates, type Candidate } from '@/astryx/data/review'
+import { useCandidates, waitingHref, type Candidate } from '@/astryx/data/review'
 import { DiscoveryFlow } from '@/astryx/DiscoveryFlow'
 import { FoundList, SHOWS, type Show } from '@/astryx/FoundList'
 import {
@@ -29,6 +29,8 @@ import {
   SOURCE_LABEL,
   ago,
   healthOf,
+  lastImport,
+  sourceMethod,
   until,
   useDiscovery,
   type Health,
@@ -56,6 +58,8 @@ function useNow(ms: number) {
 /* ------------------------------------------------------------------ Overview */
 
 function Areas({ d, lane, onLane }: { d: D; lane: LaneKey | null; onLane: (l: LaneKey | null) => void }) {
+  const now = useNow(30_000)
+  const live = d.integrations.filter((i) => healthOf(i, now) === 'live')
   return (
     <section className="fm-card" aria-labelledby="areas-title">
       <VStack gap={3}>
@@ -64,19 +68,19 @@ function Areas({ d, lane, onLane }: { d: D; lane: LaneKey | null; onLane: (l: La
             Where AI can show up
           </Heading>
           <Text color="secondary" size="sm">
-            Solid: watched · Dashed: not watched
+            Solid areas have a successful scheduled read. Dashed areas have no current scheduled coverage.
           </Text>
         </HStack>
         <div className="dv-lanes">
           {LANES.map((l) => {
             const kinds = KINDS.filter((k) => SOURCES[k].lane === l.key)
-            const connected = new Set(d.integrations.filter((i) => SOURCES[i.kind]?.lane === l.key).map((i) => i.kind))
+            const connected = new Set(live.filter((i) => SOURCES[i.kind]?.lane === l.key).map((i) => i.kind))
             // MCP servers also come from MCP configs in GitHub repos.
             const found =
               l.key === 'mcp'
                 ? d.discovered.filter((a) => a.kind === 'mcp_server').length
                 : d.discovered.filter((a) => laneOf(a.source) === l.key && a.kind !== 'mcp_server').length
-            const watched = connected.size > 0 || (l.key === 'mcp' && d.integrations.some((i) => i.kind === 'github'))
+            const watched = connected.size > 0 || (l.key === 'mcp' && live.some((i) => i.kind === 'github'))
             return (
               <button
                 key={l.key}
@@ -155,10 +159,11 @@ function RunStrip({ runs }: { runs: IntegrationRun[] }) {
 
 function lastChange(i: Integration): { text: string; err?: boolean } | null {
   const r = i.recentRuns?.[0]
+  if (i.lastSync?.error) return { text: i.lastSync.error, err: true }
   if (!r) return null
   if (r.status === 'failed') return { text: r.error ?? 'The last read failed', err: true }
   if (r.created) return { text: `${r.created} new: ${r.newNames.slice(0, 3).join(', ')}${r.created > 3 ? ', and more' : ''}` }
-  return { text: `No change · ${r.found ?? 0} known` }
+  return null
 }
 
 /** How much of the account the last read covered: a GitHub read only reports repos with AI in them. */
@@ -176,7 +181,7 @@ function LastFound({ i }: { i: Integration }) {
   const title = (key: string) => i.steps?.find((s) => s.key === key)?.title ?? key
   return (
     <details className="meta">
-      <summary>What the last read found</summary>
+      <summary>What the last successful import found</summary>
       <ul style={{ margin: '4px 0 0', paddingLeft: 16 }}>
         {run.steps.map((st) => (
           <li key={st.key}>
@@ -215,10 +220,10 @@ function Sources({ d, busyId, run, onUpload }: { d: D; busyId: string | null; ru
       <VStack gap={2}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <Heading level={2} id="src-title">
-            Connected sources
+            Configured sources
           </Heading>
           <div className="dv-summary">
-            {(['live', 'failing', 'overdue', 'manual', 'waiting', 'upload'] as Health[])
+            {(Object.keys(HEALTH_LABEL) as Health[])
               .filter((h) => count(h) > 0)
               .map((h) => (
                 <span key={h} className="dv-pill">
@@ -232,6 +237,9 @@ function Sources({ d, busyId, run, onUpload }: { d: D; busyId: string | null; ru
         {d.integrations.map((i, idx) => {
           const h = health[idx]
           const change = lastChange(i)
+          const imported = lastImport(i)
+          const spec = SOURCES[i.kind]
+          const syncable = spec && !spec.managedIn && !spec.described && i.kind !== 'proxy_logs'
           return (
             <div key={i.id} className="dv-src">
               <HStack gap={3} vAlign="start">
@@ -239,6 +247,7 @@ function Sources({ d, busyId, run, onUpload }: { d: D; busyId: string | null; ru
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600 }}>{i.name}</div>
                   <div className="meta">{where(i)}</div>
+                  <div className="meta">{sourceMethod(i.kind)}</div>
                   {change && <div className={`dv-change${change.err ? ' err' : ''}`}>{change.text}</div>}
                   {coverage(i) && <div className="meta">{coverage(i)}</div>}
                   <LastFound i={i} />
@@ -249,12 +258,18 @@ function Sources({ d, busyId, run, onUpload }: { d: D; busyId: string | null; ru
                   <i className={`dv-dot ${h}`} />
                   <b>{HEALTH_LABEL[h]}</b>
                 </div>
-                <div>Last fetched {ago(i.lastSyncedAt, now)}</div>
-                <div>{i.kind === 'proxy_logs' ? (i.lastSyncedAt ? 'Upload a newer export to read again' : 'Upload an export to read it') : i.scheduleMinutes ? `Next read ${until(i.nextSyncAt, now)}` : 'Reads only when you sync'}</div>
+                {imported ? (
+                  <>
+                    <div title={imported.at}>Last successful import {ago(imported.at, now)}</div>
+                    <div>{imported.found == null ? 'Object count unavailable' : `${imported.found} object${imported.found === 1 ? '' : 's'} observed`}</div>
+                  </>
+                ) : <div>No successful import yet</div>}
+                {i.kind === 'proxy_logs' && <div>{imported ? 'Upload a newer export to read again' : 'Upload an export to read it'}</div>}
+                {syncable && <div>{i.scheduleMinutes ? `Next read ${until(i.nextSyncAt, now)}` : 'Reads only when you sync'}</div>}
               </div>
               <VStack gap={2}>
                 <RunStrip runs={i.recentRuns ?? []} />
-                {i.kind !== 'proxy_logs' && (
+                {syncable && (
                   <Selector
                     label={`How often to read ${i.name}`}
                     isLabelHidden
@@ -268,10 +283,10 @@ function Sources({ d, busyId, run, onUpload }: { d: D; busyId: string | null; ru
               <HStack gap={2}>
                 {i.kind === 'proxy_logs' ? (
                   <Button size="sm" variant="secondary" label={busyId === i.id ? 'Reading' : 'Upload logs'} isDisabled={busyId !== null} onClick={() => onUpload(i.id)} />
-                ) : (
-                  <Button size="sm" variant="secondary" label={busyId === i.id ? 'Reading' : 'Sync now'} isDisabled={busyId !== null} onClick={() => run(i.id, async () => void (await d.sync(i.id)))} />
-                )}
-                <Button size="sm" variant="ghost" label="Edit" href={SOURCES[i.kind]?.managedIn?.href ?? `/discovery/connect?edit=${encodeURIComponent(i.id)}`} />
+                ) : syncable ? (
+                  <Button size="sm" variant="secondary" label={busyId === i.id ? 'Reading' : 'Test and sync'} isDisabled={busyId !== null} onClick={() => run(i.id, async () => void (await d.sync(i.id)))} />
+                ) : null}
+                {spec && <Button size="sm" variant="ghost" label={spec.managedIn ? 'Manage' : 'Edit'} href={spec.managedIn?.href ?? `/discovery/connect?edit=${encodeURIComponent(i.id)}`} />}
                 <Button size="sm" variant="ghost" label="Remove" isDisabled={busyId !== null} onClick={() => confirmRemove(d, i) && run(i.id, () => d.remove(i.id))} />
               </HStack>
             </div>
@@ -326,13 +341,6 @@ function QueueSourceSummary({ groups, total, source, onSource }: {
       </footer>
     </section>
   )
-}
-
-function waitingHref(source: string | null, candidate?: string) {
-  const query = new URLSearchParams({ view: 'found', show: 'waiting' })
-  if (candidate) query.set('c', candidate)
-  if (source) query.set('source', source)
-  return `/discovery?${query}`
 }
 
 function DiscoveryView() {

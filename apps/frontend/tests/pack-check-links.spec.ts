@@ -15,7 +15,7 @@ const checkUrl = `/compliance/evaluations/${second.id}`
 const scope = '?system=sys-b'
 const journeyUrl = '/compliance/journeys/ISO42001'
 
-async function fixtures(page: Page) {
+async function fixtures(page: Page, externalWrite = false) {
   await installGridFixtures(page, {
     framework: { key: 'ISO42001', name: 'ISO 42001' },
     systems: [{ id: 'sys-a', name: 'Grid system A', riskTier: 'low' }, { id: 'sys-b', name: 'Grid system B', riskTier: 'high' }],
@@ -31,7 +31,7 @@ async function fixtures(page: Page) {
     if (!path) return json([{ ...pack, patterns: [pattern] }])
     if (path === `/library/${pack.id}`) return json({ ...pack, patterns: [pattern], frameworks: [{ key: 'ISO42001', name: 'ISO 42001', touched: 1, covered: 0 }] })
     if (path === `/workflows/${workflow.id}`) return json({
-      ...workflow, pack, installed: true, pattern, version: '2.3', mappings: [], triggers: [], steps: [], evaluations: checks,
+      ...workflow, pack, installed: true, externalWrite, pattern, version: '2.3', mappings: [], triggers: [], steps: [], evaluations: checks,
       latestRun: system === 'sys-b' ? null : { id: 'other-system-run', status: 'waiting' },
     })
     if (path === '/journeys/ISO42001') return json({
@@ -79,7 +79,8 @@ test('a pack and its workflow open the named check on the originating system acr
     const link = page.getByRole('link', { name: second.name, exact: true })
     await expect(link).toHaveAttribute('href', checkUrl + scope)
     await link.click()
-    await expect(page).toHaveURL(checkUrl + scope)
+    // The first navigation compiles the evaluation route on the development server.
+    await expect(page).toHaveURL(checkUrl + scope, { timeout: 15_000 })
     await expect(page.getByRole('heading', { name: second.name, exact: true })).toBeVisible()
     await expect(page.getByText('Licence evidence for system B.', { exact: true })).toBeVisible()
     await expect(page.getByRole('link', { name: /Back to Grid system B$/ })).toHaveAttribute('href', '/systems/sys-b')
@@ -105,6 +106,17 @@ test('a pack and its workflow open the named check on the originating system acr
   await expect(page).toHaveURL(/[?&]pillar=GOVERN/)
   await expect(page.getByRole('combobox', { name: 'Pillar' })).toContainText('Govern')
 })
+
+for (const externalWrite of [true, false]) {
+  test(`workflow explains external actions when externalWrite is ${externalWrite}`, async ({ page }) => {
+    await fixtures(page, externalWrite)
+    await page.goto(workflowUrl + scope)
+    const explanation = externalWrite
+      ? 'Proposals only. Complete the action in the external system.'
+      : 'No external writes run automatically.'
+    await expect(page.getByText(explanation, { exact: true })).toBeVisible()
+  })
+}
 
 test('an organisation pack keeps the named check without choosing the first system', async ({ page }) => {
   await fixtures(page)

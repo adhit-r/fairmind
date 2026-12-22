@@ -1,6 +1,8 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import Link from 'next/link'
+import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import type { AttributeConfirmation, CsvInspection, FairnessMapping, FairnessRunResult } from '@/lib/api/hooks/useSystemFile'
 import { Pill } from '@/components/packs/parts'
 import { cn } from '@/lib/utils'
@@ -106,6 +108,23 @@ export function resultHeadline(result: FairnessRunResult['result']): { pass: boo
   return { pass: true, text: `All checks pass; ${caveats.length === 1 ? 'one value is' : `${caveats.length} values are`} outside thresholds but not statistically significant`, caveats }
 }
 
+/** Keep the inspected file count separate from the number the service actually measured. */
+export function measurementBasis(result: FairnessRunResult['result'], inspected?: number) {
+  const fields = [`${result.rows.toLocaleString()} rows measured`]
+  if (inspected !== undefined) {
+    fields.unshift(`${inspected.toLocaleString()} rows inspected`)
+    if (inspected >= result.rows) fields.push(`${(inspected - result.rows).toLocaleString()} rows excluded`)
+  }
+  const m = result.mapping
+  if (m) {
+    fields.push(`Outcome ${m.outcome}`)
+    if (m.prediction) fields.push(`Prediction ${m.prediction}`)
+    if (m.score) fields.push(`Score ${m.score}`)
+    if (m.favorable_label != null) fields.push(`Favourable label ${m.favorable_label}`)
+  }
+  return fields.join(' · ')
+}
+
 /** Where the pre-ticked attributes came from. Reuse from an unconfirmed run never claims a person confirmed it. */
 export function sourceLine(i: Pick<CsvInspection, 'attributeSource' | 'confirmedBy' | 'confirmedAt' | 'previousRunUnconfirmed'>): string {
   if (i.attributeSource === 'none') return 'No column looks like a protected attribute. Choose them.'
@@ -206,6 +225,7 @@ export function FairnessRunPanel({
 
   const canRun = Boolean(file && state?.ready)
   const headline = result && resultHeadline(result.result)
+  const gateCheck = result?.gate.checks.find((c) => c.key === 'fairness')
 
   return (
     <div id="first-verdict" className="grid gap-3 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4 sm:col-span-2 xl:col-span-3">
@@ -307,7 +327,7 @@ export function FairnessRunPanel({
                           {binning ? (
                             <>
                               {c.attribute.basis ? `${c.attribute.basis}, but it has` : 'It looks protected but has'} too many values to group. Bin it into bands before upload.{' '}
-                              <Pill tone="info">Automatic banding: coming soon</Pill>
+                              <Pill tone="info">Manual banding required</Pill>
                             </>
                           ) : (
                             c.attribute.basis ??
@@ -371,10 +391,16 @@ export function FairnessRunPanel({
       {result && headline && (
         <div className="grid gap-3">
           <div className="text-[13px]">
-            <span className={cn('font-semibold', headline.pass ? 'text-[#1f7a4d]' : 'text-[#b4232c]')}>{headline.text}</span>
-            <span className="text-[var(--fm-ink2)]">
-              {' '}· {result.result.rows.toLocaleString()} rows · evidence confidence {result.result.evidence_confidence.toFixed(2)} (measured) · saved as evidence · attributes confirmed by you
-            </span>
+            <div className="font-semibold">Measured from CSV · evidence confidence {result.result.evidence_confidence.toFixed(2)}</div>
+            <p>{measurementBasis(result.result, inspection?.rows)}</p>
+            <p>{result.confirmation?.confirmed ? 'Protected attributes confirmed' : 'Attribute confirmation unavailable'}
+              {result.systemId && <> · <Link className="underline" href={evidenceRecordHref(result.systemId, result.evidenceId)}>Open saved evidence</Link></>}
+            </p>
+            <p className="mt-2">Statistical checks · <span className={cn('font-semibold', headline.pass ? 'text-[#1f7a4d]' : 'text-[#b4232c]')}>{headline.text}</span></p>
+            {gateCheck && (
+              <p>Fairness release check · <strong>{gateCheck.fails ? 'Failed' : gateCheck.state}</strong>. The gate uses point estimates and group sizes. Other recorded failures can still block release.</p>
+            )}
+            {removed.length > 0 && <p>Excluded attributes · {listText(removed)}. {removalReason.trim()}</p>}
           </div>
           {headline.caveats.length > 0 && (
             <ul className="grid gap-0.5 text-[12.5px] text-[var(--fm-ink2)]">
@@ -428,7 +454,7 @@ export function FairnessRunPanel({
             </table>
           </div>
           <div className="text-[11.5px] text-[var(--fm-ink3)]">
-            Thresholds: impact ratio at or above {result.result.thresholds.disparate_impact_ratio} (four-fifths rule), gaps at or below {result.result.thresholds.gap}. A check fails only when its value crosses the threshold and the difference is statistically significant: permutation p-value below {result.result.thresholds.alpha.toPrecision(2)}, Bonferroni-adjusted for {result.result.thresholds.tests} tests. Intervals are 95% bootstrap.
+            Statistical checks use an impact ratio of at least {result.result.thresholds.disparate_impact_ratio} and gaps of at most {result.result.thresholds.gap}. A statistical check fails when a value crosses its threshold and the permutation p-value is below {result.result.thresholds.alpha.toPrecision(2)}, adjusted for {result.result.thresholds.tests} tests. Intervals are 95% bootstrap.
           </div>
           <VerdictExplainer gate={result.gate} compact onOpen={onDecide} decideLabel={decideLabel} />
           <div>

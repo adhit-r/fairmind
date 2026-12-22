@@ -6,6 +6,9 @@
 import { z } from 'zod'
 
 import { API_ENDPOINTS } from './endpoints'
+import { SESSION_CLEARED_EVENT } from '../session-state'
+
+export const ORGANIZATION_UNAVAILABLE = 'fairmind:organization-unavailable'
 
 /** Set while the browser is signed in to the public read-only demo; cleared with the session. */
 export const DEMO_FLAG = 'fm_demo'
@@ -268,7 +271,8 @@ export class ApiClient {
   private baseUrl: string
   private accessToken: string | null = null
   private refreshToken: string | null = null
-  private refreshPromise: Promise<boolean> | null = null
+  private refreshOrgId?: string
+  private refreshPromise: { orgId?: string, promise: Promise<boolean> } | null = null
   private sessionEpoch = 0
 
   constructor(baseUrl?: string) {
@@ -277,6 +281,8 @@ export class ApiClient {
 
   setAccessToken(token: string | null) {
     if (this.accessToken !== token) {
+      this.refreshOrgId = undefined
+      if (typeof window !== 'undefined') window.localStorage.removeItem('selected_org_id')
       this.sessionEpoch += 1
       this.refreshPromise = null
       this.clearCache()
@@ -299,6 +305,7 @@ export class ApiClient {
     const accessToken = window.localStorage.getItem('access_token')
     const refreshToken = window.localStorage.getItem('refresh_token')
     if (this.accessToken !== accessToken || this.refreshToken !== refreshToken) {
+      this.refreshOrgId = undefined
       this.sessionEpoch += 1
       this.refreshPromise = null
       this.clearCache()
@@ -314,12 +321,14 @@ export class ApiClient {
   clearSession() {
     this.sessionEpoch += 1
     this.accessToken = null
+    this.refreshOrgId = undefined
     this.refreshToken = null
     this.refreshPromise = null
     this.clearCache()
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem('access_token')
       window.localStorage.removeItem('refresh_token')
+      window.localStorage.removeItem('selected_org_id')
       window.localStorage.removeItem(DEMO_FLAG)
     }
   }
@@ -332,67 +341,94 @@ export class ApiClient {
     return this.refreshAccessToken()
   }
 
-  private async refreshAccessToken(): Promise<boolean> {
-    // Browsers hold the refresh token in the HttpOnly fm_refresh cookie, sent with
-    // this request; a token in memory (older sessions) still works.
-    const refreshToken = this.refreshToken
+  /** Only the server's /organizations response confirms a session's scope. */
+  async selectOrganization(orgId: string, activeOrgId?: string): Promise<boolean> {
+    if (!this.refreshPromise) {
+      // A newly invited user may still have an unscoped access token. Keep
+      // the chosen membership for renewal so a retry won't use the default.
+      this.refreshOrgId = activeOrgId || orgId
+      if (!activeOrgId || orgId === activeOrgId) return true
+    }
+    return this.refreshAccessToken(orgId)
+  }
 
-    if (this.refreshPromise) {
-      return this.refreshPromise
+  private async refreshAccessToken(orgId = this.refreshOrgId): Promise<boolean> {
+    const refreshEpoch = this.sessionEpoch
+    // A rotating refresh token can only be used once. Share an existing refresh
+    // for this org, but wait for a different one before requesting a switch.
+    while (this.refreshPromise) {
+      const pending = this.refreshPromise
+      if (pending.orgId === orgId) return pending.promise
+      await pending.promise
+      if (this.sessionEpoch !== refreshEpoch) return false
     }
 
-    const refreshEpoch = this.sessionEpoch
-    const refreshPromise = (async () => {
-      try {
-        const response = await fetch(`${this.baseUrl}${API_ENDPOINTS.auth.refresh}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
-          credentials: 'include',
-        })
+    const pending = { orgId, promise: this.rotateAccessToken(orgId, refreshEpoch) }
+    this.refreshPromise = pending
+    try {
+      return await pending.promise
+    } finally {
+      if (this.refreshPromise === pending) this.refreshPromise = null
+    }
+  }
 
-        if (!response.ok) {
-          if (this.sessionEpoch === refreshEpoch) this.clearSession()
-          return false
-        }
+  private async rotateAccessToken(orgId: string | undefined, refreshEpoch: number): Promise<boolean> {
+    const refreshToken = this.refreshToken
+    const switching = orgId !== this.refreshOrgId
+    try {
+      const response = await fetch(`${this.baseUrl}${API_ENDPOINTS.auth.refresh}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken || undefined, org_id: orgId }),
+        credentials: 'include',
+      })
 
-        const payload = await response.json()
-        const nextToken = payload.access_token
-        if (!nextToken) {
-          if (this.sessionEpoch === refreshEpoch) this.clearSession()
-          return false
+      if (!response.ok) {
+        if (this.sessionEpoch !== refreshEpoch) return false
+        if (response.status === 401) {
+          this.clearSession()
+          if (typeof window !== 'undefined') window.dispatchEvent?.(new Event(SESSION_CLEARED_EVENT))
+        } else if (response.status === 403 && orgId && !switching) {
+          // The current membership ended. Prevent stale requests from replaying
+          // in a different organisation. The account can still refresh on reload.
+          this.sessionEpoch += 1
+          this.clearCache()
+          if (typeof window !== 'undefined') {
+            if (window.localStorage.getItem('selected_org_id') === orgId) window.localStorage.removeItem('selected_org_id')
+            window.dispatchEvent?.(new Event(ORGANIZATION_UNAVAILABLE))
+          }
         }
-
-        if (this.sessionEpoch !== refreshEpoch || this.refreshToken !== refreshToken) {
-          return false
-        }
-
-        this.accessToken = nextToken
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem('access_token', nextToken)
-        }
-        // Refresh tokens rotate: the one just sent is spent. The HttpOnly cookie
-        // carries the new one; a session that still held a token in the page (from
-        // before the cookie) keeps the new one in memory, never in localStorage.
-        if (payload.refresh_token && this.refreshToken) {
-          this.refreshToken = payload.refresh_token
-          if (typeof window !== 'undefined') window.localStorage.removeItem('refresh_token')
-        }
-        return true
-      } catch {
-        if (this.sessionEpoch === refreshEpoch) this.clearSession()
         return false
-      } finally {
-        if (this.sessionEpoch === refreshEpoch) {
-          this.refreshPromise = null
-        }
       }
-    })()
 
-    this.refreshPromise = refreshPromise
-    return refreshPromise
+      const payload = await response.json()
+      if (this.sessionEpoch !== refreshEpoch || this.refreshToken !== refreshToken) return false
+      if (typeof payload.access_token !== 'string' || !payload.access_token) {
+        if (!switching) this.clearSession()
+        return false
+      }
+
+      if (switching) {
+        // Old requests must not populate the cache or retry under a new org.
+        this.sessionEpoch += 1
+        this.clearCache()
+        this.refreshOrgId = orgId
+      }
+      this.accessToken = payload.access_token
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('access_token', payload.access_token)
+      }
+      // The HttpOnly cookie carries the rotated token. Older page-held sessions
+      // keep its replacement in memory only.
+      if (payload.refresh_token && this.refreshToken) {
+        this.refreshToken = payload.refresh_token
+        if (typeof window !== 'undefined') window.localStorage.removeItem('refresh_token')
+      }
+      return true
+    } catch {
+      if (this.sessionEpoch === refreshEpoch && !switching) this.clearSession()
+      return false
+    }
   }
 
   private async request<T>(
@@ -513,11 +549,10 @@ export class ApiClient {
           return decodeFailure(errorData, apiError) as ApiResponse<T>
         }
 
-        if (responseType === 'blob') return { success: true, data: (await response.blob()) as T }
         // No body (204, or an empty 200): parsing it would throw, and the catch below would retry a DELETE that already succeeded.
-        if (response.status === 204 || response.headers?.get?.('content-length') === '0') return { success: true, data: undefined as T }
+        if (responseType !== 'blob' && (response.status === 204 || response.headers?.get?.('content-length') === '0')) return { success: true, data: undefined as T }
 
-        const jsonData = await response.json()
+        const jsonData = responseType === 'blob' ? await response.blob() : await response.json()
 
         if (this.sessionEpoch !== requestEpoch) {
           return {
@@ -531,6 +566,8 @@ export class ApiClient {
             },
           }
         }
+
+        if (responseType === 'blob') return { success: true, data: jsonData as T }
 
         // Cache successful response
         if (useCache && cacheKey) {

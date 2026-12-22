@@ -3,7 +3,7 @@
 @media (max-width: 1100px) { .fm-ev-split.has-panel { grid-template-columns: minmax(0, 1fr); } }
 .fm-ev-filters { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; }
 .fm-ev-search { flex: 1 1 240px; max-width: 360px; }
-.fm-ev-wrap { overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-container); background: var(--color-background-card); }
+.fm-ev-wrap { container-type: inline-size; overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-container); background: var(--color-background-card); }
 .fm-ev-table { width: 100%; min-width: 860px; border-collapse: collapse; font-size: 13px; color: var(--color-text-primary); }
 .fm-ev-table th { text-align: left; font-weight: 500; font-size: 12px; color: var(--color-text-secondary); padding: 8px 12px; border-bottom: 1px solid var(--color-border); }
 .fm-ev-table td { padding: 10px 12px; border-bottom: 1px solid var(--color-border); vertical-align: top; }
@@ -22,6 +22,22 @@
 .fm-ev-sys:first-child { border-top: 0; }
 .fm-ev-sys-top { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .fm-ev-sys a { color: var(--color-text-primary); font-weight: 500; }
+
+/* Keep results and method visible. The panel retains the full measurement and threshold. */
+@container (max-width: 859px) {
+  .fm-ev-table { min-width: 0; }
+  .fm-ev-table tr:not(.fm-ev-group) > :is(:nth-child(2), :nth-child(3)) { display: none; }
+  .fm-ev-table .fm-ev-group button { flex-wrap: wrap; }
+}
+@container (max-width: 520px) {
+  .fm-ev-table thead { position: absolute; clip-path: inset(50%); }
+  .fm-ev-table :is(tbody, .fm-ev-group, .fm-ev-group td) { display: block; }
+  .fm-ev-table tr.fm-ev-row { display: grid; grid-template-columns: minmax(0,1fr) auto; border-bottom: 1px solid var(--color-border); }
+  .fm-ev-table tr.fm-ev-row td { border: 0; }
+  .fm-ev-table tr.fm-ev-row td:nth-child(4) { grid-column: 1 / -1; padding-top: 0; }
+  .fm-ev-table tr.fm-ev-row td:last-child { grid-area: 1 / 2; }
+  .fm-ev-table .fm-ev-name { overflow-wrap: anywhere; }
+}
 
 /* Run page: system bar, how it runs, probes, files, side column */
 .fm-ev-run { display: flex; flex-direction: column; gap: 18px; }
@@ -128,6 +144,7 @@
 .fm-ev-legend strong { font-weight: 700; }
 .fm-ev-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .fm-ev-legend .fm-ev-end { margin-left: auto; }
+.b-derived { background: var(--color-info); }
 .b-ready { background: var(--color-success); }
 .b-file { background: var(--color-border-emphasized); }
 .b-setup { background: var(--color-warning-muted); }

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { CsvInspection, MonitoringMapping, MonitoringRunResult } from '@/lib/api/hooks/useSystemFile'
+import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { cn } from '@/lib/utils'
 
 const field = 'h-9 w-full rounded-[10px] border border-[rgba(21,23,26,.14)] bg-white px-2.5 text-[13px] outline-none focus:border-[var(--fm-ink)]'
@@ -61,6 +62,9 @@ export function MonitoringRunPanel({
   }
 
   const canRun = Boolean(file && (mapping.prediction || mapping.score) && mapping.attributes.length > 0)
+  const receipt = result?.gate?.monitoringSnapshot
+  const comparison = receipt && receipt.evidenceId === result?.evidenceId ? receipt.comparisonStatus : undefined
+  const nextStep = snapshotNextStep(comparison)
 
   return (
     <div className="grid min-w-0 gap-3 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4 sm:col-span-2 xl:col-span-3">
@@ -69,7 +73,7 @@ export function MonitoringRunPanel({
           <div className="text-[13.5px] font-semibold">Monitoring snapshot from production decisions</div>
           <div className="text-[12px] text-[var(--fm-ink2)]">
             A CSV of recent decisions with the model&apos;s prediction or score and the protected attributes.{' '}
-            {hasBaseline ? 'Compared against the latest fairness run.' : 'Run a fairness test first to have a baseline for drift; without one only current rates are measured.'}
+            {hasBaseline ? 'Include all attributes and groups from the latest fairness test. Predictions use that test’s favorable label.' : 'Run a fairness test first to establish a baseline for drift. Otherwise this snapshot measures current rates only.'}
           </div>
         </div>
         <label className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[var(--fm-ink)] px-4 text-[12.5px] font-semibold text-white">
@@ -124,13 +128,18 @@ export function MonitoringRunPanel({
       {result && (
         <div className="grid gap-3">
           <div className="text-[13px]">
-            <span className={cn('font-semibold', result.result.all_checks_pass ? 'text-[#1f7a4d]' : 'text-[#b4232c]')}>
-              {result.result.all_checks_pass ? 'Stable against the baseline' : 'Drift or disparity outside thresholds'}
+            Snapshot received · <span className="font-semibold">
+              {snapshotStatus(result.result.drift_status, result.result.all_checks_pass, comparison)}
             </span>
             <span className="text-[var(--fm-ink2)]">
               {' '}· {result.result.rows.toLocaleString()} rows · overall score PSI {num(result.result.overall_psi)} · saved as monitoring evidence
             </span>
           </div>
+          {(nextStep || !result.result.drift_status || result.result.drift_status === 'unknown') && (
+            <p className="text-[12.5px] text-[var(--fm-ink2)]">
+              {nextStep ?? 'To compare drift, run a fairness test with the same attributes and comparable groups, then record a new snapshot.'}
+            </p>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-[12.5px]">
               <thead className="text-left text-[11px] uppercase tracking-wide text-[var(--fm-ink3)]">
@@ -155,7 +164,7 @@ export function MonitoringRunPanel({
             </table>
           </div>
           <div className="text-[11.5px] text-[var(--fm-ink3)]">
-            Thresholds: rate drift and impact-ratio change below {result.result.thresholds.rate_drift}, impact ratio at or above {result.result.thresholds.disparate_impact_ratio}, PSI below {result.result.thresholds.psi_moderate} stable and above {result.result.thresholds.psi_significant} significant.
+            EV-FAI-07 measures only the change in impact ratio. Monitoring also checks selection rates and score drift when available. The limits are rate drift and impact-ratio change below {result.result.thresholds.rate_drift}, impact ratio at or above {result.result.thresholds.disparate_impact_ratio}, PSI below {result.result.thresholds.psi_moderate} stable and above {result.result.thresholds.psi_significant} significant.
           </div>
           <button type="button" onClick={() => void pick(null)} className="justify-self-start text-[12.5px] font-medium text-[var(--fm-ink2)] underline-offset-2 hover:underline">Record another snapshot</button>
         </div>

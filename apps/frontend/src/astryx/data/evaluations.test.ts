@@ -31,9 +31,11 @@ test('the probe count defaults to the smallest preset that proves the limit, els
   assert.ok(proves(13.91, 13.91) && !proves(13.92, 13.91))
 })
 
-test('evaluations group into ready now, need a file, need setup and does not apply', () => {
+test('evaluations distinguish available inputs, missing setup and results derived from prior measurements', () => {
   assert.equal(bucketOf({ fit: 'applies', ways: [w('calls_system'), w('files')] }), 'ready')
-  assert.equal(bucketOf({ fit: 'unknown', ways: [w('calls_system', false), w('files')] }), 'file')
+  assert.equal(bucketOf({ fit: 'unknown', ways: [w('calls_system', false), w('files')] }), 'setup')
+  assert.equal(bucketOf({ derivedFrom: 'fairness_test', ways: [] }), 'derived')
+  assert.equal(bucketOf({ fit: 'applies', runnable: true, ways: [] }), 'setup')
   assert.equal(bucketOf({ fit: 'applies', ways: [w('calls_system', false)] }), 'setup')
   assert.equal(bucketOf({ fit: 'other', ways: [w('calls_system')] }), 'other')
   assert.equal(bucketOf({ fit: 'applies', ways: [] }), null) // FairMind cannot run it

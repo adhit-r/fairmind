@@ -10,7 +10,9 @@ workflow runs, and the AI policies with their version history. Canonical form:
 from version 2 every float with an integral value is written as an integer first, so a pack
 re-saved by a browser (``JSON.stringify`` writes 0.0 as 0) still verifies.
 From version 3 the manifest also holds the organisation's ledger, every entry with the fields its hash covers
-(see ``ledger_service.check``). ``manifest_hash`` is its SHA-256. The chain head of each system is recomputed from its
+(see ``ledger_service.check``). From version 4 each done workflow run carries its event chain, every event with
+the fields its hash covers (see ``run_events.check``): who submitted each step, the agent's drafting mode and any rules
+override of its route. ``manifest_hash`` is its SHA-256. The chain head of each system is recomputed from its
 entries with the same fold as ``decision_seal_service.chain_head``, and each entry's hash
 from its fields with ``decision_seal_service.entry_hash``.
 """
@@ -30,11 +32,13 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.application.services import ledger_service
+from src.application.services import ledger_service, run_events
 from src.application.services.clause_map_service import CATALOGUE_PATH, _csv_cell as _csv_text, clause_map
 from src.application.services.decision_seal_service import chain_head, entry_hash, evidence_records, list_seals
+from src.application.services.policy_export_service import published_policies
+from src.application.services.remediation_export_service import append_violation_remediation
 
-MANIFEST_VERSION = 3
+MANIFEST_VERSION = 4
 SHARE_TTL = timedelta(days=30)
 
 
@@ -110,21 +114,31 @@ def _workflows() -> Dict[str, Dict[str, Any]]:
     return {w["id"]: w for w in json.loads(CATALOGUE_PATH.read_text(encoding="utf-8"))["workflows"]}
 
 
-def _organisation(db: Session, org_id: str) -> Dict[str, Any]:
+def _organisation(db: Session, org_id: str, system_ids: List[str]) -> Dict[str, Any]:
     params = {"org": org_id}
     workflows = _rows(db, _WORKFLOWS_SQL, params)
     for run in workflows:
         workflow = _workflows().get(run["workflow_id"]) or {}
         run.update(name=workflow.get("name"), common_control=workflow.get("commonControl"))
+        # Step summaries and gate notes go in as written, as evidence content and seal notes do: redacting them would break the chain.
+        run["events"] = run_events.export(db, run["id"])
+    # Keep older governance records, preferring the Policy Centre snapshot
+    # if both stores have a publication with the same identifier.
+    policies = published_policies(db, org_id, system_ids)
+    published_ids = {p["id"] for p in policies}
     versions: Dict[str, List[Dict[str, Any]]] = {}
     for row in _rows(db, _POLICY_VERSIONS_SQL, params):
         versions.setdefault(row.pop("policy_id"), []).append(row)
+    policies.extend(
+        {**p, "versions": versions.get(p["id"], [])}
+        for p in _rows(db, _POLICIES_SQL, params) if p["id"] not in published_ids
+    )
     return {
         "attestations": _rows(
             db, "SELECT task_key, statement, reference, attested_by, created_at FROM plan_attestations WHERE org_id = :org ORDER BY created_at", params
         ),
         "workflows": workflows,
-        "policies": [{**p, "versions": versions.get(p["id"], [])} for p in _rows(db, _POLICIES_SQL, params)],
+        "policies": policies,
     }
 
 
@@ -169,10 +183,11 @@ def build_manifest(
             "remediation": _rows(db, _REMEDIATION_SQL, {"id": system["id"]}),
             "controlLinks": _rows(db, _LINKS_SQL, {"id": system["id"]}),
         })
+    append_violation_remediation(db, org_id, out)
     return {
         "version": MANIFEST_VERSION,
         "title": title,
-        "organisation": _organisation(db, org_id),
+        "organisation": _organisation(db, org_id, [s["id"] for s in systems]),
         "frameworks": frameworks,
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "createdBy": created_by,
@@ -209,9 +224,19 @@ def manifest_csv(manifest: Dict[str, Any]) -> str:
     """The pack as one CSV, a row per record with a section column, read from the same manifest the JSON pack holds,
     so every count and value matches it. Nested objects become dotted columns; lists are written as JSON."""
     rows: List[Dict[str, Any]] = []
+    if report := manifest.get("approvedReport"):
+        data = report["data"]
+        base = {"system_id": report["systemId"], "system_name": data["system"]["name"]}
+        sections = ("controls", "evidence", "findings")
+        metadata = {k: v for k, v in report.items() if k != "data"}
+        metadata["data"] = {k: v for k, v in data.items() if k not in sections}
+        rows.append({"section": "approvedReport", **base, **_flat(metadata)})
+        for section in sections:
+            rows.extend({"section": section, **base, **_flat(item)} for item in data.get(section, []))
     org = manifest.get("organisation") or {}
     for section in ("attestations", "workflows", "policies"):
-        rows += [{"section": section, **_flat(r)} for r in org.get(section) or []]
+        rows += [{"section": section, **_flat({k: v for k, v in r.items() if k != "events"})} for r in org.get(section) or []]
+    rows += [{"section": "workflow_events", **_flat(e)} for run in org.get("workflows") or [] for e in run.get("events") or []]
     for item in manifest.get("systems", []):
         system = item.get("system") or {}
         base = {"system_id": system.get("id"), "system_name": system.get("name")}
@@ -251,7 +276,9 @@ def verify_manifest(manifest: Dict[str, Any], expected_hash: str) -> Dict[str, A
         })
     hash_ok = hmac.compare_digest(str(expected_hash), actual)
     ledger = ledger_service.check(manifest["ledger"]) if manifest.get("version", 1) >= 3 else None  # versions before 3 carry none
-    return {"intact": hash_ok and all(s["chainIntact"] and not s["entriesNotMatchingHash"] for s in systems) and (ledger is None or ledger["valid"]), "ledger": ledger, "hashMatches": hash_ok, "expectedHash": expected_hash, "actualHash": actual, "systems": systems}
+    runs = run_events.check_against_ledger((manifest.get("organisation") or {}).get("workflows", []), manifest["ledger"]) if manifest.get("version", 1) >= 4 else []
+    intact = hash_ok and all(s["chainIntact"] and not s["entriesNotMatchingHash"] for s in systems) and (ledger is None or ledger["valid"]) and all(r["valid"] for r in runs)
+    return {"intact": intact, "ledger": ledger, "runs": runs, "hashMatches": hash_ok, "expectedHash": expected_hash, "actualHash": actual, "systems": systems}
 
 
 def new_share_token() -> Dict[str, str]:

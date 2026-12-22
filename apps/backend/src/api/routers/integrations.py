@@ -677,7 +677,7 @@ def _upsert(db: Session, org: str, integration_id: str, kind: str, found: List[D
             db.execute(
                 text(
                     "UPDATE governance_discovered_assets SET name = :name, kind = :kind, metadata_json = :meta, "
-                    "suggested_tier = :tier, suggested_stage = :stage, updated_at = :now WHERE id = :id"
+                    "suggested_tier = :tier, suggested_stage = :stage, updated_at = :now, observed_at = :now WHERE id = :id"
                 ),
                 {
                     "id": existing[0],
@@ -694,8 +694,8 @@ def _upsert(db: Session, org: str, integration_id: str, kind: str, found: List[D
             db.execute(
                 text(
                     "INSERT INTO governance_discovered_assets (id, org_id, integration_id, source, external_id, name, kind, "
-                    "metadata_json, suggested_tier, suggested_stage, status, discovered_at, updated_at) VALUES "
-                    "(:id, :org, :iid, :source, :ext, :name, :kind, :meta, :tier, :stage, 'new', :now, :now)"
+                    "metadata_json, suggested_tier, suggested_stage, status, discovered_at, updated_at, observed_at) VALUES "
+                    "(:id, :org, :iid, :source, :ext, :name, :kind, :meta, :tier, :stage, 'new', :now, :now, :now)"
                 ),
                 {
                     "id": str(uuid.uuid4()),
@@ -818,6 +818,10 @@ def _finish(
     now = _now()
     created, updated, new_items = _upsert(db, org, row[0], row[2], found, now)
     summary = {"found": len(found), "created": created, "updated": updated, "at": now}
+    if row[2] in _FACTS and not read_steps.disabled(config, "people") and "people" not in (counts or {}):
+        # The primary sync succeeded but the directory read failed. Retained people
+        # must not count towards current coverage, even inside the schedule window.
+        summary["directoryFailed"] = True
     if config.get("_scanned"):
         summary["scanned"] = config.pop("_scanned")
     steps = read_steps.summarise(row[2], found, {i["external_id"] for i in new_items}, config, counts)

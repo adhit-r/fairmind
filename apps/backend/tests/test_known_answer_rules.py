@@ -112,7 +112,7 @@ def test_monitoring_run_stores_the_impact_ratio_change_against_the_reference_run
     csv = ("group,pred\n" + "".join(f"{g},{p}\n" for g, p in rows)).encode()
     baseline = {"attributes": [{"attribute": "group", "groups": {"a": 40, "b": 40}, "selection_rates": {"a": 0.6, "b": 0.5}}]}
     a = run_monitoring(csv, attributes=["group"], prediction="pred", baseline=baseline, favorable_label="1")["attributes"][0]
-    assert a["impact_ratio"] == 0.8 and round(a["baseline_impact_ratio"], 4) == 0.8333 and a["impact_ratio_change"] == 0.033333
+    assert a["impact_ratio"] == 0.8 and round(a["baseline_impact_ratio"], 4) == 0.8333 and round(a["impact_ratio_change"], 6) == 0.033333
     assert round(a["max_rate_drift"], 6) == 0.1
     assert RULES["EV-FAI-07"][1]({"attributes": [a]}) == ("passed", "Largest impact-ratio change 0.033 (group)" + GAP)
 

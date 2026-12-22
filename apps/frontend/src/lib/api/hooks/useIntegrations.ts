@@ -1,7 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback } from 'react'
+import { useOrg } from '@/context/OrgContext'
 import { apiClient, type ApiResponse } from '../api-client'
+import { useOrgResource, withRequiredOrg } from './usePacks'
 
 const BASE = '/api/v1/integrations'
 
@@ -105,44 +107,35 @@ function unwrap<T>(res: ApiResponse<T>): T {
 }
 
 export function useIntegrations() {
-  const [integrations, setIntegrations] = useState<Integration[]>([])
-  const [discovered, setDiscovered] = useState<DiscoveredAsset[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
+  const { selectedOrg } = useOrg()
+  const sources = useOrgResource<Integration[]>(BASE)
+  const sightings = useOrgResource<DiscoveredAsset[]>(`${BASE}/discovered?status=new`)
+  const { reload: reloadSources } = sources
+  const { reload: reloadSightings } = sightings
   const refresh = useCallback(async () => {
-    try {
-      const [i, d] = await Promise.all([
-        apiClient.get<Integration[]>(BASE),
-        apiClient.get<DiscoveredAsset[]>(`${BASE}/discovered?status=new`),
-      ])
-      setIntegrations(unwrap(i))
-      setDiscovered(unwrap(d))
-      setError(null)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load integrations')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+    reloadSources()
+    reloadSightings()
+  }, [reloadSources, reloadSightings])
+  const loading = (sources.loading && !sources.data) || (sightings.loading && !sightings.data)
+  const invalid = !loading && (!Array.isArray(sources.data) || !Array.isArray(sightings.data))
+  const error = sources.error || sightings.error || (invalid ? 'Discovery returned an unreadable source inventory.' : null)
+  const integrations = Array.isArray(sources.data) ? sources.data : []
+  const discovered = Array.isArray(sightings.data) ? sightings.data : []
 
-  useEffect(() => {
-    refresh()
-  }, [refresh])
-
+  const scoped = (path: string) => withRequiredOrg(path, selectedOrg?.id)
   const create = async (body: { kind: IntegrationKind; name: string; config: Record<string, unknown>; token?: string }) => {
-    unwrap(await apiClient.post<Integration>(BASE, body))
+    unwrap(await apiClient.post<Integration>(scoped(BASE), body))
     await refresh()
   }
   const remove = async (id: string) => {
     // 204 has no body, so data is undefined on success: check success, not data.
-    const res = await apiClient.delete<null>(`${BASE}/${id}`)
+    const res = await apiClient.delete<null>(scoped(`${BASE}/${encodeURIComponent(id)}`))
     if (!res.success) throw new Error(res.error || 'The source could not be removed')
     await refresh()
   }
   const sync = async (id: string) => {
     try {
-      return unwrap(await apiClient.post<Integration['lastSync']>(`${BASE}/${id}/sync`, {}))
+      return unwrap(await apiClient.post<Integration['lastSync']>(scoped(`${BASE}/${encodeURIComponent(id)}/sync`), {}))
     } finally {
       await refresh()
     }
@@ -151,12 +144,12 @@ export function useIntegrations() {
     id: string,
     body: { risk_tier?: string; lifecycle_stage?: string; business_line?: string; owner?: string } = {},
   ) => {
-    const out = unwrap(await apiClient.post<{ systemId: string }>(`${BASE}/discovered/${id}/promote`, body))
+    const out = unwrap(await apiClient.post<{ systemId: string }>(scoped(`${BASE}/discovered/${encodeURIComponent(id)}/promote`), body))
     await refresh()
     return out
   }
   const ignore = async (id: string) => {
-    unwrap(await apiClient.post<{ status: string }>(`${BASE}/discovered/${id}/ignore`, {}))
+    unwrap(await apiClient.post<{ status: string }>(scoped(`${BASE}/discovered/${encodeURIComponent(id)}/ignore`), {}))
     await refresh()
   }
 

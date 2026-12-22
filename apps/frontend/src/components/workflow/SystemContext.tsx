@@ -1,6 +1,6 @@
 "use client"
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -12,8 +12,9 @@ import {
 } from "@/components/ui/select"
 import { IconBuildingSkyscraper, IconPlus, IconRouteAltLeft, IconShieldCheck } from "@tabler/icons-react"
 
-import { apiClient, type ApiResponse } from "@/lib/api/api-client"
+import { apiClient } from "@/lib/api/api-client"
 import { API_ENDPOINTS } from "@/lib/api/endpoints"
+import { createRegisteredSystem, createRegistrationWorkspace, type SystemRegistration } from "@/lib/api/systemRegistration"
 import type { SystemRecord } from "@/lib/api/hooks/useSystemFile"
 import { withOrg } from "@/lib/api/hooks/usePacks"
 import { useOrg } from "@/context/OrgContext"
@@ -22,20 +23,22 @@ export interface AISystemSummary {
   id: string
   name: string
   owner: string
-  riskTier: "low" | "medium" | "high" | "critical"
+  riskTier: SystemRecord["riskTier"]
   /** Null when the backend has not reported readiness for this system. */
   readiness: number | null
-  stage: "onboard" | "assess" | "govern" | "remediate" | "operate" | "retired"
+  stage: SystemRecord["lifecycleStage"]
   workspaceId?: string
   metadata?: Record<string, unknown>
   /** When the system was registered; absent on the empty-state placeholder. */
   createdAt?: string
 }
 
-interface WorkspaceRecord {
-  id: string
-  name: string
-  owner?: string | null
+type WorkspaceAndSystem = Omit<SystemRegistration, "source" | "workspaceId" | "name" | "owner" | "id"> & {
+  workspaceOwner: string
+  systemName: string
+  systemOwner: string
+  /** Reuse both IDs when retrying a registration after a timeout. */
+  ids?: { workspace: string; system: string }
 }
 
 interface SelectedSystemStatus {
@@ -71,20 +74,7 @@ type SystemContextValue = {
   /** Why the systems request failed; null when it succeeded, including when the org has no systems. */
   error: string | null
   refreshSystems: () => Promise<void>
-  createWorkspaceAndSystem: (params: {
-    workspaceName: string
-    workspaceOwner: string
-    systemName: string
-    systemOwner: string
-    riskTier: AISystemSummary["riskTier"]
-    stage: AISystemSummary["stage"]
-    kind?: string
-    systemVersion?: string
-    businessLine?: string
-    complianceFrameworks?: string[]
-    /** Client-chosen ids: replaying a create with the same ids returns the rows it made instead of new ones. */
-    ids?: { workspace: string; system: string }
-  }) => Promise<AISystemSummary>
+  createWorkspaceAndSystem: (params: WorkspaceAndSystem) => Promise<AISystemSummary>
 }
 
 const SystemContext = createContext<SystemContextValue | null>(null)
@@ -163,8 +153,21 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
   const [selectedSystemId, setSelectedSystemId] = useState<string>("")
   const request = useRef(0)
 
+  // A callback held by a form must not cancel a newer register request or
+  // continue a registration after leaving an organisation, even if we return.
+  const scope = useMemo(() => orgId && !orgLoading && !orgError ? { orgId } : null, [orgId, orgLoading, orgError])
+  const activeScope = useRef(scope)
+  useLayoutEffect(() => {
+    activeScope.current = scope
+    return () => {
+      activeScope.current = null
+      request.current += 1
+    }
+  }, [scope])
+
   const refreshSystems = useCallback(async () => {
-    if (!orgId) return
+    if (!scope || scope !== activeScope.current) return
+    const { orgId } = scope
     const version = ++request.current
     setRegister((current) => ({ ...(current.orgId === orgId ? current : EMPTY_REGISTER), orgId, loading: true, error: null }))
     try {
@@ -183,11 +186,10 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
       setRegister({ orgId, records: [], loading: false, error: err instanceof Error ? err.message : "Failed to load AI systems" })
       setSelectedSystemId("")
     }
-  }, [orgId])
+  }, [scope])
 
   useEffect(() => {
     void refreshSystems()
-    return () => { request.current += 1 }
   }, [refreshSystems])
 
   const setAndPersist = useCallback((systemId: string) => {
@@ -197,58 +199,29 @@ export function SystemContextProvider({ children }: { children: React.ReactNode 
     }
   }, [])
 
-  const createWorkspaceAndSystem = async (params: {
-    workspaceName: string
-    workspaceOwner: string
-    systemName: string
-    systemOwner: string
-    riskTier: AISystemSummary["riskTier"]
-    stage: AISystemSummary["stage"]
-    kind?: string
-    systemVersion?: string
-    businessLine?: string
-    complianceFrameworks?: string[]
-    ids?: { workspace: string; system: string }
-  }) => {
-    if (!orgId) throw new Error("Choose an organisation before registering an AI system.")
-    const workspaceResponse: ApiResponse<WorkspaceRecord> = await apiClient.post(
-      withOrg(API_ENDPOINTS.aiGovernance.workspaces, orgId),
-      {
-        ...(params.ids && { id: params.ids.workspace }),
-        name: params.workspaceName,
-        owner: params.workspaceOwner,
-      }
-    )
-
-    if (!workspaceResponse.success || !workspaceResponse.data) {
-      throw new Error(workspaceResponse.error || "Failed to create workspace")
+  const createWorkspaceAndSystem = async (params: WorkspaceAndSystem) => {
+    if (!scope) throw new Error("Choose an organisation before registering an AI system.")
+    const assertCurrent = () => {
+      if (scope !== activeScope.current) throw new Error("Registration stopped because the organisation changed.")
     }
-
-    const systemResponse: ApiResponse<SystemRecord> = await apiClient.post(
-      withOrg(API_ENDPOINTS.aiGovernance.systems, orgId),
-      {
-        ...(params.ids && { id: params.ids.system }),
-        workspace_id: workspaceResponse.data.id,
-        name: params.systemName,
-        owner: params.systemOwner,
-        risk_tier: params.riskTier,
-        lifecycle_stage: params.stage,
-        metadata: {
-          created_from: "onboard",
-          workspace_name: params.workspaceName,
-          ...(params.kind && { asset_kind: params.kind }),
-          ...(params.systemVersion && { system_version: params.systemVersion }),
-          ...(params.businessLine && { business_line: params.businessLine }),
-          ...(params.complianceFrameworks && { compliance_frameworks: params.complianceFrameworks }),
-        },
-      }
-    )
-
-    if (!systemResponse.success || !systemResponse.data) {
-      throw new Error(systemResponse.error || "Failed to create AI system")
-    }
-
-    const record = systemResponse.data
+    assertCurrent()
+    const { orgId } = scope
+    const { ids, workspaceOwner, systemName, systemOwner, ...details } = params
+    const workspace = await createRegistrationWorkspace(orgId, {
+      id: ids?.workspace,
+      name: details.workspaceName,
+      owner: workspaceOwner,
+    })
+    assertCurrent()
+    const record = await createRegisteredSystem(orgId, {
+      ...details,
+      id: ids?.system,
+      source: "onboard",
+      workspaceId: workspace.id,
+      name: systemName,
+      owner: systemOwner,
+    })
+    assertCurrent()
     const nextSystem = normalizeSystem(record)
     setRegister((current) => current.orgId === orgId
       ? { ...current, records: [record, ...current.records.filter((item) => item.id !== nextSystem.id)] }

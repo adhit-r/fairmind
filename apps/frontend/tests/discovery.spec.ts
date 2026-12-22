@@ -110,6 +110,28 @@ test.describe('Discovery', () => {
     await page.route('**/api/v1/**', handleApi)
   })
 
+  test('inventory opens the merged review for that sighting without directly promoting it', async ({ page }) => {
+    const sibling = asset('c-chatgpt', 'github', 'Company assistant', 'llm_app', 'new', {})
+    const writes: string[] = []
+    page.on('request', req => {
+      if (req.method() === 'POST' && req.url().includes('/discovered/')) writes.push(req.url())
+    })
+    await page.route(`**${CANDIDATES}/okta%3Aa1?**`, route => json(route, {
+      ...candidateDetail, members: [sibling, discovered[0]], sightings: 2, sources: ['github', 'okta'],
+    }))
+    const inventoryRead = page.waitForRequest(req => req.url().includes('/integrations/discovered?'))
+    await page.goto('/systems')
+    expect(new URL((await inventoryRead).url()).searchParams.get('org_id')).toBe('org-1')
+    await page.getByRole('button', { name: 'ChatGPT Enterprise' }).click()
+    await page.getByRole('link', { name: 'Review in Discovery' }).click()
+    await expect(page).toHaveURL(/view=found&show=waiting&c=okta%3Aa1&source=okta/)
+    const review = page.getByRole('region', { name: 'Candidate review' })
+    await expect(review.getByRole('heading', { name: 'ChatGPT Enterprise' })).toBeVisible()
+    await expect(review.getByText('Company assistant', { exact: true })).toBeVisible()
+    await expect(review.getByRole('radio', { name: /Link to an existing AI system/ })).toBeVisible()
+    expect(writes).toEqual([])
+  })
+
   test('opens the queue first and restores the exact sighting, filter and review on Back and reload', async ({ page, isMobile }) => {
     const other = { ...candidates[0], id: 'c-first', name: 'Unrelated model' }
     const merged = { ...candidates[0], sightings: 2, sources: ['okta', 'github'] }
@@ -359,12 +381,17 @@ test.describe('Discovery', () => {
     await expect(page).toHaveURL(/view=sources/)
     const okta = page.locator('.dv-src', { hasText: 'Company Okta' })
     await expect(okta.getByText('Live', { exact: true })).toBeVisible()
-    await expect(okta.getByText('Last fetched 12 min ago')).toBeVisible()
+    await expect(okta.getByText('Last successful import 12 min ago')).toBeVisible()
     await expect(okta.getByText(/Next read in 4[78] min/)).toBeVisible()
     await expect(okta.getByText('1 new: Perplexity')).toBeVisible()
     const aws = page.locator('.dv-src', { hasText: 'Prod AWS' })
     await expect(aws.getByText('Failing', { exact: true })).toBeVisible()
     await expect(aws.getByText(/InvalidClientTokenId/)).toBeVisible()
+    await expect(aws.getByText('6 objects observed')).toBeVisible()
+    await expect(okta.getByText('4 objects observed')).toBeVisible()
+    await expect(page.locator('.dv-src', { hasText: 'Zscaler export' }).getByText('No successful import yet')).toBeVisible()
+    await okta.getByRole('button', { name: 'Test and sync' }).click()
+    await expect.poll(() => synced).toEqual(['i-okta'])
     await expect(page.locator('.dv-src', { hasText: 'Zscaler export' }).getByText('Upload an export to read it')).toBeVisible()
     await okta.getByRole('combobox', { name: 'How often to read Company Okta' }).click()
     await page.getByRole('option', { name: 'Daily' }).click()
@@ -373,6 +400,16 @@ test.describe('Discovery', () => {
     await page.locator('.dv-src', { hasText: 'Zscaler export' }).getByRole('button', { name: 'Upload logs' }).click()
     await (await chooser).setFiles({ name: 'proxy.csv', mimeType: 'text/csv', buffer: Buffer.from('time,user,url\n1,alice,https://chatgpt.com/\n') })
     await expect.poll(() => uploaded).toContain('chatgpt.com')
+  })
+
+  test('separates SCIM members, admin descriptions and unavailable analytics', async ({ page }) => {
+    await page.goto('/discovery/connect?source=chatgpt_workspace')
+    await expect(page.getByText('Admin description · workspace settings')).toBeVisible()
+    await expect(page.getByText(/ChatGPT Enterprise and Edu analytics are unavailable/)).toBeVisible()
+    await expect(page.getByRole('button', { name: /Enterprise or Edu/ })).toHaveCount(0)
+    await page.goto('/discovery/connect?source=chatgpt_enterprise')
+    await expect(page.getByText('SCIM directory · members only')).toBeVisible()
+    await expect(page.getByText(/ChatGPT Enterprise and Edu analytics are unavailable/)).toBeVisible()
   })
 
   test('connect: suggests an unwatched area, previews, then connects on a schedule', async ({ page }) => {
@@ -388,7 +425,7 @@ test.describe('Discovery', () => {
     await expect(page.getByText('2 Agent')).toBeVisible()
     expect(previewed).toMatchObject({ kind: 'aws', token: 'secret-value', config: { access_key_id: 'AKIAEXAMPLE' } })
     await page.getByRole('radio', { name: 'Hourly' }).click()
-    await page.getByRole('button', { name: 'Connect and start watching' }).click()
+    await page.getByRole('button', { name: 'Connect and sync' }).click()
     await page.waitForURL('**/discovery?view=sources')
     expect(created).toMatchObject({ kind: 'aws', name: 'AWS', token: 'secret-value', config: { access_key_id: 'AKIAEXAMPLE', schedule_minutes: 60 } })
     expect(JSON.stringify((created as { config: unknown }).config)).not.toContain('secret-value')

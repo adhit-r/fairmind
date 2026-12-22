@@ -157,11 +157,13 @@ def test_a_call_that_runs_too_long_is_killed(monkeypatch, tmp_path):
         os.kill(call["pid"], 0)
 
 
-def test_a_failing_call_reports_stderr_but_never_the_prompt(monkeypatch, tmp_path):
+def test_a_failing_call_logs_stderr_but_never_returns_it_or_the_prompt(monkeypatch, tmp_path, caplog):
     fake_grok(monkeypatch, tmp_path, run="sys.stderr.write('Error: model unavailable\\n'); sys.exit(2)")
-    with pytest.raises(grok_cli.GrokCliError) as failure:
+    with caplog.at_level("WARNING", logger=grok_cli.__name__), pytest.raises(grok_cli.GrokCliError) as failure:
         _complete("customer secret text")
-    assert str(failure.value) == "The Grok CLI failed (exit 2): Error: model unavailable"
+    assert str(failure.value) == "The Grok CLI failed (exit 2); the server log has the detail"
+    assert "Error: model unavailable" in caplog.text
+    assert "customer secret text" not in caplog.text
 
 
 def test_the_cli_is_on_only_in_development_with_the_flag(monkeypatch, tmp_path):

@@ -52,7 +52,7 @@ def action(tmp_path):
 
         do_POST = do_GET = respond
 
-    def execute(*, csv="predictions file.csv", upload=None, status=200, read=None, require=False, allow=False):
+    def execute(*, csv="predictions file.csv", upload=None, status=200, read=None, require=None, allow=None):
         responses[READ] = (200, read or gate(evidence="old"))
         responses[UPLOAD] = (status, upload if upload is not None else run_result())
         (tmp_path / "predictions file.csv").write_text("region,expected,predicted\nA,1,1\nB,1,0\n")
@@ -61,8 +61,9 @@ def action(tmp_path):
         inputs = {
             "api-url": f"http://127.0.0.1:{server.server_port}", "api-key": "test", "system": "sys-1",
             "predictions": csv, "prediction": "predicted", "outcome": "expected", "attributes": "region",
-            "allow-conditional": str(allow).lower(), "require-approval": str(require).lower(),
         }
+        for key, value in (("allow-conditional", allow), ("require-approval", require)):
+            inputs[key] = ACTION["inputs"][key]["default"] if value is None else str(value).lower()
         # The test environment already has the CLI from this checkout installed.
         for step in ACTION["runs"]["steps"][1:]:
             if step.get("if") == "inputs.predictions != ''" and not csv:
@@ -106,6 +107,7 @@ def test_missing_csv_cannot_use_a_previous_approval(action):
     (200, run_result(gate={**gate(), "checks": []})),
     (200, run_result(gate=None)),
     (200, run_result(gate=gate(verdict="unknown"))),
+    (200, run_result(gate={**gate(), "retired": True})),
     (200, run_result(result={})),
 ])
 def test_prediction_gate_requires_a_valid_submission_and_matching_evidence(action, status, body):
@@ -120,7 +122,8 @@ def test_prediction_gate_requires_a_valid_submission_and_matching_evidence(actio
     ("no_go", "approved", True, True, 1),
     ("conditional_go", "approved", False, True, 0),
     ("conditional_go", "pending", True, False, 0),
-    ("conditional_go", "approved", False, False, 1),
+    ("conditional_go", "pending", True, True, 1),
+    ("conditional_go", "approved", None, None, 1),
 ])
 def test_gate_log_outputs_and_decision_use_the_same_upload(action, verdict, approval, allow, require, expected):
     body = run_result(gate=gate(verdict, approval))
@@ -140,8 +143,29 @@ def test_completed_measurement_outside_thresholds_still_uses_gate_policy(action)
     assert requests == [UPLOAD] and outputs == ["verdict=conditional_go", "approval=approved"]
 
 
-def test_no_predictions_reads_gate_once_and_respects_required_approval(action):
-    result, outputs, requests = action(csv="", read=gate(approval="pending"), require=True)
-    assert result.returncode == 1, result.stderr
+@pytest.mark.parametrize("require,expected", [(None, 0), (True, 1)])
+def test_no_predictions_reads_gate_once_and_respects_required_approval(action, require, expected):
+    result, outputs, requests = action(csv="", read=gate(approval="pending"), require=require)
+    assert result.returncode == expected, result.stderr
     assert requests == [READ] and outputs == ["verdict=go", "approval=pending"]
     assert result.stdout.count("GO  confidence") == 1
+
+
+@pytest.mark.parametrize("allow", [None, True])
+@pytest.mark.parametrize("require", [None, True])
+def test_retirement_blocks_release_even_with_a_recorded_approval(action, allow, require):
+    retired = gate("no_go", approval="approved", evidence="previous")
+    retired["retired"] = True
+    retired["reasons"] = ["This system is retired and cannot be released."]
+    result, outputs, requests = action(csv="", read=retired, allow=allow, require=require)
+    assert result.returncode == 1, result.stderr
+    assert requests == [READ] and outputs == ["verdict=no_go", "approval=approved"]
+    assert "NO GO" in result.stdout and retired["reasons"][0] in result.stdout
+    assert "approved before retirement" in result.stdout
+
+
+def test_retired_system_rejects_upload_without_falling_back_to_an_older_go(action):
+    detail = "This AI system is retired; its file is read only"
+    result, outputs, requests = action(status=409, upload={"detail": detail}, allow=True, require=True)
+    assert result.returncode == 3 and detail in result.stderr
+    assert requests == [UPLOAD] and not outputs

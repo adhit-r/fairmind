@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { DOCS_ORIGIN } from '@/astryx/helpText'
 import { apiClient } from '@/lib/api/api-client'
 
 const SOURCES = {
@@ -54,6 +55,11 @@ export function StoredAnalyses({ systemId, sources, refreshKey = 0 }: { systemId
   return (
     <div className="rounded-[14px] bg-white p-4 shadow-[var(--fm-shadow)] sm:col-span-2 xl:col-span-3">
       <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--fm-ink3)]">Stored analyses</p>
+      {sources.includes('advanced') && (
+        <p className="mb-3 text-[12.5px] text-[var(--fm-ink2)]">
+          Run advanced methods through the <a className="underline" href={`${DOCS_ORIGIN}/docs/app/testing/evaluations#advanced-bias-api`} target="_blank" rel="noreferrer">advanced bias API</a>. Include system ID <code className="break-all">{systemId}</code> to save the result here.
+        </p>
+      )}
       {failed ? (
         <p className="text-[12.5px] text-[var(--fm-ink2)]">Stored analyses could not be loaded.</p>
       ) : rows.length === 0 ? (
@@ -64,6 +70,7 @@ export function StoredAnalyses({ systemId, sources, refreshKey = 0 }: { systemId
             <li key={r.id} className="flex items-center justify-between gap-3 py-2 text-[13px]">
               <span className="text-[var(--fm-ink)]">
                 {SOURCES[r.source].label}, {r.kind}
+                {r.source === 'advanced' && <code className="block break-all text-xs">Stored ID {r.id}</code>}
               </span>
               <span className="flex items-center gap-3 text-[var(--fm-ink2)]">
                 <span className={`font-medium ${VERDICT_TONE[r.verdict]}`}>

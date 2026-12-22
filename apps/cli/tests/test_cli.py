@@ -42,6 +42,25 @@ def run_cli(argv, handler, env=None, monkeypatch=None):
     return code, "\n".join(printed), seen
 
 
+def test_connection_is_read_only_and_checks_the_returned_destination():
+    record = {"systemId": "demo", "orgId": "team", "systemName": "Claims", "lifecycleStage": "assess", "latestEvidenceAt": None}
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/ai-governance/systems/demo/connection"
+        return httpx.Response(200, json=record)
+
+    args = ["connection", "--system", "demo"]
+    code, message, _ = run_cli(args, handler)
+    assert code == EXIT_GO and "Claims" in message and "none" in message
+    assert run_cli(args + ["--expect-org", "wrong"], handler)[0] == EXIT_ERROR
+    record["latestEvidenceAt"] = "2026-06-01T12:33:00Z"
+    code, msg, _ = run_cli(args + ["--expect-org", "team", "--json"], handler)
+    assert code == EXIT_GO and json.loads(msg) == record
+    record["systemId"] = "other"
+    assert run_cli(args, handler)[0] == EXIT_ERROR
+
+
 @pytest.mark.parametrize("verdict,allow,expected", [
     ("go", False, EXIT_GO),
     ("conditional_go", False, EXIT_CONDITIONAL),
@@ -76,6 +95,45 @@ def test_gate_require_approval(approval, verdict, expected, monkeypatch, capsys)
         assert "Release decision" in text
     if expected == EXIT_NO_GO and approval != "rejected":
         assert "--require-approval" in capsys.readouterr().err
+
+
+def test_retired_gate_preserves_the_recorded_approval_in_json_but_blocks_release(monkeypatch):
+    body = {
+        **GATE, "systemId": "sys-1", "retired": True, "verdict": "no_go", "approvalStatus": "approved",
+        "reasons": ["This system is retired and cannot be released.", *GATE["reasons"]],
+    }
+    args = ["gate", "--system", "sys-1", "--json", "--allow-conditional", "--require-approval"]
+    code, text, _ = run_cli(args, lambda r: httpx.Response(200, json=body), monkeypatch=monkeypatch)
+    assert code == EXIT_NO_GO and json.loads(text) == body
+
+
+@pytest.mark.parametrize("verdict", ["go", "conditional_go"])
+def test_retired_gate_rejects_a_conflicting_verdict_before_publishing(verdict, tmp_path, monkeypatch, capsys):
+    body = {**GATE, "systemId": "sys-1", "retired": True, "verdict": verdict, "approvalStatus": "approved"}
+    outputs = tmp_path / "outputs"
+    args = ["gate", "--system", "sys-1", "--json", "--require-approval", "--github-output", str(outputs)]
+    code, text, _ = run_cli(args, lambda r: httpx.Response(200, json=body), monkeypatch=monkeypatch)
+    assert code == EXIT_ERROR and "retired" in capsys.readouterr().err
+    assert not text and not outputs.exists()
+
+
+@pytest.mark.parametrize("retired,decision", [(False, "approved"), (True, "approved before retirement")])
+def test_approval_status_labels_historical_approval_in_one_read(retired, decision, monkeypatch):
+    body = {"systemId": "sys-1", "request": {"id": "req-1", "status": "approved"}, "decisions": []}
+    if retired:
+        body["retired"] = True
+    reads = []
+
+    def handler(request):
+        reads.append((request.method, request.url.path))
+        return httpx.Response(200, json=body)
+
+    args = ["approval", "status", "--system", "sys-1"]
+    code, text, _ = run_cli(args, handler, monkeypatch=monkeypatch)
+    assert reads == [("GET", "/api/v1/ai-governance/approval/system/sys-1")]
+    assert code == EXIT_GO and text == f"Release decision: {decision}  request req-1"
+    code, text, _ = run_cli(args + ["--json"], handler, monkeypatch=monkeypatch)
+    assert code == EXIT_GO and json.loads(text) == body
 
 
 def test_gate_json_and_auth_errors(monkeypatch, capsys):
@@ -137,6 +195,25 @@ def test_systems_lists_what_the_key_can_see(monkeypatch):
     systems = [{"id": "s1", "name": "Loan scoring", "riskTier": "high", "lifecycleStage": "assess"}]
     code, text, _ = run_cli(["systems", "--api-key", "k"], lambda r: httpx.Response(200, json=systems), monkeypatch=monkeypatch)
     assert code == EXIT_GO and "Loan scoring" in text and "s1" in text
+
+
+@pytest.mark.parametrize("status,present,expected", [
+    (None, False, "Drift unknown"),
+    ("unknown", True, "Drift unknown"),
+    ("stable", True, "Stable against the baseline"),
+])
+def test_monitor_does_not_claim_stability_without_comparison(tmp_path, monkeypatch, status, present, expected):
+    csv = tmp_path / "d.csv"
+    csv.write_text("gender,approved\nF,1\nM,1\n")
+    result = {"rows": 2, "all_checks_pass": True, "baseline": {"present": present}, "attributes": []}
+    if status:
+        result["drift_status"] = status
+    response = {"evidenceId": "m1", "gate": GATE, "result": result}
+    code, text, _ = run_cli(["monitor", "--system", "s", "--file", str(csv), "--attributes", "gender", "--prediction", "approved", "--api-key", "k"],
+                            lambda _: httpx.Response(200, json=response), monkeypatch=monkeypatch)
+    assert code == EXIT_GO and expected in text
+    if status != "stable":
+        assert "Stable against the baseline" not in text
 
 
 def test_monitor_posts_the_snapshot_and_reports_drift(tmp_path, monkeypatch):
@@ -458,3 +535,149 @@ def test_a_runner_asks_an_openai_target_at_temperature_0_and_drops_it_only_when_
     bodies.clear()
     assert _ask_model(client, {**target, "url": "https://refuses.acme.test/v1"}, "", "hi") == "ok"
     assert [("temperature" in b) for b in bodies] == [True, False]
+
+
+# --- signed checkpoints and workflow run chains (docs/ledger-trust-model.md) ---
+
+
+def _digest(manifest):
+    import hashlib
+
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def _chained(rows, fields):
+    import hashlib
+
+    prev = "0" * 64
+    for row in rows:
+        row["prev_hash"] = prev
+        row["hash"] = prev = hashlib.sha256(json.dumps({k: row[k] for k in fields}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return rows
+
+
+_LEDGER_FIELDS = ("org_id", "seq", "kind", "subject_type", "subject_id", "actor", "payload", "created_at", "prev_hash")
+_RUN_FIELDS = ("run_id", "seq", "kind", "step_id", "payload", "created_at", "prev_hash")
+
+
+def _ledger(n=5, org="o1"):
+    return _chained([{"org_id": org, "seq": i, "kind": "thing.changed", "subject_type": "thing", "subject_id": "t1", "actor": "u1",
+                      "payload": {"i": i}, "created_at": f"2026-12-0{i}T10:00:00+00:00"} for i in range(1, n + 1)], _LEDGER_FIELDS)
+
+
+def _run_events(run_id="r1"):
+    payloads = [("run.created", None, {"workflowId": "agent_activity_monitoring"}),
+                ("step.completed", "collect", {"mode": "llm", "source": "agent", "submittedBy": "agent", "summary": "Model output"}),
+                ("step.completed", "suggest", {"mode": "llm", "routeBy": "rules", "route": "exception", "source": "agent", "submittedBy": "agent", "summary": "x"}),
+                ("gate.decided", "ask", {"decision": "approve", "notes": "ok", "decidedBy": "u2"}),
+                ("run.completed", None, {})]
+    return _chained([{"run_id": run_id, "seq": i, "kind": k, "step_id": s, "payload": p, "created_at": f"2026-12-0{i}T11:00:00+00:00"}
+                     for i, (k, s, p) in enumerate(payloads, start=1)], _RUN_FIELDS)
+
+
+def _signer():
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()  # noqa: E731
+
+    def sign(org, seq, head):
+        cp = {"org_id": org, "seq": seq, "head": head, "at": "2026-12-20T10:00:00+00:00"}
+        return {**cp, "signature": b64(key.sign(json.dumps(cp, sort_keys=True, separators=(",", ":")).encode()))}
+
+    return sign, {"kty": "OKP", "crv": "Ed25519", "x": b64(key.public_key().public_bytes_raw())}
+
+
+def _v4(tmp_path, ledger, events=None):
+    manifest = {"version": 4, "title": "Q4", "systems": [], "ledger": ledger,
+                "organisation": {"workflows": [{"id": "r1", "workflow_id": "agent_activity_monitoring", "events": events if events is not None else _run_events()}]}}
+    return _write(tmp_path, {"manifest": manifest, "manifestHash": _digest(manifest)})
+
+
+def _verify_with(tmp_path, pack, checkpoints, jwk):
+    (tmp_path / "cps.json").write_text(json.dumps(checkpoints))
+    (tmp_path / "key.jwk").write_text(json.dumps(jwk))
+    code, text, _ = run_cli(["verify", pack, "--checkpoints", str(tmp_path / "cps.json"), "--key", str(tmp_path / "key.jwk"), "--json"], _no_network)
+    return code, json.loads(text)
+
+
+def test_verify_checkpoints_valid_and_growth_after_a_checkpoint_is_normal(tmp_path):
+    sign, jwk = _signer()
+    chain = _ledger(6)
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain), [{"checkpoint": sign("o1", 5, chain[4]["hash"]), "publicKey": jwk}], {"publicKey": jwk})
+    led = result["ledger"]
+    assert code == EXIT_GO and result["intact"] and led["intact"] and led["checkpoints"] == 1
+    assert led["truncated"] == led["rewritten"] == led["untrusted"] == [] and led["brokenAt"] is None
+    assert [(r["id"], r["events"], r["intact"], r["brokenAt"], r["onLedger"]) for r in result["runs"]] == [("r1", 5, True, None, None)]
+
+
+def test_verify_checkpoints_catch_a_cut_off_end(tmp_path):
+    sign, jwk = _signer()
+    chain = _ledger(5)
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain[:3]), [sign("o1", 5, chain[4]["hash"])], jwk)
+    assert code == EXIT_NO_GO and result["ledger"]["truncated"] == [5] and result["ledger"]["brokenAt"] is None and result["hashOk"]
+
+
+def test_verify_checkpoints_catch_a_recomputed_chain(tmp_path):
+    sign, jwk = _signer()
+    chain = _ledger(5)
+    cps = [sign("o1", 3, chain[2]["hash"]), sign("o1", 5, chain[4]["hash"])]
+    chain[1]["payload"] = {"i": 99}
+    _chained(chain, _LEDGER_FIELDS)  # every hash after it recomputed: the chain alone still checks out
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain), cps, jwk)
+    assert code == EXIT_NO_GO and result["ledger"]["rewritten"] == [3, 5] and result["ledger"]["brokenAt"] is None
+
+
+def test_verify_checkpoints_distrust_another_key_an_edited_checkpoint_and_another_org(tmp_path):
+    sign, jwk = _signer()
+    other_sign, _ = _signer()
+    chain = _ledger(5)
+    edited = {**sign("o1", 4, chain[3]["hash"]), "seq": 2}
+    cps = [other_sign("o1", 5, chain[4]["hash"]), edited, sign("o2", 3, chain[2]["hash"])]
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain), cps, jwk)
+    assert code == EXIT_NO_GO and result["ledger"]["untrusted"] == [5, 2, 3] and result["ledger"]["truncated"] == result["ledger"]["rewritten"] == []
+
+
+def test_verify_catches_a_changed_run_event_and_names_it(tmp_path):
+    events = _run_events()
+    events[1]["payload"]["mode"] = "rules"  # a model's draft passed off as a rules one; the pack hash is recomputed
+    code, text, _ = run_cli(["verify", _v4(tmp_path, _ledger(2), events)], _no_network)
+    assert code == EXIT_NO_GO and "workflow runs  1 event chains" in text and "run r1 breaks at event 2" in text
+    spliced = _run_events("r2")  # another run's intact chain under this run's id
+    code, text, _ = run_cli(["verify", _v4(tmp_path, _ledger(2), spliced)], _no_network)
+    assert code == EXIT_NO_GO and "run r1 breaks at event 1" in text
+
+
+def test_verify_checks_each_run_against_the_head_its_completion_put_on_the_ledger(tmp_path):
+    sign, jwk = _signer()
+    events = _run_events()
+    chain = _ledger(2)
+    chain.append({"org_id": "o1", "seq": 3, "kind": "workflow_run.completed", "subject_type": "workflow_run", "subject_id": "r1", "actor": "u2",
+                  "payload": {"events": 5, "head": events[-1]["hash"]}, "created_at": "2026-12-06T11:00:00+00:00"})
+    _chained(chain, _LEDGER_FIELDS)
+    cps = [sign("o1", 3, chain[-1]["hash"])]
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain, events), cps, jwk)
+    assert code == EXIT_GO and result["runs"][0]["onLedger"] is True
+
+    events[1]["payload"]["submittedBy"] = "u9"  # authorship changed and the whole run chain recomputed
+    _chained(events, _RUN_FIELDS)
+    code, text, _ = run_cli(["verify", _v4(tmp_path, chain, events)], _no_network)
+    assert code == EXIT_NO_GO and "run r1 does not match the head its completion put on the ledger" in text
+    chain[-1]["payload"]["head"] = events[-1]["hash"]  # the ledger entry recomputed to match: only the checkpoint catches it
+    _chained(chain, _LEDGER_FIELDS)
+    code, result = _verify_with(tmp_path, _v4(tmp_path, chain, events), cps, jwk)
+    assert code == EXIT_NO_GO and result["runs"][0]["onLedger"] is True and result["ledger"]["rewritten"] == [3]
+
+
+def test_verify_text_report_names_checkpoint_verdicts_and_flags_go_together(tmp_path, capsys):
+    sign, jwk = _signer()
+    chain = _ledger(5)
+    pack = _v4(tmp_path, chain[:3])
+    (tmp_path / "cps.json").write_text(json.dumps({"checkpoints": [sign("o1", 5, chain[4]["hash"])]}))
+    (tmp_path / "key.jwk").write_text(json.dumps(jwk))
+    code, text, _ = run_cli(["verify", pack, "--checkpoints", str(tmp_path / "cps.json"), "--key", str(tmp_path / "key.jwk")], _no_network)
+    assert code == EXIT_NO_GO and "past the end of the chain (entries removed): 5" in text and "does NOT verify" in text
+    code, _, _ = run_cli(["verify", pack, "--checkpoints", str(tmp_path / "cps.json")], _no_network)
+    assert code == EXIT_ERROR

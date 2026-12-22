@@ -18,22 +18,36 @@ export const CONF = ['possible', 'likely', 'confirmed'] as const
 
 export const STANCE_LABEL: Record<Stance, string> = { approved: 'Approved', limited: 'Approved for some teams', not_allowed: 'Not allowed', not_reviewed: 'Not reviewed' }
 
-const cloudDiscovery = (c: ShadowAI['coverage']) => !!c.sourceKinds?.includes('defender_cloud_apps')
+const observed = (c: ShadowAI['coverage'], kind: string) => !!(c.observedKinds ?? c.sourceKinds)?.includes(kind)
+const cloudDiscovery = (c: ShadowAI['coverage']) => observed(c, 'defender_cloud_apps')
+const accountSource = (c: ShadowAI['coverage']) => !!c.laptopScript || observed(c, 'osquery_agent') || !!c.browsers
 
 /** What each check needs, for the coverage list. */
 export const CHECKS: { type: FindingType; needs: string; on: (c: ShadowAI['coverage']) => boolean }[] = [
   {
     type: 'personal_account',
-    needs: 'the laptop script and an approved tool; or a seat list (Cursor, Copilot or ChatGPT Enterprise) with proxy logs, Defender for Cloud Apps or a laptop source; or proxy logs with a user column, Okta, and an approved tool marked "company accounts sign in through Okta"',
-    on: (c) => (c.proxyLogs && c.okta && c.ssoTools > 0) || (c.seatLists.length > 0 && (c.proxyLogs || cloudDiscovery(c) || c.laptops > 0)) || (!!c.laptopScript && c.approvedTools > 0),
+    needs: 'an approved tool and account data from a laptop or browser, or a seat list (Cursor, Copilot or ChatGPT Enterprise) with proxy logs, Defender for Cloud Apps or a laptop source, or proxy logs with a user column, Okta, and an approved tool marked "company accounts sign in through Okta"',
+    on: (c) => (c.proxyLogs && c.okta && c.ssoTools > 0) || (!!c.seatLists?.length && (c.proxyLogs || cloudDiscovery(c) || c.laptops > 0)) || (accountSource(c) && c.approvedTools > 0),
   },
-  { type: 'leaver_key', needs: 'OpenAI Admin API or LiteLLM, and Okta or Entra ID with the people step on', on: (c) => c.people > 0 },
-  { type: 'leaver_seat', needs: 'a seat list, and Okta or Entra ID with the people step on', on: (c) => c.seatLists.length > 0 && c.people > 0 },
+  { type: 'leaver_key', needs: 'OpenAI Admin API or LiteLLM, and Okta or Entra ID with the people step on', on: (c) => c.people > 0 && (c.gateway || observed(c, 'openai')) },
+  { type: 'leaver_seat', needs: 'a seat list, and Okta or Entra ID with the people step on', on: (c) => !!c.seatLists?.length && c.people > 0 },
   { type: 'gateway_bypass', needs: 'proxy logs and a LiteLLM gateway', on: (c) => c.proxyLogs && c.gateway },
-  { type: 'not_allowed', needs: 'any sign-in, traffic or laptop source, and a tool marked not allowed', on: (c) => (c.proxyLogs || cloudDiscovery(c) || c.okta || c.entra || c.laptops > 0) && c.approvedTools > 0 },
+  { type: 'not_allowed', needs: 'any sign-in, traffic or laptop source, and a tool marked not allowed', on: (c) => (c.proxyLogs || cloudDiscovery(c) || c.okta || c.entra || c.laptops > 0 || !!c.browsers) && (c.blockedTools ?? c.approvedTools) > 0 },
   { type: 'self_consent', needs: 'Entra ID', on: (c) => c.entra },
-  { type: 'unregistered_mcp', needs: 'an MCP registry, and GitHub or the laptop script', on: (c) => c.mcpRegistry && (!!c.sourceKinds?.includes('github') || !!c.laptopScript) },
+  { type: 'unregistered_mcp', needs: 'an MCP registry, and GitHub, the agent or the laptop script', on: (c) => c.mcpRegistry && (observed(c, 'github') || !!c.laptopScript || observed(c, 'osquery_agent')) },
 ]
+
+// Older backends only report historical coverage. Never count those inputs as current.
+export function currentChecks(coverage: ShadowAI['coverage']) {
+  if (!coverage.current || !coverage.sources) return []
+  const inputs = { ...coverage, ...coverage.current }
+  return CHECKS.filter((check) => check.on(inputs))
+}
+
+export function timestamp(value?: string | null) {
+  if (!value || !Number.isFinite(Date.parse(value))) return 'Unknown'
+  return new Date(value).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+}
 
 export function nudgeText(f: Finding): string {
   const tool = f.title.replace(/^Personal | account$/g, '')

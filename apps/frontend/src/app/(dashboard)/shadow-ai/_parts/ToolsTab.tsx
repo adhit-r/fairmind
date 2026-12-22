@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
@@ -20,26 +21,27 @@ import {
 import { STANCE_LABEL, size } from './shared'
 
 export function ToolsTab({ onSaved }: { onSaved: () => void }) {
+  const orgId = useOrgId()
   const [tools, setTools] = useState<ToolStance[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [teams, setTeams] = useState<Record<string, string>>({})
   const [q, setQ] = useState('')
   useEffect(() => {
-    listTools()
+    listTools(orgId)
       .then((t) => {
         setTools(t)
         setTeams(Object.fromEntries(t.map((x) => [x.key, (x.stance?.teams ?? []).join(', ')])))
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the tools'))
-  }, [])
+  }, [orgId])
   async function save(t: ToolStance, status: Stance, sso: boolean) {
     setBusy(t.key)
     setError(null)
     try {
       const teamList = (teams[t.key] ?? '').split(',').map((x) => x.trim()).filter(Boolean)
-      await setToolStance(t.key, { status: status === 'not_reviewed' ? null : status, teams: status === 'limited' ? teamList : [], sso_required: sso, tenant_ids: t.stance?.tenantIds ?? [] })
-      setTools(await listTools())
+      await setToolStance(t.key, { status: status === 'not_reviewed' ? null : status, teams: status === 'limited' ? teamList : [], sso_required: sso, tenant_ids: t.stance?.tenantIds ?? [] }, orgId)
+      setTools(await listTools(orgId))
       onSaved()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Not saved')
@@ -100,7 +102,7 @@ export function ToolsTab({ onSaved }: { onSaved: () => void }) {
             )
           })}
         </div>
-        <ProxyRules tools={tools} onSaved={async () => setTools(await listTools())} />
+        <ProxyRules tools={tools} onSaved={async () => setTools(await listTools(orgId))} />
       </VStack>
     </section>
   )
@@ -108,15 +110,16 @@ export function ToolsTab({ onSaved }: { onSaved: () => void }) {
 
 /** Proxy rules that limit ChatGPT and Claude sign-in to the company's own workspaces. */
 function ProxyRules({ tools, onSaved }: { tools: ToolStance[]; onSaved: () => Promise<void> }) {
+  const orgId = useOrgId()
   const [rules, setRules] = useState<TenantRules | null>(null)
   const [ids, setIds] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const stamp = tools.map((t) => `${t.key}:${t.stance?.status ?? ''}:${(t.stance?.tenantIds ?? []).join(',')}`).join('|')
   useEffect(() => {
-    getTenantRules()
+    getTenantRules(orgId)
       .then(setRules)
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the proxy rules'))
-  }, [stamp])
+  }, [orgId, stamp])
   const eligible = tools.filter((t) => (t.key === 'chatgpt' || t.key === 'claude') && (t.stance?.status === 'approved' || t.stance?.status === 'limited'))
   if (!eligible.length) return null
   async function save(t: ToolStance) {
@@ -124,7 +127,7 @@ function ProxyRules({ tools, onSaved }: { tools: ToolStance[]; onSaved: () => Pr
     setError(null)
     try {
       const list = (ids[t.key] ?? (t.stance.tenantIds ?? []).join(', ')).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean)
-      await setToolStance(t.key, { status: t.stance.status, teams: t.stance.teams, sso_required: t.stance.sso_required, tenant_ids: list })
+      await setToolStance(t.key, { status: t.stance.status, teams: t.stance.teams, sso_required: t.stance.sso_required, tenant_ids: list }, orgId)
       await onSaved()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Not saved')

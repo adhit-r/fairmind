@@ -5,21 +5,29 @@ Endpoints for managing compliance schedules, violation tracking,
 remediation planning, and report management.
 """
 
+import hashlib
+import json
 import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func, or_
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from api.routes import violation_remediation as remediation
+from database.connection import get_db
+from database.governance_models import ServiceRecord
 
 from config.auth import get_current_user
 from api.routes.org_scope import org_member, org_mutator
 from config.database import db_manager
 from src.application.services.governance_assurance_service import OrgMembership
-from src.application.services.compliance_schedule_service import next_occurrence
+from src.common.compliance_schedule import FRAMEWORK_KEYS, next_occurrence
 from src.application.services.api_boundary_dependencies import (
     AuditLog,
     ComplianceReport,
@@ -33,6 +41,8 @@ from src.api.schemas.compliance_automation import (
     ScheduleResponse,
     ScheduleListResponse,
     ViolationResponse,
+    RemediationAssignment,
+    RemediationVerification,
     ViolationAcknowledgeRequest,
     ViolationListResponse,
     ViolationFilterRequest,
@@ -52,17 +62,63 @@ router = APIRouter(prefix="/compliance", tags=["compliance-automation"], depende
 # SCHEDULE MANAGEMENT ENDPOINTS
 # ============================================================================
 
+SCHEDULE_CREATE_NAMESPACE = "compliance.schedule.create"
+
+
+def _claim_schedule_creation(
+    session: Session, membership: OrgMembership, key: str, request: ScheduleCreateRequest, schedule_id: str,
+) -> ComplianceSchedule | None:
+    """Claim a single submission in the schedule transaction, or replay the committed row.
+
+    The unique service record serialises concurrent retries. Keep only a digest
+    of the original request so an edit or deletion cannot turn a retry into a
+    second schedule, and recipient addresses are not copied to another table.
+    """
+    identity = json.dumps([membership.org_id, membership.user_id, key])
+    record_key = hashlib.sha256(identity.encode()).hexdigest()
+    fields = request.model_dump(mode="json")
+    fields["filters"] = fields["filters"] or {}
+    fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    claimed = session.execute(
+        insert(ServiceRecord).values(
+            namespace=SCHEDULE_CREATE_NAMESPACE, record_key=record_key, scope=membership.org_id,
+            payload_json=json.dumps({"schedule_id": schedule_id, "fingerprint": fingerprint}),
+        ).on_conflict_do_nothing(index_elements=["namespace", "record_key"]).returning(ServiceRecord.id)
+    ).scalar_one_or_none()
+    if claimed is not None:
+        return None
+
+    record = session.query(ServiceRecord).filter_by(
+        namespace=SCHEDULE_CREATE_NAMESPACE, record_key=record_key, scope=membership.org_id,
+    ).one()
+    original = json.loads(record.payload_json)
+    if original["fingerprint"] != fingerprint:
+        raise HTTPException(status_code=409, detail="This Idempotency-Key was used for a different schedule request")
+    existing = session.query(ComplianceSchedule).filter_by(id=original["schedule_id"], org_id=membership.org_id).first()
+    if not existing:
+        raise HTTPException(status_code=409, detail="The original schedule has been deleted. Start a new schedule.")
+    return existing
+
+
 @router.post("/schedules", response_model=ScheduleResponse, status_code=status.HTTP_201_CREATED)
 def create_compliance_schedule(
     request: ScheduleCreateRequest,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key", pattern=r"^[!-~]{1,128}$"),
     current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_mutator),
 ) -> ScheduleResponse:
     """Create an organisation-owned schedule, due at the next UTC calendar boundary."""
-    now = datetime.utcnow()
+    if request.framework.value not in FRAMEWORK_KEYS:
+        raise HTTPException(status_code=422, detail="No clause mapping is available. Select a mapped framework.")
+    schedule_id = str(uuid.uuid4())
     with db_manager.get_sync_session() as session:
+        if idempotency_key is not None:
+            previous = _claim_schedule_creation(session, m, idempotency_key, request, schedule_id)
+            if previous is not None:
+                return _schedule_response(previous)
+        now = datetime.utcnow()
         schedule = ComplianceSchedule(
-            id=str(uuid.uuid4()), org_id=m.org_id, framework=request.framework.value,
+            id=schedule_id, org_id=m.org_id, framework=request.framework.value,
             frequency=request.frequency.value, recipients=request.recipients,
             filters=request.filters or {}, description=request.description,
             is_active=request.is_active, created_at=now, updated_at=now,
@@ -106,9 +162,10 @@ def list_compliance_schedules(
             query = query.filter_by(framework=framework)
         if is_active is not None:
             query = query.filter_by(is_active=is_active)
-        rows = query.order_by(ComplianceSchedule.id).offset(offset).limit(limit).all()
+        rows = query.order_by(ComplianceSchedule.created_at.desc(), ComplianceSchedule.id).offset(offset).limit(limit).all()
         return ScheduleListResponse(
             schedules=[_schedule_response(row) for row in rows],
+            mapped_frameworks=list(FRAMEWORK_KEYS),
             total=query.count(), offset=offset, limit=limit,
         )
 
@@ -182,10 +239,13 @@ def run_compliance_schedule_now(
 # VIOLATION TRACKING ENDPOINTS
 # ============================================================================
 
-def _violation_response(violation: ComplianceViolation) -> ViolationResponse:
+def _violation_response(violation: ComplianceViolation, links: dict) -> ViolationResponse:
+    plan_id, work = links.get(violation.id, (None, None))
     state = ViolationStatusEnum.OPEN
     if violation.resolved:
         state = ViolationStatusEnum.RESOLVED
+    elif work:
+        state = ViolationStatusEnum.IN_REMEDIATION
     elif violation.acknowledged_at is not None:
         state = ViolationStatusEnum.ACKNOWLEDGED
     return ViolationResponse(
@@ -202,137 +262,105 @@ def _violation_response(violation: ComplianceViolation) -> ViolationResponse:
         acknowledged_at=violation.acknowledged_at,
         acknowledged_by=violation.acknowledged_by,
         acknowledgement_note=violation.acknowledgement_note,
-        remediation_plan_id=None,
+        remediation_plan_id=plan_id,
+        remediation=work,
     )
 
 
 @router.get("/violations", response_model=ViolationListResponse)
 def list_violations(
     request: ViolationFilterRequest = Depends(),
-    current_user=Depends(get_current_user),
     m: OrgMembership = Depends(org_member),
+    db: Session = Depends(get_db),
 ) -> ViolationListResponse:
-    """
-    List compliance violations with filtering options.
-
-    Filter by framework, severity, status, or model ID.
-    """
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            query = session.query(ComplianceViolation).filter(ComplianceViolation.org_id == m.org_id)
-
-            # Apply filters
-            if request.framework:
-                query = query.filter(ComplianceViolation.framework == request.framework.value)
-            if request.severity:
-                query = query.filter(ComplianceViolation.severity == request.severity.value)
-            if request.status:
-                state = case(
-                    (ComplianceViolation.resolved.is_(True), ViolationStatusEnum.RESOLVED.value),
-                    (ComplianceViolation.acknowledged_at.is_not(None), ViolationStatusEnum.ACKNOWLEDGED.value),
-                    else_=ViolationStatusEnum.OPEN.value,
-                )
-                query = query.filter(state == request.status.value)
-            if request.model_id:
-                query = query.filter(ComplianceViolation.model_id == request.model_id)
-
-            # Get total count
-            total = query.count()
-
-            # Apply pagination and sorting
-            violations = query.order_by(ComplianceViolation.detected_at.desc()).offset(
-                request.offset
-            ).limit(request.limit).all()
-
-            return ViolationListResponse(
-                violations=[_violation_response(v) for v in violations],
-                total=total,
-                offset=request.offset,
-                limit=request.limit,
-            )
-
-        finally:
-            session.close()
-
-    except Exception as e:
-        logger.error(f"Error listing violations: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list violations"
+    query = db.query(ComplianceViolation).filter_by(org_id=m.org_id)
+    if request.framework:
+        query = query.filter_by(framework=request.framework.value)
+    if request.severity:
+        query = query.filter_by(severity=request.severity.value)
+    if request.status:
+        assigned = db.query(ServiceRecord).filter_by(namespace=remediation.NAMESPACE, scope=m.org_id).filter(
+            ServiceRecord.record_key == ComplianceViolation.id,
+        ).exists()
+        state = case(
+            (ComplianceViolation.resolved.is_(True), ViolationStatusEnum.RESOLVED.value),
+            (assigned, ViolationStatusEnum.IN_REMEDIATION.value),
+            (ComplianceViolation.acknowledged_at.is_not(None), ViolationStatusEnum.ACKNOWLEDGED.value),
+            else_=ViolationStatusEnum.OPEN.value,
         )
+        query = query.filter(state == request.status.value)
+    if request.model_id:
+        query = query.filter_by(model_id=request.model_id)
+    rows = query.order_by(ComplianceViolation.detected_at.desc(), ComplianceViolation.id).offset(
+        request.offset
+    ).limit(request.limit).all()
+    links = remediation.summaries(db, m.org_id, [row.id for row in rows])
+    return ViolationListResponse(
+        violations=[_violation_response(row, links) for row in rows],
+        total=query.count(), offset=request.offset, limit=request.limit,
+    )
+
+
+def _violation(db: Session, org_id: str, violation_id: str, *, lock=False) -> ComplianceViolation:
+    query = db.query(ComplianceViolation).filter_by(id=violation_id, org_id=org_id)
+    violation = (query.with_for_update() if lock else query).one_or_none()
+    if not violation:
+        raise HTTPException(404, "Violation not found")
+    return violation
+
+
+def _save_violation(db: Session, violation: ComplianceViolation) -> ViolationResponse:
+    db.flush()
+    response = _violation_response(violation, remediation.summaries(db, violation.org_id, [violation.id]))
+    db.commit()
+    return response
 
 
 @router.get("/violations/{violation_id}", response_model=ViolationResponse)
 def get_violation(
-    violation_id: str,
-    current_user=Depends(get_current_user),
-    m: OrgMembership = Depends(org_member),
+    violation_id: str, m: OrgMembership = Depends(org_member), db: Session = Depends(get_db),
 ) -> ViolationResponse:
-    """Get details of a specific compliance violation."""
-    try:
-        session = db_manager.get_sync_session()
-        try:
-            violation = session.query(ComplianceViolation).filter(
-                ComplianceViolation.id == violation_id,
-                ComplianceViolation.org_id == m.org_id,
-            ).first()
-
-            if not violation:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Violation {violation_id} not found"
-                )
-
-            return _violation_response(violation)
-
-        finally:
-            session.close()
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting violation: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get violation"
-        )
+    violation = _violation(db, m.org_id, violation_id)
+    return _violation_response(violation, remediation.summaries(db, m.org_id, [violation_id]))
 
 
 @router.patch("/violations/{violation_id}/acknowledge", response_model=ViolationResponse)
 def acknowledge_violation(
-    violation_id: str,
-    request: ViolationAcknowledgeRequest,
-    current_user=Depends(get_current_user),
-    m: OrgMembership = Depends(org_member),
+    violation_id: str, request: ViolationAcknowledgeRequest,
+    m: OrgMembership = Depends(org_member), db: Session = Depends(get_db),
 ) -> ViolationResponse:
     """Record the first acknowledgement and its audit entry atomically."""
-    with db_manager.get_sync_session() as session, session.begin():
-        # Concurrent acknowledgements wait for the first transaction to finish.
-        violation = session.query(ComplianceViolation).filter(
-            ComplianceViolation.id == violation_id,
-            ComplianceViolation.org_id == m.org_id,
-        ).with_for_update().one_or_none()
-        if violation is None:
-            raise HTTPException(status_code=404, detail=f"Violation {violation_id} not found")
+    violation = _violation(db, m.org_id, violation_id, lock=True)
+    if violation.acknowledged_at is None:
+        violation.acknowledged_at = func.now()
+        violation.acknowledged_by = m.user_id
+        violation.acknowledgement_note = request.notes
+        db.add(AuditLog(
+            org_id=m.org_id, user_id=m.user_id, action="compliance.violation_acknowledged",
+            resource_type="compliance_violation", resource_id=violation.id,
+            details={"framework": violation.framework, "severity": violation.severity},
+        ))
+    return _save_violation(db, violation)
 
-        if violation.acknowledged_at is None:
-            violation.acknowledged_at = func.now()
-            violation.acknowledged_by = m.user_id
-            violation.acknowledgement_note = request.notes
-            session.add(
-                AuditLog(
-                    org_id=m.org_id,
-                    user_id=m.user_id,
-                    action="compliance.violation_acknowledged",
-                    resource_type="compliance_violation",
-                    resource_id=violation.id,
-                    details={"framework": violation.framework, "severity": violation.severity},
-                )
-            )
-            session.flush()
 
-        return _violation_response(violation)
+@router.post("/violations/{violation_id}/remediation", response_model=ViolationResponse)
+def assign_remediation(
+    violation_id: str, request: RemediationAssignment,
+    m: OrgMembership = Depends(org_mutator), db: Session = Depends(get_db),
+) -> ViolationResponse:
+    violation = _violation(db, m.org_id, violation_id, lock=True)
+    remediation.assign(db, m, violation, request)
+    return _save_violation(db, violation)
+
+
+@router.post("/violations/{violation_id}/verify", response_model=ViolationResponse)
+def verify_remediation(
+    violation_id: str, request: RemediationVerification,
+    m: OrgMembership = Depends(org_mutator), db: Session = Depends(get_db),
+) -> ViolationResponse:
+    violation = _violation(db, m.org_id, violation_id, lock=True)
+    remediation.verify(db, m, violation, request)
+    return _save_violation(db, violation)
 
 
 @router.get("/status", response_model=AutomationStatusResponse)
@@ -392,6 +420,8 @@ def get_compliance_reports(
                     id=row.id,
                     framework=row.framework,
                     schedule_id=row.schedule_id,
+                    system_id=row.system_id,
+                    system_name=row.system_name,
                     overall_score=row.overall_score,
                     status=row.status,
                     report_type=row.report_type,

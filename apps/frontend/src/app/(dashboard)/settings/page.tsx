@@ -69,7 +69,7 @@ const SECTIONS = [
   { id: 'developers', label: 'Developers' },
   { id: 'audit-log', label: 'Audit log' },
   // Shown to platform admins only: approving a request creates a new organisation.
-  { id: 'access-requests', label: 'Access requests' },
+  { id: 'access-requests', label: 'Platform access' },
   { id: 'platform-users', label: 'User accounts' },
   { id: 'release-emails', label: 'Release emails' },
 ] as const
@@ -93,7 +93,8 @@ function Settings() {
   const requested = useSearchParams().get('section')
   const platformAdmin = useSession().user?.role === 'admin'
   const sections = SECTIONS.filter((s) => !['access-requests', 'platform-users', 'release-emails'].includes(s.id) || platformAdmin)
-  const [active, setActive] = useState<SectionId>(SECTIONS.find((s) => s.id === requested)?.id ?? 'organisation')
+  const active = sections.find((s) => s.id === requested)?.id ?? 'organisation'
+  const setActive = (id: SectionId) => window.history.pushState(null, '', `/settings?section=${id}`)
   const title = sections.find((s) => s.id === active)?.label
 
   return (
@@ -137,15 +138,18 @@ function AccessRequestsSection() {
   const pending = usePendingAccessRequests(true)
   if (pending.loading) return <Skeleton height={80} />
   if (pending.error) return <Problem message={pending.error} retry={pending.reload} />
-  const n = pending.data.length
+  const n = pending.data.filter((r) => !r.join).length
   return (
     <VStack gap={3}>
       <Text color="secondary">
         {n === 0
-          ? 'No requests are waiting. New requests also arrive by email.'
-          : `${n} ${n === 1 ? 'request is' : 'requests are'} waiting. Approving one creates the organisation and emails the requester a link to choose a password.`}
+          ? 'No new workspace requests are waiting. Check this queue even if email notifications are unavailable.'
+          : `${n} new workspace ${n === 1 ? 'request is' : 'requests are'} waiting. Platform approval creates a new organisation.`}
       </Text>
-      <HStack><Button label="Review access requests" variant={n ? 'primary' : 'secondary'} href="/admin/registrations" /></HStack>
+      <HStack gap={2} wrap="wrap">
+        <Button label="Review platform requests" variant={n ? 'primary' : 'secondary'} href="/admin/registrations" />
+        <Button label="Team join requests" href="/settings?section=team#join-requests" />
+      </HStack>
     </VStack>
   )
 }
@@ -450,11 +454,14 @@ function TeamSection() {
         )}
       </VStack>
 
-      {canManage && joins.data.length > 0 && (
+      {canManage && (
         <VStack gap={2}>
-          <Heading level={3}>Asking to join</Heading>
-          <Text color="secondary">They signed up with an address on one of this organisation&rsquo;s domains.</Text>
-          <List>
+          <Heading level={3} id="join-requests">Team join requests</Heading>
+          <Text color="secondary">Owners and admins review requests from people using a domain registered to {selectedOrg?.name}.</Text>
+          {me?.role === 'admin' && <Button label="Review platform requests" variant="ghost" href="/admin/registrations" />}
+          {joins.loading ? <Skeleton height={60} /> : joins.error ? <Problem message={joins.error} retry={joins.reload} /> : !joins.data.length ? (
+            <Text color="secondary">No team join requests are waiting.</Text>
+          ) : <List>
             {joins.data.map((j) => (
               <ListItem
                 key={j.id}
@@ -471,7 +478,7 @@ function TeamSection() {
                 }
               />
             ))}
-          </List>
+          </List>}
         </VStack>
       )}
 
@@ -495,6 +502,12 @@ function TeamSection() {
 
       <VStack gap={2}>
         <Heading level={3}>Roles</Heading>
+        {canManage && (
+          <p className="text-sm break-words">
+            Assign existing roles here. Owners and admins can create custom roles through the API using{' '}
+            <code>POST /api/v1/organizations/{orgId}/roles</code>.
+          </p>
+        )}
         <ul className="fm-st-roles">
           {BUILT_IN_ROLES.map((r) => (
             <li key={r.value}>
@@ -772,6 +785,12 @@ function AuditSection() {
         </HStack>
         <Button label={exporting ? 'Exporting' : 'Export CSV'} size="sm" variant="secondary" isDisabled={total === 0 || exporting} onClick={() => void exportCsv()} />
       </HStack>
+      <details className="text-sm break-words">
+        <summary>Additional audit report formats</summary>
+        Owners and admins can request a date-based report as JSON, PDF or CSV through the API using{' '}
+        <code>GET /api/v1/organizations/{selectedOrg.id}/compliance/audit-report</code>{' '}
+        with <code>start_date</code> and <code>end_date</code> in YYYY-MM-DD format, plus <code>format</code> set to json, pdf or csv.
+      </details>
       {exportError && <Banner status="error" title="Export failed" description={exportError} isDismissable onDismiss={() => setExportError(null)} />}
       {shown.length === 0 && <Text color="secondary">{filtered ? 'No entries match these filters.' : 'Nothing has been logged for this organisation yet.'}</Text>}
       {shown.length > 0 && <Table<AuditRow> data={shown as AuditRow[]} columns={columns} idKey="id" density="balanced" textOverflow="truncate" />}
@@ -786,12 +805,38 @@ function AuditSection() {
   )
 }
 
-/** The GitHub Action that fails a job unless a system's release gate is green, filled in for one of the organisation's systems. */
+const CI_POLICIES = [
+  {
+    value: 'go', label: 'Go only (default)',
+    requireApproval: false, allowConditional: false,
+    summary: 'Only a go passes, even if approval is pending.',
+  },
+  {
+    value: 'approval', label: 'Require human approval',
+    requireApproval: true, allowConditional: false,
+    summary: 'A go or conditional go passes only after a reviewer approves the release.',
+  },
+  {
+    value: 'conditional', label: 'Allow conditional go',
+    requireApproval: false, allowConditional: true,
+    summary: 'A go or conditional go passes even if approval is pending.',
+  },
+] as const
+type CiPolicy = (typeof CI_POLICIES)[number]
+
+/** Generate a job for the repository. These choices do not change the organisation's gate. */
 function CiGate() {
-  const { systems } = useSystemContext()
+  const { systems, loading, error, refreshSystems } = useSystemContext()
   const [systemId, setSystemId] = useState('')
-  const chosen = systemId || systems[0]?.id || ''
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL?.startsWith('http') ? process.env.NEXT_PUBLIC_API_URL : null
+  const [policy, setPolicy] = useState<CiPolicy>(CI_POLICIES[0])
+  const selected = systemId ? systems.find((s) => s.id === systemId) : systems[0]
+  const chosen = loading || error ? undefined : selected
+  function choosePolicy(value: string) {
+    const next = CI_POLICIES.find((p) => p.value === value)
+    if (next) setPolicy(next)
+  }
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || '/api/proxy'
+  const apiUrl = typeof window === 'undefined' ? apiBase : new URL(apiBase, window.location.origin).href.replace(/\/+$/, '')
   const yaml = `jobs:
   release-gate:
     runs-on: ubuntu-latest
@@ -802,24 +847,44 @@ function CiGate() {
           system: \${{ vars.FAIRMIND_SYSTEM_ID }}
           api-url: \${{ vars.FAIRMIND_API_URL }}
           api-key: \${{ secrets.FAIRMIND_API_KEY }}
-          # Pass on a conditional go, or fail until a person approves:
-          # allow-conditional: "true"
-          # require-approval: "true"`
+          require-approval: "${policy.requireApproval}"
+          allow-conditional: "${policy.allowConditional}"
+          # For fresh fairness evidence, supply your CSV and column names
+          # predictions: artifacts/predictions.csv
+          # outcome: repaid
+          # prediction: approved
+          # attributes: gender,region`
   return (
     <VStack gap={3}>
       <Heading level={3}>Gate releases in CI</Heading>
-      <Text color="secondary">
-        Add this step to a GitHub workflow and the job fails unless the system&apos;s release gate says go. Set the repository variables and secret below.
-      </Text>
-      {systems.length > 0 && (
-        <Selector label="System" value={chosen} onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.name }))} />
+      {loading ? <Skeleton height={40} /> : error ? <Problem message={error} retry={refreshSystems} /> : systems.length > 0 ? (
+        <>
+          <Selector label="System" value={chosen?.id} placeholder="Choose a system" onChange={setSystemId} options={systems.map((s) => ({ value: s.id, label: s.stage === 'retired' ? `${s.name} (retired)` : s.name }))} />
+          {!chosen && <Banner status="warning" title="The selected system is no longer available" description="Choose another system to set up the gate." />}
+        </>
+      ) : <Text color="secondary">Register a system first.</Text>}
+      {chosen?.stage === 'retired' ? (
+        <Banner status="warning" title="Retired systems always block CI" description="Past approvals remain in the decision history. Choose an active system to set up the gate." />
+      ) : chosen && (
+        <>
+          <Selector label="CI policy" value={policy.value} onChange={choosePolicy} options={[...CI_POLICIES]} />
+          <Text color="secondary" role="status">
+            {policy.summary} A no go always blocks the job.
+          </Text>
+          <MetadataList label={{ width: 170 }}>
+            <MetadataListItem label="FAIRMIND_SYSTEM_ID"><Text hasTabularNumbers>{chosen.id}</Text></MetadataListItem>
+            <MetadataListItem label="FAIRMIND_API_URL"><Text>{apiUrl}</Text></MetadataListItem>
+            <MetadataListItem label="FAIRMIND_API_KEY"><Text>Store the key value shown once at creation as a repository secret.</Text></MetadataListItem>
+          </MetadataList>
+          <Text color="secondary">
+            Set the first two values as repository variables and the key as a secret. The GitHub Action is read-only by default. For fresh fairness evidence, uncomment the CSV inputs and set the path and column names. If the upload fails or the gate skips this result, the job fails even after an earlier go.
+          </Text>
+          <CodeBlock code={yaml} language="yaml" hasCopyButton size="sm" />
+          <Text color="secondary">
+            Your team controls deployment. Add <code>needs: release-gate</code> to your deployment job so it runs only after the gate passes.
+          </Text>
+        </>
       )}
-      <MetadataList label={{ width: 170 }}>
-        <MetadataListItem label="FAIRMIND_SYSTEM_ID"><Text hasTabularNumbers>{chosen || 'Register a system first'}</Text></MetadataListItem>
-        <MetadataListItem label="FAIRMIND_API_URL"><Text>{apiUrl ?? 'Your FairMind API address'}</Text></MetadataListItem>
-        <MetadataListItem label="FAIRMIND_API_KEY"><Text>A key from the list above, as a secret</Text></MetadataListItem>
-      </MetadataList>
-      <CodeBlock code={yaml} language="yaml" hasCopyButton size="sm" />
     </VStack>
   )
 }

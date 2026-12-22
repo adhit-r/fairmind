@@ -44,7 +44,22 @@ API keys let tools outside the app act as you. They belong to you, not the organ
 2. Copy the key with **Copy key**. It is shown once and cannot be read again.
 3. To remove a key, choose **Delete**, then **Confirm delete**.
 
-**Gate releases in CI** shows a GitHub Actions step, filled in for a system you choose, that fails the job unless the release gate says go. It lists the three variables to set.
+### Gate releases in CI
+
+Choose an active **System** and a **CI policy**. The selection updates the GitHub Actions example. It takes effect when you add the job to your repository's workflow.
+
+| CI policy | Action input | What passes |
+| --- | --- | --- |
+| Go only (default) | Both flags off | A go, even if approval is pending |
+| Require human approval | `require-approval: "true"` | A go or conditional go with a recorded approval |
+| Allow conditional go | `allow-conditional: "true"` | A go or conditional go, even if approval is pending |
+
+For a release that needs human sign-off, select **Require human approval**. If you set both flags manually, approval is still required. A no go always fails. Retirement blocks CI even when [Decisions](/docs/app/release/decisions) still shows a past approval.
+
+1. Set the repository variables `FAIRMIND_SYSTEM_ID` and `FAIRMIND_API_URL` to the values shown. Keep the `/api/proxy` suffix when shown. The CLI adds `/api/v1` itself. Store the key value shown at creation as the repository secret `FAIRMIND_API_KEY`.
+2. Copy the example into your workflow. If you already have a `jobs:` section, copy only the `release-gate:` entry beneath it. By default the Action reads the current gate once.
+3. For a fresh fairness test, make the CSV available in that job. Set `predictions` to its path and supply `outcome`, `attributes` and either `prediction` or `score`. If the upload fails or the gate omits the new evidence, the job fails even if an earlier verdict was go.
+4. Your team owns deployment. Add `needs: release-gate` to your deployment job so it waits for the gate to pass. FairMind does not deploy your system.
 
 ## Audit log
 

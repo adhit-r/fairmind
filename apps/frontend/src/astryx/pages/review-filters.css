@@ -1,0 +1,12 @@
+.fm-review-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.fm-review-filters label {
+  position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 12px;
+  cursor: pointer; font-size: 13px; font-weight: 500; color: var(--fm-ink); background: var(--color-background-primary, white);
+  border: 1px solid var(--fm-line); border-radius: 999px;
+}
+.fm-review-filters [role="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.fm-review-filters span { font-variant-numeric: tabular-nums; font-weight: 650; }
+.fm-review-filters label:hover { border-color: var(--fm-ink3); }
+.fm-review-filters label:has([aria-checked="true"]) { background: var(--fm-ink); border-color: var(--fm-ink); color: white; }
+.fm-review-filters label:has(:focus-visible) { outline: 2px solid var(--fm-ink); outline-offset: 2px; }
+@media (forced-colors: active) { .fm-review-filters label:has([aria-checked="true"]) { outline: 2px solid Highlight; } }

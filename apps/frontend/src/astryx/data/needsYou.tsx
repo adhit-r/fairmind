@@ -1,14 +1,17 @@
 'use client'
 
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
+import { needsSecondReview } from '@/lib/api/hooks/useApplicability'
 import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/usePacks'
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { reviewHref, useApprovalRequests } from '@/astryx/data/approvals'
+import { useApprovalRequests } from '@/astryx/data/approvals'
+import { useReviewUpdates, useReviewRevalidation } from './reviewUpdates'
+import type { ReleaseReview } from '@/lib/assurance/reviewLinks'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
 import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
@@ -33,6 +36,7 @@ export interface Item {
   detail: string
   who: string
   href?: string
+  release?: ReleaseReview
   /** What the primary button does; absent when the row is a link only. */
   cta?: string
   /** True when the action needs the side panel (notes and a choice). */
@@ -40,7 +44,9 @@ export interface Item {
 }
 
 interface NeedsYou {
+  refreshRegister: () => void
   approvals: ReturnType<typeof useApprovalRequests>
+  pendingBySystem: ReadonlyMap<string, string>
   items: Item[]
   reportAssignments: Resource<ReviewAssignment[]>
   total: number | undefined
@@ -89,6 +95,13 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const orgId = selectedOrg?.id ?? null
   const approvals = useApprovalRequests()
   const { records, loading: systemsLoading, error: systemsError, refreshSystems } = useSystemContext()
+  const { reload: reloadApprovals } = approvals
+  const refreshRegister = useCallback(() => {
+    reloadApprovals()
+    void refreshSystems()
+  }, [reloadApprovals, refreshSystems])
+  useReviewUpdates(refreshRegister)
+  useReviewRevalidation(orgId, approvals.data)
   const waiting = useWaitingRuns()
   const plan = usePlan()
   const policies = usePolicyResource<Policy[]>(orgId, '')
@@ -108,9 +121,18 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const planLoading = !plan.data && !plan.error
     const tasks = plan.data?.status === 'discovery' ? [] : plan.data?.tasks
     const out: Item[] = []
-    for (const r of itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)) {
-      if (r.status !== 'pending' || !names.has(r.entity_id)) continue
-      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', href: reviewHref(r.entity_id, r.id) })
+    const requests = itemsFrom('Release approvals', approvals.data, approvals.error, approvals.loading)
+    // The register is newest first. Only the current request of an active system can be reviewed.
+    const unseenActiveSystemIds = new Set(systemRows.filter(s => (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired').map(s => s.id))
+    const pendingBySystem = new Map<string, string>()
+    for (const r of requests) {
+      if (!unseenActiveSystemIds.has(r.entity_id)) continue
+      unseenActiveSystemIds.delete(r.entity_id)
+      if (r.status === 'pending') pendingBySystem.set(r.entity_id, r.id)
+    }
+    for (const r of requests) {
+      if (pendingBySystem.get(r.entity_id) !== r.id) continue
+      out.push({ id: `approval:${r.id}`, kind: 'approval', title: `Release decision for ${names.get(r.entity_id) ?? 'a system'}`, detail: 'Waiting for a reviewer to approve or reject the release.', who: r.requested_by ? `Requested by ${r.requested_by}` : 'Requested', cta: 'Review', release: { systemId: r.entity_id, requestId: r.id } })
     }
     for (const run of itemsFrom('Workflow runs', waiting.data, waiting.error, waiting.loading)) {
       const approval = run.waitingFor === 'approval'
@@ -121,11 +143,11 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     }
     for (const t of itemsFrom('Plan tasks', tasks, plan.error, planLoading)) {
       if (t.state !== 'needs_you' && t.state !== 'review') continue
-      out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open plan' })
+      out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open team tasks' })
     }
     for (const s of systemRows) {
       const a = s.applicability
-      if (!a || !a.tierBelowSuggestion || a.overrideAcceptedBy) continue
+      if (!a || !needsSecondReview(a)) continue
       out.push({ id: `tier:${s.id}`, kind: 'tier', title: `Tier lowered on ${s.name}`, detail: `Set to ${a.tier} where the rules suggested ${a.suggestedTier}.${a.reason ? ` Reason: ${a.reason}` : ''}`, who: `Changed by ${a.confirmedBy}`, cta: 'Accept lower tier' })
     }
     for (const p of itemsFrom('Policies', policies.data, policies.error, policies.loading)) {
@@ -152,14 +174,15 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const loading = systemsLoading || [approvals, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
       approvals,
+      refreshRegister,
+      pendingBySystem,
       items: out,
       reportAssignments,
       total: loading || errors.length || assignments.loading || reportRows === null ? undefined : out.length + reportRows.length,
       loading,
       errors,
       reload: () => {
-        approvals.reload()
-        void refreshSystems()
+        refreshRegister()
         waiting.reload()
         policies.reload()
         alerts.reload()
@@ -170,7 +193,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       },
       records,
     }
-  }, [approvals, records, systemsLoading, systemsError, refreshSystems, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
+  }, [approvals, records, systemsLoading, systemsError, refreshRegister, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
