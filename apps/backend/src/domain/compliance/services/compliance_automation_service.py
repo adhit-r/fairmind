@@ -18,17 +18,11 @@ from database.governance_models import GovernanceAISystem, ServiceRecord
 from database.models import ComplianceReport, ComplianceSchedule, ComplianceViolation
 from domain.reports.services.report_generator_service import ReportGeneratorService
 from src.application.services.clause_map_service import clause_map
-from src.application.services.compliance_schedule_service import next_occurrence, schedule_filters
+from src.common.compliance_schedule import FRAMEWORK_KEYS, next_occurrence, schedule_filters
 from src.infrastructure.email.compliance_notifier import NotificationChannel, compliance_notifier
 
 logger = logging.getLogger(__name__)
 DELIVERY_NAMESPACE = "compliance.report.email"
-FRAMEWORK_KEYS = {
-    "EU_AI_ACT": "EUAIA",
-    "ISO_IEC_42001": "ISO42001",
-    "NIST_AI_RMF": "NISTRMF",
-    "IEEE_7000": "IEEEAI",
-}
 GateReader = Callable[[Session, str, str], dict]
 # A failed delivery backs off from 5 minutes, doubling up to 6 hours; after MAX_DELIVERY_ATTEMPTS it stops and stays
 # recorded as failed. A schedule whose reports cannot be generated is tried again after SCHEDULE_RETRY.
@@ -143,6 +137,7 @@ class ComplianceAutomationService:
         now = due_at or datetime.utcnow()
         files = []
         pending = []
+        claimed_slot = None
         try:
             with db_manager.get_session() as db:
                 query = db.query(ComplianceSchedule).filter_by(id=schedule_id, is_active=True)
@@ -151,6 +146,7 @@ class ComplianceAutomationService:
                 schedule = query.with_for_update(skip_locked=True).first()
                 if not schedule or not schedule.org_id:
                     return
+                claimed_slot = {"next_run": schedule.next_run, "updated_at": schedule.updated_at}
 
                 for system in self._systems(db, schedule):
                     data = self._compliance_from_evidence(db, schedule, system)
@@ -162,6 +158,7 @@ class ComplianceAutomationService:
                     report = ComplianceReport(
                         id=str(uuid.uuid4()), org_id=schedule.org_id,
                         framework=schedule.framework, schedule_id=schedule.id,
+                        system_id=system.id, system_name=system.name,
                         overall_score=data["score"], status=data["status"], report_type="pdf",
                         file_path=str(path), file_size=path.stat().st_size,
                     )
@@ -193,10 +190,13 @@ class ComplianceAutomationService:
                     path.unlink(missing_ok=True)
                 except OSError:
                     logger.exception("Could not remove incomplete compliance report %s", path)
-            if due_at:  # a scheduled run that fails waits SCHEDULE_RETRY instead of failing again on every sweep
+            if due_at and claimed_slot is not None:
+                # Rollback released the lock. Another worker may have finished or the schedule may have changed.
                 try:
                     with db_manager.get_session() as db:
-                        db.query(ComplianceSchedule).filter_by(id=schedule_id).update({"next_run": now + SCHEDULE_RETRY})
+                        db.query(ComplianceSchedule).filter_by(
+                            id=schedule_id, is_active=True, **claimed_slot,
+                        ).update({"next_run": now + SCHEDULE_RETRY})
                 except Exception:
                     logger.exception("Could not postpone compliance schedule %s", schedule_id)
             return

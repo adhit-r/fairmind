@@ -237,10 +237,9 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _scalar(value: Any) -> bool:
+    """A metric value: a number or null, never text, so no label or column name leaves through a metric."""
     if value is None:
         return True
-    if isinstance(value, str):
-        return len(value) <= 64
     if isinstance(value, bool):
         return False
     if isinstance(value, int):

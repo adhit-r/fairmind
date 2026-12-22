@@ -40,6 +40,11 @@ class InProcess(httpx.BaseTransport):
 @pytest.fixture
 def api(environmental_governance_client):
     """(transport, api key, org id) of a signed-in owner of a fresh organisation."""
+    # This fixture clones ORM tables only. Sharing also checks deliveries, which
+    # are installed by the SQL migration in a deployed database.
+    migration = APPS / "backend" / "migrations" / "041_report_deliveries.sql"
+    with environmental_governance_client.session_factory.begin() as session:
+        session.connection().exec_driver_sql(migration.read_text(encoding="utf-8"))
     client = environmental_governance_client.client
     key = client.headers["Authorization"].removeprefix("Bearer ")
     return InProcess(client), key, environmental_governance_client.org_id

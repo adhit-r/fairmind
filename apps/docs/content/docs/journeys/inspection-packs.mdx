@@ -3,26 +3,51 @@ title: Inspection packs
 description: Build a hashed evidence pack for chosen systems and frameworks, share a read-only auditor link, and let the auditor verify it offline.
 ---
 
-An inspection pack is the answer to "show me" from a validator or auditor. It freezes, for each system you choose, the release gate, the clause coverage for the frameworks you choose, a hash for every evidence record and the latest decision seals. The pack carries its own hash, so the auditor can check it without trusting FairMind.
+A standalone inspection pack freezes the release gate, evidence and decisions for the selected systems. Frameworks filter the clause map. The pack also includes organisation records such as policies and the ledger. To share only an approved report, [send that report version as an auditor pack](/docs/app/records/auditor-packs#choose-the-right-scope).
 
 ## Build a pack
 
 1. Open **Records › Audits › Auditor packs** and press **Build a pack**.
-2. Give it a title, pick frameworks (EU AI Act, ISO/IEC 42001, NIST AI RMF and India AI Governance Guidelines are preselected) and pick the systems. You need access to every system you include.
-3. **Build pack**. The pack is a snapshot: evidence added later does not change it. Build a new pack to capture it.
+2. Give it a title and select at least one framework and one AI system. You need access to every system you include.
+3. Choose **Build pack**. Older packs keep their original contents. Build a new pack to capture later verification or evidence.
+
+## Review remediation
+
+Choose **Preview as auditor** and expand **Full record**. Under each system, look for **Remediation**. Where linked violations are supported, the pack automatically includes any recorded verification note, reviewer ID and UTC verification time. Check that the recipient may see the full note.
+
+Read the Plan task, finding and violation statuses separately. A task can be **Done** and a finding **Resolved** while the violation still awaits verification.
+
+- Match **Finding ID** to the same ID in the **Risk register** to review the finding and its treatment.
+- For a verified retest, match **Retest evidence ID** to the same ID in **Evidence records**. This identifies the exact passing run the reviewer used, even if the same check ran again that day.
+- For **Manual review**, check the note and supporting records. A manual decision alone does not establish that a retest passed.
 
 ## Share a read-only link
 
-On the pack card choose **Share a link**. The full address is shown once; FairMind keeps only a fingerprint of it, so it cannot be shown again. The link works for 30 days and shows the same summary the pack page does: gate verdict, clause coverage per framework, evidence count and seal status for each system. It cannot change anything.
+With organisation mutation permission, choose **Review and share**, then **Create auditor link**. Choose **Copy** while the address is visible. FairMind shows it once. Anyone holding the link can read and download the full pack for 30 days.
 
-**Stop sharing** ends access at once. Sharing needs organisation mutation permission.
+**Revoke link** or **Stop sharing** ends access immediately. **Replace auditor link** disables the old address. Recipients keep any copies they already downloaded.
 
 A wrong link shows the same page as a pack that does not exist, so a link cannot be used to learn which packs exist. An expired link says it has expired.
 
 ## Verify offline
 
-The auditor downloads the pack with **Download** and checks it on their own computer. **How to verify a pack** on the Auditor packs page shows the one command to run. The check needs no connection to FairMind: it recomputes the pack's hash and each system's evidence chain, and reports anything that was changed, added or removed.
+On the shared page, choose **Save pack.json**. With the FairMind CLI installed, run `fairmind verify pack.json` offline. This checks the manifest hash, the evidence chains, the organisation ledger and each workflow run's event chain. The auditor still needs to assess whether the records support the decision.
+
+If you keep signed ledger checkpoints, also check the pack against them and the public key you pinned when first given it:
+
+```bash
+pip install 'fairmind-cli[checkpoints]'
+fairmind verify pack.json --checkpoints checkpoints.json --key pinned.jwk
+```
+
+The report names any checkpoint that is past the end of the ledger (entries removed), whose hash no longer matches (the ledger was recomputed), or that the pinned key did not sign for this organisation. Add `--json` for the full result. See the [ledger trust model](https://github.com/adhit-r/fairmind/blob/main/docs/ledger-trust-model.md) for what checkpoints do and do not cover.
+
+## Workflow runs in the pack
+
+Packs built from version 4 on include, for each done workflow run, every event of the run with the fields its hash covers. For each step this shows who submitted it (a user ID, or `agent`), whether the agent drafted it with the organisation's model (`mode: llm`, with provider, model and prompt hash) or by rules (`mode: rules`), and `routeBy: rules` where rules chose the branch because the model named none. Gate events show who decided and their notes. When a run finishes, its final hash is also recorded on the organisation ledger, so checkpoints cover the run too.
+
+Step summaries and gate notes appear exactly as people or the agent wrote them, as evidence content and approval notes already do. They cannot be redacted without breaking the hashes, so check that the recipient may see them before you share. Each event adds about 400 bytes plus its summary text: a typical 16-event run adds about 7 KB.
 
 ## What verification proves
 
-Verification proves the file is internally consistent: no field was edited and no evidence entry was added, removed or changed without recomputing every hash. It does not prove the file is the one FairMind produced, because someone who edits the pack can also recompute its hashes. To close that gap, compare the pack hash in the file with the hash on the auditor link page, which FairMind serves from its own record, or with the hash you were sent when the pack was built.
+Verification proves the file is internally consistent: no field was edited and no evidence entry, ledger entry or run event was added, removed or changed without recomputing every hash. With checkpoints, it also shows that the ledger, and the runs whose heads are on it, were not cut off or recomputed up to your newest checkpoint. It does not prove the file is the one FairMind produced, because someone who edits the pack can also recompute its hashes. To close that gap, compare the pack hash in the file with the hash on the auditor link page, which FairMind serves from its own record, or with the hash you were sent when the pack was built.

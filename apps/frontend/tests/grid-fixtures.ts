@@ -60,11 +60,11 @@ export const ONE_PER_TIER = {
   requirements: frameworkSystems.requirements.map((r) => ({ ...r, cells: [r.cells[0], r.cells[0], r.cells[0]] })),
 }
 
-export async function installGridFixtures(page: Page, fwSystems: unknown = frameworkSystems) {
-  await page.addInitScript(() => {
+export async function installGridFixtures(page: Page, fwSystems: unknown = frameworkSystems, { preserveOrg = false } = {}) {
+  await page.addInitScript((preserveOrg) => {
     window.localStorage.setItem('access_token', 'playwright-token')
-    window.localStorage.setItem('selected_org_id', 'org-1')
-  })
+    if (!preserveOrg) window.localStorage.setItem('selected_org_id', 'org-1')
+  }, preserveOrg)
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api/proxy', '')
     if (path === '/api/v1/whats-new') return json(route, { releases: [], seen: null, emails: false })
@@ -99,4 +99,14 @@ export async function layoutFacts(page: Page) {
     legends: document.querySelectorAll('.mx-legend').length,
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }))
+}
+
+/** Complete the non-approval feeds with one workflow, so inbox counts are meaningful. */
+export async function installReviewFeeds(page: Page) {
+  await page.route('**/plan?**', route => route.fulfill({ json: { exists: false, status: 'discovery' } }))
+  await page.route('**/internal-audits/mine?**', route => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/v1/tasks?**', route => route.fulfill({ json: { tasks: [] } }))
+  await page.route('**/runs?status=waiting**', route => route.fulfill({ json: [
+    { id: 'run-1', workflowName: 'Check rollout', waitingFor: 'input' },
+  ] }))
 }

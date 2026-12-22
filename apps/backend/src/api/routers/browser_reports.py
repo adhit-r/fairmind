@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
 from api.routes.laptop_reports import _row as script_row
-from api.routes.laptop_reports import domains_of
+from api.routes.laptop_reports import ReportTimes, domains_of
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
 
@@ -96,21 +96,26 @@ async def receive_report(http: Request, db: Session = Depends(get_db)):
     return {"received": True}
 
 
-def reports_as_facts(db: Session, org: str, max_age_days: int = 30) -> List[tuple]:
+def reports_as_facts(db: Session, org: str, max_age_days: int = 30, *, times: Optional[Dict[str, ReportTimes]] = None) -> List[tuple]:
     """Answers from the last 30 days as account facts (work or personal) and visits (the site was opened)."""
     cutoff = datetime.now(timezone.utc).timestamp() - max_age_days * 86400
     accounts: List[Dict[str, Any]] = []
     visits: List[Dict[str, Any]] = []
-    for (r,) in db.execute(text("SELECT report_json FROM governance_browser_reports WHERE org_id = :org"), {"org": org}).fetchall():
+    rows = db.execute(text("SELECT integration_id, report_json, received_at FROM governance_browser_reports WHERE org_id = :org"), {"org": org})
+    for iid, r, received in rows:
         rep = json.loads(r)
+        if times is not None:
+            # A report can retain a prior site's answer without a new recognised visit.
+            observed = max((a["at"] for site, a in rep["sites"].items() if site in SITES), default=None)
+            times.setdefault(iid, ReportTimes()).record(received, observed)
         where = BROWSERS.get(rep["browser"], rep["browser"])
         for site, a in rep["sites"].items():
             if site not in SITES or datetime.fromisoformat(a["at"]).timestamp() < cutoff:
                 continue
             if a["class"] in ("work", "personal"):
-                accounts.append({"service": SITES[site], "class": a["class"], "user": rep["person"], "browser": where, "reason": a.get("reason")})
+                accounts.append({"service": SITES[site], "class": a["class"], "user": rep["person"], "browser": where, "reason": a.get("reason"), "observedAt": a["at"]})
             else:
-                visits.append({"service": SITES[site], "user": rep["person"], "browser": where})
+                visits.append({"service": SITES[site], "user": rep["person"], "browser": where, "observedAt": a["at"]})
     return [(KIND, json.dumps({"browser_accounts": accounts, "browser_visits": visits}))] if accounts or visits else []
 
 

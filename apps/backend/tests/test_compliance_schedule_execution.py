@@ -1,17 +1,90 @@
 """Exercise schedule changes, restart recovery, scoped evidence and delivery on PostgreSQL."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 
 from api.routes.compliance_automation import compliance_automation_service
 from database.connection import db_manager
 from database.governance_models import GovernanceAISystem
-from database.models import ComplianceReport, ComplianceSchedule
+from database.models import ComplianceReport, ComplianceSchedule, OrganizationMember
 from src.domain.compliance.services import compliance_automation_service as automation_module
-from tests.test_org_isolation_audit import ORG_A, A, A_ADMIN, B, automation, db  # noqa: F401
+from tests.test_org_isolation_audit import ORG_A, ORG_B, OWNER_B, A, A_ADMIN, B, automation, db  # noqa: F401
+
+
+SCHEDULES = "/api/v1/compliance/schedules"
+DAILY = {"framework": "EU_AI_ACT", "frequency": "daily", "recipients": []}
+
+
+def test_schedule_options_match_the_report_clause_maps_and_keep_legacy_rows(automation, db, monkeypatch):
+    listed = automation.get(SCHEDULES, headers=A).json()
+    mapped = {"EU_AI_ACT", "ISO_IEC_42001", "NIST_AI_RMF", "IEEE_7000"}
+    assert set(listed["mapped_frameworks"]) == mapped
+    legacy, = listed["schedules"]
+    assert legacy["framework"] == "GDPR"
+    for framework in ("GDPR", "DPDP_ACT_2023", "NITI_AAYOG_PRINCIPLES", "MEITY_GUIDELINES"):
+        response = automation.post(SCHEDULES, headers=A_ADMIN, json={**DAILY, "framework": framework})
+        assert response.status_code == 422, response.text
+    assert automation.get(SCHEDULES, headers=A).json()["schedules"] == [legacy]
+
+    service = compliance_automation_service
+    monkeypatch.setattr(service, "gate_reader", lambda *_: {"checks": []})
+    with db[1]() as session:
+        system = session.get(GovernanceAISystem, "system-a")
+        previous = service._compliance_from_evidence(session, session.get(ComplianceSchedule, legacy["id"]), system)
+        assert previous["status"] == "Not assessed" and previous["requirements"] == []
+        for framework in mapped:
+            response = automation.post(SCHEDULES, headers=A_ADMIN, json={**DAILY, "framework": framework})
+            assert response.status_code == 201, response.text
+            row = session.get(ComplianceSchedule, response.json()["id"])
+            assert service._compliance_from_evidence(session, row, system)["requirements"]
+
+
+def test_create_retry_preserves_edits_and_cannot_recreate_a_deleted_schedule(automation):
+    headers = {**A_ADMIN, "Idempotency-Key": str(uuid4())}
+    created = automation.post(SCHEDULES, headers=headers, json=DAILY)
+    assert created.status_code == 201, created.text
+    path = f"{SCHEDULES}/{created.json()['id']}"
+    paused = automation.put(path, headers=A_ADMIN, json={"is_active": False}).raise_for_status().json()
+    retry = automation.post(SCHEDULES, headers=headers, json=DAILY)
+    assert retry.status_code == 201 and retry.json() == paused
+    changed = automation.post(SCHEDULES, headers=headers, json={**DAILY, "recipients": ["other@example.org"]})
+    assert changed.status_code == 409
+    assert automation.get(path, headers=A).json() == paused
+    assert automation.delete(path, headers=A_ADMIN).status_code == 204
+    assert automation.post(SCHEDULES, headers=headers, json=DAILY).status_code == 409
+    assert automation.get(path, headers=A).status_code == 404
+
+
+def test_creation_identity_is_scoped_to_org_user_and_intent(automation, db):
+    # The same person can schedule in both organisations. Two people can schedule in A.
+    with db[1].begin() as session:
+        session.add(OrganizationMember(org_id=UUID(ORG_A), user_id=UUID(OWNER_B), role="editor", status="active"))
+    key = str(uuid4())
+
+    def create(org, actor, intent):
+        headers = {**actor, "Idempotency-Key": intent} if intent else actor
+        result = automation.post(SCHEDULES, params={"org_id": org}, headers=headers, json=DAILY)
+        assert result.status_code == 201, result.text
+        return result.json()["id"]
+
+    ids = {
+        create(ORG_A, A, key), create(ORG_A, B, key), create(ORG_B, B, key),
+        create(ORG_A, A, str(uuid4())), create(ORG_A, A, None), create(ORG_A, A, None),
+    }
+    assert len(ids) == 6
+
+
+def test_invalid_creation_key_is_rejected_before_any_schedule_is_written(automation):
+    for key in ("", "two words", "x" * 129):
+        response = automation.post(SCHEDULES, headers={**A_ADMIN, "Idempotency-Key": key}, json=DAILY)
+        assert response.status_code == 422
+    assert automation.get(SCHEDULES, headers=A).json()["total"] == 1  # Only the original GDPR row.
 
 
 def test_create_update_pause_and_run_persist_the_next_occurrence(automation):
@@ -60,6 +133,51 @@ def ready(db, tmp_path, monkeypatch):
             next_run=datetime(2026, 1, 2),
         ))
     return db[1]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_creation_and_duplicate_sweeps_produce_one_report_per_system_per_interval(
+    automation, ready, monkeypatch,
+):
+    with ready.begin() as session:
+        session.query(ComplianceSchedule).update({"is_active": False})  # Pause the fixture schedules.
+    headers = {**A_ADMIN, "Idempotency-Key": str(uuid4())}
+    start = Barrier(2, timeout=15)
+
+    def submit(_):
+        start.wait()
+        response = automation.post(SCHEDULES, headers=headers, json=DAILY)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        created, retry = pool.map(submit, range(2))
+    assert created == retry
+    with ready() as session:
+        schedule = session.query(ComplianceSchedule).filter_by(is_active=True).one()
+        assert schedule.id == created["id"]
+        first_due = schedule.next_run
+
+    checked = []
+
+    def read_gate(session, system_id, tier):
+        checked.append(system_id)
+        return {"checks": []}
+
+    service = compliance_automation_service
+    monkeypatch.setattr(service, "gate_reader", read_gate)
+    for day in range(2):
+        boundary = first_due + timedelta(days=day)
+        await service.run_due(boundary)
+        await service.run_due(boundary)
+        assert sorted(checked) == ["same-name", "system-a"]
+        checked.clear()
+        with ready() as session:
+            reports = session.query(ComplianceReport).filter_by(schedule_id=created["id"]).all()
+            assert sorted((r.system_id, r.system_name) for r in reports) == sorted(
+                [("system-a", "System A"), ("same-name", "System A")] * (day + 1)
+            )
+            assert session.get(ComplianceSchedule, created["id"]).next_run == boundary + timedelta(days=1)
 
 
 @pytest.mark.asyncio
@@ -268,3 +386,41 @@ async def test_a_delivery_that_keeps_failing_backs_off_then_stops(ready, monkeyp
         job = session.query(ServiceRecord).filter_by(namespace=automation_module.DELIVERY_NAMESPACE).one()
         payload = json.loads(job.payload_json)
         assert payload["failed_at"] and payload["attempts"] == automation_module.MAX_DELIVERY_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["completed", "edited", "unchanged"])
+async def test_failed_sweep_postpones_only_the_unchanged_due_slot(ready, monkeypatch, change):
+    from sqlalchemy import event
+
+    service = compliance_automation_service
+    now = datetime(2026, 1, 8, 12)
+    next_boundary = datetime(2026, 1, 9)
+    with ready.begin() as session:
+        session.get(ComplianceSchedule, "due").next_run = None  # Legacy schedules are immediately due.
+
+    def after_rollback(_session):
+        # Commit between release of the row lock and the failed worker's retry update.
+        with ready.begin() as other:
+            schedule = other.get(ComplianceSchedule, "due")
+            if change == "completed":
+                schedule.last_run = now
+                schedule.next_run = next_boundary
+            elif change == "edited":
+                schedule.recipients = []
+                schedule.updated_at = now
+
+    def fail_gate(session, system_id, tier):
+        event.listen(session, "after_rollback", after_rollback, once=True)
+        raise RuntimeError("Gate unavailable")
+
+    monkeypatch.setattr(service, "gate_reader", fail_gate)
+    await service.run_due(now)
+    with ready() as session:
+        schedule = session.get(ComplianceSchedule, "due")
+        if change == "completed":
+            assert schedule.last_run == now and schedule.next_run == next_boundary
+        elif change == "edited":
+            assert schedule.updated_at == now and schedule.next_run is None
+        else:
+            assert schedule.next_run == now + automation_module.SCHEDULE_RETRY

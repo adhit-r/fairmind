@@ -15,6 +15,7 @@ import { useSession } from '@/context/SessionContext'
 import { useOrg } from '@/context/OrgContext'
 import { TaskForm, assigneeFields, initials, personName, useAssignees } from '@/components/tasks/TaskForm'
 import { useTask, useTaskActions, useTasks, type Task, type TaskStatus } from '@/lib/api/hooks/useTasks'
+import { findingHref } from '@/lib/assurance/evaluationLinks'
 
 type View = 'team' | 'done'
 const STATUS_LABEL: Record<TaskStatus, string> = { open: 'Open', in_progress: 'In progress', blocked: 'Blocked', done: 'Done' }
@@ -35,15 +36,16 @@ function bucket(t: Task): string {
 const BUCKETS = ['Overdue', 'Due this week', 'Later', 'No due date']
 
 export function useNames() {
-  const { members, agents } = useAssignees()
+  const { members, agents, membersUnavailable } = useAssignees()
   return useMemo(() => {
     const people = new Map(members.map((m) => [m.user_id, personName(m)]))
     const robots = new Map(agents.map((a) => [a.key, a.name]))
+    const person = (id: string) => people.get(id) ?? (membersUnavailable ? id : 'A former member')
     return {
-      of: (id: string | null | undefined) => (!id ? 'Nobody' : id.startsWith('agent:') ? robots.get(id.slice(6)) ?? 'An agent' : people.get(id) ?? 'A former member'),
-      assignee: (t: Task) => (t.assigneeAgent ? robots.get(t.assigneeAgent) ?? t.assigneeAgent : t.assigneeUserId ? people.get(t.assigneeUserId) ?? 'A former member' : null),
+      of: (id: string | null | undefined) => (!id ? 'Nobody' : id.startsWith('agent:') ? robots.get(id.slice(6)) ?? 'An agent' : person(id)),
+      assignee: (t: Task) => (t.assigneeAgent ? robots.get(t.assigneeAgent) ?? t.assigneeAgent : t.assigneeUserId ? person(t.assigneeUserId) : null),
     }
-  }, [members, agents])
+  }, [members, agents, membersUnavailable])
 }
 
 function Avatar({ task, names }: { task: Task; names: ReturnType<typeof useNames> }) {
@@ -95,6 +97,7 @@ export function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () 
   const [failure, setFailure] = useState<string | null>(null)
   const t = task.data
   const canEdit = selectedOrg?.role === 'owner' || selectedOrg?.role === 'admin' || selectedOrg?.role === 'editor'
+    || selectedOrg?.permissions?.includes('model:write') === true
   const isMine = !!t && t.assigneeUserId === me?.id
 
   async function act(key: string, call: () => Promise<{ success: boolean; error?: string }>) {
@@ -110,6 +113,10 @@ export function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () 
   if (task.loading && !t) return <Skeleton height={420} />
   if (!t) return <EmptyState title="This task could not load" description={task.error ?? 'It may have been removed.'} />
   const assigneeValue = t.assigneeAgent ? `agent:${t.assigneeAgent}:${t.agentAction}` : t.assigneeUserId ? `user:${t.assigneeUserId}` : ''
+  const violationId = t.events.find((event) => event.kind === 'violation_linked' && event.detail.violationId)?.detail.violationId
+  const subjectHref = t.systemId && t.subject.type === 'finding' && t.subject.id
+    ? findingHref(t.systemId, t.subject.id)
+    : t.systemId ? `/systems/${encodeURIComponent(t.systemId)}` : '#'
 
   return (
     <aside className="fm-card tk-panel" aria-labelledby="tk-title">
@@ -150,11 +157,12 @@ export function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () 
         </dd>
       </dl>
       {t.subject.type !== 'none' && (
-        <Link className="tk-about" href={t.systemId ? `/systems/${encodeURIComponent(t.systemId)}` : '#'}>
+        <Link className="tk-about" href={subjectHref}>
           <span className="tk-lab">About</span>
           <b>{t.subject.label ?? SUBJECT_LABEL[t.subject.type]}</b>
         </Link>
       )}
+      {violationId && <Link className="font-semibold underline" href={`/compliance-automation?violation=${encodeURIComponent(violationId)}`}>View violation</Link>}
       {t.assigneeAgent && canEdit && (
         <Button variant="secondary" size="sm" label={busy === 'run' ? 'Agent working' : 'Run the agent again'} isDisabled={busy !== null} onClick={() => void act('run', () => runAgent(t.id))} />
       )}
@@ -192,7 +200,8 @@ export function TaskPanel({ id, onChanged, names }: { id: string; onChanged: () 
           {t.events.map((e, i) => (
             <li key={i}>
               <b>{names.of(e.actor)}</b>{' '}
-              {e.kind === 'created' ? 'created it' : e.kind === 'assigned' ? `assigned it to ${names.of(e.detail.to)}` : e.kind === 'status' ? `set status to ${STATUS_LABEL[(e.detail.to ?? 'open') as TaskStatus]}` : e.kind === 'due' ? `set the due date to ${dueLabel(e.detail.to ?? null)}` : `set priority to ${e.detail.to}`}{' '}
+              {e.kind === 'violation_linked' ? `linked it to violation ${e.detail.violationId}`
+                : e.kind === 'created' ? 'created it' : e.kind === 'assigned' ? `assigned it to ${names.of(e.detail.to)}` : e.kind === 'status' ? `set status to ${STATUS_LABEL[(e.detail.to ?? 'open') as TaskStatus]}` : e.kind === 'due' ? `set the due date to ${dueLabel(e.detail.to ?? null)}` : `set priority to ${e.detail.to}`}{' '}
               · {new Date(e.createdAt).toLocaleDateString()}
             </li>
           ))}

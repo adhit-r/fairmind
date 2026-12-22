@@ -2,13 +2,13 @@
 
 import '@/astryx/pages/needs-you.css'
 import '@/astryx/pages/tasks.css'
-import { useEffect, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
+import { ReviewFilters } from '@/astryx/ReviewFilters'
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
@@ -19,10 +19,17 @@ import { ReportReviewQueue } from './ReportReviewQueue'
 import { usePackActions } from '@/lib/api/hooks/usePacks'
 import { usePolicyActions } from '@/lib/api/hooks/usePolicies'
 import { acceptOverride } from '@/lib/api/hooks/useApplicability'
+import { reviewHref, useReviewFilter } from '@/lib/assurance/reviewLinks'
 import { KIND, useNeedsYou, type Item, type Kind } from '@/astryx/data/needsYou'
 import { TaskPanel, useNames } from '@/components/tasks/TaskViews'
 
+const kinds = Object.keys(KIND) as Kind[]
+
 export default function NeedsYouPage() {
+  return <Suspense fallback={<Skeleton height={64} />}><ReviewQueue /></Suspense>
+}
+
+function ReviewQueue() {
   const { selectedOrg, isLoading: orgLoading } = useOrg()
   const orgId = selectedOrg?.id ?? null
   const { user } = useSession()
@@ -30,13 +37,8 @@ export default function NeedsYouPage() {
   const packActions = usePackActions()
   const policyActions = usePolicyActions(orgId)
 
-  const [filter, setFilter] = useState<'all' | Kind>('all')
+  const [filter, setFilter] = useReviewFilter('type', kinds, 'all')
   const names = useNames()
-  // /tasks redirects here with ?type=task; read once on load (useSearchParams would need a Suspense boundary).
-  useEffect(() => {
-    const asked = new URLSearchParams(window.location.search).get('type')
-    if (asked && asked in KIND) setFilter(asked as Kind)
-  }, [])
   const [openId, setOpenId] = useState<string | null>(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -44,7 +46,7 @@ export default function NeedsYouPage() {
 
   const visible = filter === 'all' ? items : items.filter((i) => i.kind === filter)
   const countsComplete = !loading && errors.length === 0
-  const showInbox = !countsComplete || items.length > 0 || !reportAssignments.data?.length
+  const showInbox = filter !== 'all' || !countsComplete || items.length > 0 || !reportAssignments.data?.length
   const counts = (k: Kind) => items.filter((i) => i.kind === k).length
   const open = items.find((i) => i.id === openId) ?? null
 
@@ -77,7 +79,7 @@ export default function NeedsYouPage() {
       const evidenceId = rec?.applicability?.evidenceId
       if (!evidenceId) return
       // A 403 means the person who lowered the tier cannot sign it off; the server's message is shown as is.
-      return run(item.id, attempt(() => acceptOverride(key, evidenceId)), 'Lower tier accepted.')
+      return run(item.id, attempt(() => acceptOverride(key, evidenceId, orgId)), 'Lower tier accepted.')
     }
     if (item.kind === 'ack') return run(item.id, attempt(() => policyActions.acknowledge(key)), 'Policy acknowledged.')
     if (item.kind === 'alert') return run(item.id, attempt(() => policyActions.acknowledgeAlert(key)), 'Alert acknowledged.')
@@ -98,7 +100,7 @@ export default function NeedsYouPage() {
       <VStack gap={5}>
         <VStack gap={1}>
           <Heading level={1}>Review queue</Heading>
-          <Text color="secondary">Decisions, sign-offs, policies and the tasks assigned to you.</Text>
+          <Text color="secondary">Review release requests, sign-offs and tasks. The menu count also includes reports assigned to you.</Text>
         </VStack>
 
         {orgId && user && <ReportReviewQueue />}
@@ -106,12 +108,12 @@ export default function NeedsYouPage() {
         {message && <Banner status={message.status} title={message.text} isDismissable onDismiss={() => setMessage(null)} />}
         {errors.length > 0 && <Banner status="error" title="Some lists could not load" description={errors.join(' · ')} endContent={<Button label="Try again" size="sm" onClick={reloadAll} />} />}
 
-        {items.length > 0 && <SegmentedControl label="Filter by type" value={filter} onChange={(v) => setFilter(v as typeof filter)}>
-          <SegmentedControlItem value="all" label={countsComplete ? `All ${items.length}` : 'All'} />
-          {(Object.keys(KIND) as Kind[]).map((k) => (
-            <SegmentedControlItem key={k} value={k} label={countsComplete ? `${KIND[k].label} ${counts(k)}` : KIND[k].label} />
-          ))}
-        </SegmentedControl>}
+        {(items.length > 0 || filter !== 'all') && (
+          <ReviewFilters label="Filter by type" value={filter} onChange={setFilter} options={[
+            { value: 'all', label: 'All', count: countsComplete ? items.length : undefined },
+            ...kinds.map(k => ({ value: k, label: KIND[k].label, count: countsComplete ? counts(k) : undefined })),
+          ]} />
+        )}
 
         {showInbox && <section className="fm-card" aria-label="Inbox">
           {!selectedOrg && !orgLoading ? (
@@ -134,7 +136,13 @@ export default function NeedsYouPage() {
                   <div className="fm-inbox-what"><b>{item.title}</b><span>{item.detail}</span></div>
                   <span className="fm-inbox-who">{item.who}</span>
                   <div className="fm-inbox-act">
-                    <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
+                    {item.release ? (
+                      <Button label="Review" size="sm" variant="primary" href={reviewHref(item.release, 'queue', { filter })} />
+                    ) : item.kind === 'audit' && item.href ? (
+                      <Button label={item.cta ?? 'Open area'} size="sm" variant="primary" href={item.href} />
+                    ) : (
+                      <Button label={item.cta ?? 'Open'} size="sm" variant="primary" onClick={() => { setOpenId(item.id); setNotes(''); setMessage(null) }} />
+                    )}
                   </div>
                 </div>
               ))}
@@ -171,7 +179,7 @@ export default function NeedsYouPage() {
               ) : open.kind === 'tier' || open.kind === 'ack' || open.kind === 'alert' ? (
                 <Button label={open.cta ?? 'Done'} variant="primary" isLoading={busy === open.id} onClick={() => quick(open)} />
               ) : (
-                open.href && <Button label={open.kind === 'approval' ? 'Open the system file' : open.cta ?? 'Open'} variant="primary" href={open.href} />
+                open.href && <Button label={open.cta ?? 'Open'} variant="primary" href={open.href} />
               )}
               {open.href && (open.panel || open.kind === 'alert') && <Button label={open.kind === 'alert' ? 'Open system' : 'Open run'} variant="ghost" href={open.href} />}
             </HStack>

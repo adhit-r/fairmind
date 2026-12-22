@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useOrg } from '@/context/OrgContext'
 import { evaluationScopeKey, readEvaluationScopeState, writeEvaluationScopeState, type EvaluationScopeState } from '@/lib/evaluation-scope-state'
 import { apiClient, type ApiResponse } from '../api-client'
@@ -93,7 +93,7 @@ export interface GateCheck {
   evidenceId: string | null
   /** Records that still cause this check to fail. Its newest record (evidenceId) can be a pass. */
   failureEvidenceIds?: string[]
-  detail: { all_checks_pass?: boolean | null; rows?: number; attributes?: string[] } | null
+  detail: { all_checks_pass?: boolean | null; drift_status?: DriftStatus; comparison_status?: ComparisonStatus; rows?: number; attributes?: string[] } | null
   /** The provenance class of the record the check read; null when nothing current is on file. Absent in payloads older than the field. */
   evidenceClass?: string | null
   /** The monitoring snapshot is older than its cadence allows; the check reads open. */
@@ -111,12 +111,16 @@ export interface ReleaseGate {
   confidence: number
   band: 'measured' | 'estimated' | 'unknown'
   checks: GateCheck[]
+  monitoringBaselineId?: string | null
+  monitoringSnapshot?: MonitoringSnapshot | null
   reasons: string[]
   /** Checks proven and passing; a failing check is counted in failing instead. */
   proven: number
   attested: number
   open: number
   failing?: number
+  /** Retirement takes precedence over a historical approval. */
+  retired?: boolean
   /** The latest approval request's status, or not_requested. */
   approvalStatus?: string
   systemId?: string
@@ -260,12 +264,14 @@ export interface FairnessMapping {
 
 export interface FairnessRunResult {
   runId: string
+  systemId?: string
   evidenceId: string
   title: string
   result: {
     rows: number
     all_checks_pass: boolean
     smallest_group: number | null
+    mapping?: { outcome: string; prediction: string | null; score: string | null; attributes: string[]; favorable_label: string | null }
     evidence_confidence: number
     /** alpha: the significance level after the Bonferroni split over `tests` checks. */
     thresholds: { disparate_impact_ratio: number; gap: number; alpha: number; tests: number }
@@ -288,15 +294,29 @@ export interface FairnessRunResult {
   gate: ReleaseGate
 }
 
-export interface MonitoringRunSummary {
+export type DriftStatus = 'stable' | 'drifting' | 'unknown'
+
+export type ComparisonStatus = 'current' | 'no_baseline' | 'baseline_changed' | 'superseded' | 'stale' | 'incomplete'
+
+export interface MonitoringSnapshot {
   evidenceId: string
+  createdAt: string
+  baselineEvidenceId?: string | null
+  allChecksPass: boolean | null
+  /** The original threshold result and drift judgment stay with the evidence. */
+  recordedDriftStatus?: DriftStatus
+  recordedAllChecksPass?: boolean | null
+  /** What this snapshot can say about the system and its baseline today. */
+  driftStatus?: DriftStatus
+  comparisonStatus?: ComparisonStatus
+}
+
+export interface MonitoringRunSummary extends MonitoringSnapshot {
   title: string
   rows: number | null
-  allChecksPass: boolean | null
   overallPsi: number | null
   attributes: Array<{ attribute: string; disparateImpactRatio: number; maxRateDrift: number | null; worstPsi: number | null; checks: Record<string, boolean> }>
   confidence: number
-  createdAt: string
 }
 
 export interface MonitoringMapping {
@@ -316,6 +336,7 @@ export interface MonitoringPolicy {
 export interface MonitoringWatch {
   policy: MonitoringPolicy
   consecutiveDrifting: number
+  consecutiveOutsideThresholds?: number
   findingId: string | null
   findingOpened: boolean
 }
@@ -327,6 +348,7 @@ export interface MonitoringRunResult {
   result: {
     rows: number
     all_checks_pass: boolean
+    drift_status?: DriftStatus
     overall_psi: number | null
     evidence_confidence: number
     baseline: { present: boolean; rows: number | null }
@@ -350,11 +372,13 @@ export interface MonitoringRunResult {
 
 export interface DecisionSeal {
   id: string
+  decisionId?: string | null
   requestId: string
   decision: 'approved' | 'rejected'
   chainHead: string
   evidenceCount: number
-  gate: { verdict?: string; confidence?: number }
+  evidenceIds?: string[]
+  gate: { verdict?: string; confidence?: number; systemVersion?: string | null }
   sealedBy: string | null
   createdAt: string
   verification: { status: 'intact' | 'broken'; changed: string[]; missing: string[]; addedSince: number }
@@ -367,6 +391,8 @@ export interface ClauseMapFramework {
   clauses: Array<{
     key: string
     control: string
+    /** Active control assessments for this clause in the confirmed system scope. */
+    assessmentIds?: string[]
     title: string
     group: string | null
     /** proven only through a check that satisfies the clause; partial when the proof comes through a weaker link. */
@@ -383,6 +409,7 @@ export interface ClauseMapFramework {
 
 export interface ClauseMap {
   systemId?: string
+  gateChecks?: string[]
   verdict: string | null
   confidence: number | null
   frameworks: ClauseMapFramework[]
@@ -458,39 +485,76 @@ export const enterSystemFileScope = (state: SystemFileState, scopeKey: string): 
 export const systemFileAwaitsOrg = (orgsLoading: boolean, organizationId: string | null | undefined) => orgsLoading && !organizationId
 
 type Get = <T>(path: string) => Promise<ApiResponse<T>>
+type UpdateFile = (next: (s: SystemFileState) => SystemFileState) => void
+type ReadMode = 'all' | 'decision'
 
 /** Fetch one system's file into its scope; every write is dropped once the state has moved to another scope.
  *  The packs routes are scoped by `orgId`; without one the file has no evaluation runs. */
-export async function loadSystemFile(request: Get, systemId: string, scopeKey: string, update: (next: (s: SystemFileState) => SystemFileState) => void, orgId?: string | null) {
-  const get: Get = (path) => request(orgId ? withOrg(path, orgId) : path)
+export async function loadSystemFile(
+  request: Get, systemId: string, scopeKey: string, update: UpdateFile,
+  orgId?: string | null, mode: ReadMode = 'all', isCurrent = () => true,
+) {
+  // One rejected panel must not start a replacement batch while its siblings are still running.
+  async function get<T>(path: string): Promise<ApiResponse<T>> {
+    try {
+      return await request<T>(orgId ? withOrg(path, orgId) : path)
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : 'Request failed' }
+    }
+  }
   const write = (next: (v: SystemFileView) => SystemFileView) => update((s) => writeEvaluationScopeState(s, scopeKey, next(s.value)))
   write((v) => ({ ...v, loading: true }))
   const sys = await get<SystemRecord>(`${GOV}/systems/${systemId}`)
+  if (!isCurrent()) return
   if (!sys.success || sys.data?.id !== systemId) {
     write((v) => ({ file: { ...v.file, system: null }, loading: false, error: sys.error || 'System not found' }))
     return
   }
+  const system = sys.data
+  // A successful release decision changes the lifecycle stage, approval, gate and seals.
+  // Preserve unrelated data and avoid refetching every panel on a single write.
+  const approvalRead = get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`)
+  const gateRead = get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`)
+  const sealsRead = get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`)
+  const [approval, gate, seals] = await Promise.all([approvalRead, gateRead, sealsRead])
+  if (!isCurrent()) return
+  if (mode === 'decision') {
+    write((v) => ({
+      file: {
+        ...v.file, system,
+        approval: unwrap(approval, null), gate: unwrap(gate, null), seals: unwrap(seals, []),
+      },
+      loading: false, error: null,
+    }))
+    return
+  }
   const q = `system_id=${encodeURIComponent(systemId)}`
+  // Keep panel reads in small batches. A deep link also loads the dashboard and its
+  // review register, which share the API database pool with this file.
   // The policy gate is a read of the latest stored evaluation: no run is recorded.
   const policyGateRequest = orgId
     ? get<PolicyGate | null>(API_ENDPOINTS.aiGovernance.policyGate(orgId, systemId))
     : Promise.resolve<ApiResponse<PolicyGate | null>>({ success: false, error: 'no organization' })
-  const [evidence, approval, remediation, risks, reports, gate, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, liveRuns] = await Promise.all([
+  const [evidence, remediation, risks, policyGate] = await Promise.all([
     get<EvidenceSummary>(`${GOV}/evidence/${systemId}/summary`),
-    get<ApprovalStatus>(`${GOV}/approval/system/${systemId}`),
     get<RemediationStatus>(`${GOV}/remediation?${q}`),
     get<RiskStatus>(`${GOV}/dashboard/risk?${q}`),
-    get<AuditReport[]>(`${GOV}/reports?${q}`),
-    get<ReleaseGate>(`${GOV}/systems/${systemId}/gate`),
     policyGateRequest,
+  ])
+  if (!isCurrent()) return
+  const [reports, fairnessRuns, evaluationRuns, monitoringRuns] = await Promise.all([
+    get<AuditReport[]>(`${GOV}/reports?${q}`),
     get<FairnessRunSummary[]>(`${GOV}/systems/${systemId}/fairness-runs`),
     orgId ? get<EngineRun[]>(`/api/v1/packs/systems/${encodeURIComponent(systemId)}/evaluation-runs`) : Promise.resolve<ApiResponse<EngineRun[]>>({ success: true, data: [] }),
     get<MonitoringRunSummary[]>(`${GOV}/systems/${systemId}/monitoring-runs`),
+  ])
+  if (!isCurrent()) return
+  const [monitoringPolicy, clauseMap, liveRuns] = await Promise.all([
     get<MonitoringPolicy>(`${GOV}/systems/${systemId}/monitoring-policy`),
-    get<DecisionSeal[]>(`${GOV}/systems/${systemId}/seals`),
     get<ClauseMap>(`${GOV}/systems/${systemId}/clause-map`),
     orgId ? get<LiveRunSummary | null>(`/api/v1/packs/ai-systems/${encodeURIComponent(systemId)}/traces/summary`) : Promise.resolve<ApiResponse<LiveRunSummary | null>>({ success: true, data: null }),
   ])
+  if (!isCurrent()) return
   const file: SystemFile = {
     system: sys.data,
     evidence: unwrap(evidence, null),
@@ -511,6 +575,41 @@ export async function loadSystemFile(request: Get, systemId: string, scopeKey: s
   write(() => ({ file, loading: false, error: null }))
 }
 
+/** Finish the active batch before starting a replacement. A full read covers every
+ *  invalidation that arrived during that batch, including changes from another tab. */
+export function createSystemFileReader(request: Get, systemId: string, orgId: string | undefined, update: UpdateFile) {
+  const scopeKey = systemFileScopeKey(orgId, systemId)
+  let mounted = false
+  let invalidated = false
+  let running: Promise<void> | null = null
+  const isCurrent = () => mounted && !invalidated
+
+  async function read(mode: ReadMode) {
+    try {
+      do {
+        invalidated = false
+        await loadSystemFile(request, systemId, scopeKey, update, orgId, mode, isCurrent)
+        mode = 'all'
+      } while (mounted && invalidated)
+    } finally {
+      running = null
+    }
+  }
+
+  function refresh(mode: ReadMode = 'all') {
+    if (!mounted) return Promise.resolve()
+    if (running) invalidated = true
+    else running = read(mode)
+    return running
+  }
+
+  return {
+    start: () => { mounted = true; return refresh() },
+    stop: () => { mounted = false },
+    refresh,
+  }
+}
+
 /** Everything the system file shows, fetched once per organisation and system from the governance API. */
 export function useSystemFile(systemId: string | undefined) {
   const { selectedOrg, isLoading: orgsLoading } = useOrg()
@@ -518,22 +617,16 @@ export function useSystemFile(systemId: string | undefined) {
   const awaitsOrg = systemFileAwaitsOrg(orgsLoading, selectedOrg?.id)
   const [state, setState] = useState<SystemFileState>(() => ({ scopeKey, value: PENDING }))
   const { file, loading, error } = viewSystemFile(state, scopeKey)
-  const lastRead = useRef<symbol | null>(null)
-
-  const refresh = useCallback(async () => {
-    if (!systemId || awaitsOrg) return
-    const read = Symbol()
-    lastRead.current = read
-    await loadSystemFile((path) => apiClient.get(path), systemId, scopeKey, (next) => {
-      if (read === lastRead.current) setState(next)
-    }, selectedOrg?.id)
-  }, [awaitsOrg, scopeKey, systemId, selectedOrg?.id])
+  const reader = useMemo(() => systemId && !awaitsOrg
+    ? createSystemFileReader((path) => apiClient.get(path), systemId, selectedOrg?.id, setState)
+    : null, [awaitsOrg, systemId, selectedOrg?.id])
+  const refresh = useCallback(async () => { await reader?.refresh() }, [reader])
 
   useEffect(() => {
     setState((s) => enterSystemFileScope(s, scopeKey))
-    void refresh()
-    return () => { lastRead.current = null }
-  }, [refresh, scopeKey])
+    void reader?.start()
+    return reader?.stop
+  }, [reader, scopeKey])
 
   const requestDecision = async () => {
     if (!systemId) return
@@ -557,7 +650,7 @@ export function useSystemFile(systemId: string | undefined) {
       if (res.apiError?.status === 409) await refresh()
       throw new Error(res.error || 'Could not record the decision')
     }
-    await refresh()
+    await reader?.refresh('decision')
     return true
   }
 

@@ -10,7 +10,7 @@ from reportlab import rl_config
 
 from database.governance_models import GovernanceAISystem
 from database.models import ComplianceSchedule
-from src.application.services.compliance_schedule_service import next_occurrence
+from src.common.compliance_schedule import next_occurrence
 from src.domain.compliance.services.compliance_automation_service import ComplianceAutomationService
 from src.infrastructure.email.compliance_notifier import ComplianceNotifier, settings
 

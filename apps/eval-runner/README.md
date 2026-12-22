@@ -15,7 +15,7 @@ docker build --build-context engines=apps/backend/src/application/services/eval_
 
 `runner.py` takes no arguments and no environment. stdin is an uncompressed tar holding exactly
 `request.json` (`{"v": 1, "engine": "EV-TST-01", "params": {...}}`) and one regular file
-`inputs/<slot>` per slot the engine declares. Links, directories, unknown or repeated names,
+`inputs/<slot>` per slot the engine declares. Links, directories, sparse members, unknown or repeated names,
 unknown params and oversize input are refused. stdout is exactly one JSON line, at most 16 KiB:
 
 - `{"v":1,"engine":"EV-TST-01","status":"passed|failed|insufficient","metrics":{...}}`

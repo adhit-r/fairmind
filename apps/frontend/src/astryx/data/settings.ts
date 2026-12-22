@@ -65,6 +65,16 @@ const EMPTY_ROLES = [] as OrgRole[]
 const EMPTY_KEYS = [] as ApiKeyRow[]
 
 export const useMembers = (orgId?: string) => useGet<OrgMember[]>(orgPath(orgId, 'members'), (r) => r.members ?? [], EMPTY_MEMBERS)
+
+/** The members endpoint defaults to 50 rows. Expand only when the picker needs more. */
+export function useAssignmentMembers(orgId?: string) {
+  const first = useGet(orgPath(orgId, 'members'), (r) => r as { members: OrgMember[]; total: number }, { members: EMPTY_MEMBERS, total: 0 })
+  const { members, total } = first.data
+  const more = Array.isArray(members) && Number.isInteger(total) && total > members.length
+  const directory = useGet<OrgMember[] | null>(more ? orgPath(orgId, `members?limit=${total}`) : null, (r) => r.members ?? [], null)
+  if (more) return { ...directory, data: directory.data ?? EMPTY_MEMBERS, loading: directory.loading || (!directory.error && directory.data === null) }
+  return { ...first, data: Array.isArray(members) ? members : EMPTY_MEMBERS }
+}
 export const useRoles = (orgId?: string) => useGet<OrgRole[]>(orgPath(orgId, 'roles'), (r) => r.roles ?? [], EMPTY_ROLES)
 export interface PendingInvitation {
   id: string
@@ -103,7 +113,7 @@ export const usePlatformUsers = (enabled: boolean) =>
   useGet<PlatformUser[]>(enabled ? '/api/v1/auth/users' : null, (r) => r.users ?? [], EMPTY_USERS)
 
 export const usePendingAccessRequests = (enabled: boolean) =>
-  useGet<{ id: string }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
+  useGet<{ id: string; join: boolean }[]>(enabled ? '/api/v1/registrations?status_filter=pending' : null, (r) => r.requests ?? [], [])
 
 export const PAGE_SIZE = 25
 /** Audit log filters; the endpoint applies them to the whole log. `since` is an ISO time. */

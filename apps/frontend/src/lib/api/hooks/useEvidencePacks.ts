@@ -1,6 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useOrg } from '@/context/OrgContext'
+import { useOrgResource, withOrg } from './usePacks'
+import type { ReportVersion } from '@/app/(dashboard)/reports/system/report-version'
 import { apiClient } from '../api-client'
 import type { ClauseMapFramework, GateCheck } from './useSystemFile'
 
@@ -81,7 +83,7 @@ export interface PackRisk {
   decision?: { decision: string; rationale: string; owner: string | null; decidedBy: string; decidedAt: string; proposedBy?: string | null; approvedBy?: string | null } | null
 }
 
-export interface PackRemediation {
+interface PackTask {
   id: string
   title: string
   owner: string | null
@@ -93,6 +95,24 @@ export interface PackRemediation {
   created_at: string
   updated_at: string
 }
+
+export interface PackViolationRemediation extends PackTask {
+  source: 'compliance_violation'
+  task_id: string
+  task_number: number
+  violation_id: string
+  violation_status: 'in_remediation' | 'resolved'
+  finding_id: string
+  finding_status: string
+  evaluation_id: string | null
+  verified_by: string | null
+  verified_at: string | null
+  verification_note: string | null
+  retest_evidence_id: string | null
+}
+
+/** Existing remediation tasks have no source field. */
+export type PackRemediation = (PackTask & { source?: undefined }) | PackViolationRemediation
 
 export interface PackControlLink {
   id: string
@@ -137,6 +157,10 @@ export interface PackWorkflowRun {
 }
 
 export interface PackPolicy {
+  source?: 'policy_centre'
+  published_at?: string
+  acknowledged_count?: number
+  rule_results?: { system_id: string; run_id: string; rule_id: string; outcome: string; severity: string; enforcement: string; evaluated_at: string }[]
   id: string
   name: string
   framework: string
@@ -174,6 +198,8 @@ export interface LedgerEntry {
 }
 
 export interface PackManifest {
+  /** Report packs contain only the approved snapshot, without current system or organisation records. */
+  approvedReport?: ReportVersion
   version: number
   title: string
   organisation?: PackOrganisation
@@ -201,73 +227,53 @@ export interface PackShareResult {
 
 /** The pack list and creation for the caller's organisation. */
 export function useEvidencePacks() {
-  const [packs, setPacks] = useState<PackSummary[]>([])
-  const [frameworks, setFrameworks] = useState<PackFramework[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const { selectedOrg } = useOrg()
+  const list = useOrgResource<PackSummary[]>(`${GOV}/packs`)
+  const frameworks = useOrgResource<PackFramework[]>(`${GOV}/packs/frameworks`)
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    const [list, fw] = await Promise.all([
-      apiClient.get<PackSummary[]>(`${GOV}/packs`),
-      apiClient.get<PackFramework[]>(`${GOV}/packs/frameworks`),
-    ])
-    setError(list.success ? null : list.error || 'Could not load auditor packs')
-    setPacks(list.success && list.data ? list.data : [])
-    setFrameworks(fw.success && fw.data ? fw.data : [])
-    setLoading(false)
-  }, [])
+  async function create(input: { title: string; frameworks: string[]; systemIds: string[] }) {
+    if (!selectedOrg) throw new Error('Select an organisation first.')
+    const res = await apiClient.post<PackSummary>(withOrg(`${GOV}/packs`, selectedOrg.id), {
+      title: input.title, frameworks: input.frameworks, system_ids: input.systemIds,
+    })
+    if (res.success) list.reload()
+    return res
+  }
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  const create = useCallback(
-    async (input: { title: string; frameworks: string[]; systemIds: string[] }) => {
-      const res = await apiClient.post<PackSummary>(`${GOV}/packs`, { title: input.title, frameworks: input.frameworks, system_ids: input.systemIds })
-      if (res.success && res.data) await refresh()
-      return res
-    },
-    [refresh],
-  )
-
-  return { packs, frameworks, loading, error, refresh, create }
+  return {
+    packs: list.data ?? [], frameworks: frameworks.data ?? [],
+    loading: list.loading || frameworks.loading, error: list.error || frameworks.error,
+    refresh: () => { list.reload(); frameworks.reload() }, create,
+  }
 }
 
 /** One pack with its manifest, plus share, revoke and download. */
 export function useEvidencePack(packId: string | undefined) {
-  const [pack, setPack] = useState<PackDetail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const { selectedOrg } = useOrg()
+  const base = packId ? `${GOV}/packs/${encodeURIComponent(packId)}` : null
+  const { data: pack, loading, error, reload } = useOrgResource<PackDetail>(base)
+  const canShare = Boolean(selectedOrg && (['owner', 'admin', 'editor'].includes(selectedOrg.role) || selectedOrg.permissions?.includes('model:write')))
 
-  const refresh = useCallback(async () => {
-    if (!packId) return
-    setLoading(true)
-    const res = await apiClient.get<PackDetail>(`${GOV}/packs/${packId}`)
-    setError(res.success ? null : res.error || 'Could not load this pack')
-    setPack(res.success && res.data ? res.data : null)
-    setLoading(false)
-  }, [packId])
+  function path(suffix: string) {
+    if (!selectedOrg || !base) throw new Error('Select a pack and organisation first.')
+    return withOrg(base + suffix, selectedOrg.id)
+  }
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  const share = useCallback(async () => {
-    const res = await apiClient.post<PackShareResult>(`${GOV}/packs/${packId}/share`)
-    if (res.success) await refresh()
+  async function share() {
+    const res = await apiClient.post<PackShareResult>(path('/share'))
+    if (res.success) reload()
     return res
-  }, [packId, refresh])
+  }
 
-  const revoke = useCallback(async () => {
-    const res = await apiClient.delete<{ packId: string; shared: boolean }>(`${GOV}/packs/${packId}/share`)
-    if (res.success) await refresh()
+  async function revoke() {
+    const res = await apiClient.delete<{ packId: string; shared: boolean }>(path('/share'))
+    if (res.success) reload()
     return res
-  }, [packId, refresh])
+  }
 
   /** The pack as {manifest, manifestHash}, the file `fairmind verify` reads, or as one CSV of its records. Saved as the server's own bytes: re-serialising in the browser would change the numbers the hash covers. */
-  const download = useCallback(async (format: 'json' | 'csv' = 'json') => {
-    const res = await apiClient.get<Blob>(`${GOV}/packs/${packId}/download?format=${format}`, { responseType: 'blob' })
+  async function download(format: 'json' | 'csv' = 'json') {
+    const res = await apiClient.get<Blob>(path(`/download?format=${format}`), { responseType: 'blob' })
     if (!res.success || !res.data) return false
     const url = URL.createObjectURL(res.data)
     const link = document.createElement('a')
@@ -276,7 +282,7 @@ export function useEvidencePack(packId: string | undefined) {
     link.click()
     URL.revokeObjectURL(url)
     return true
-  }, [packId])
+  }
 
-  return { pack, loading, error, refresh, share, revoke, download }
+  return { pack, loading, error, canShare, share, revoke, download }
 }

@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 from api.routes import integrations as hub
 from api.routes.ai_governance import _caller_org
 from api.routes.discovery_sources.catalog import APPS, by_installed
+from api.routes.laptop_reports import ReportTimes
 from api.routes.org_scope import org_member, org_mutator
 from database.connection import get_db
 
@@ -342,7 +343,9 @@ def log(body: LogRequest, db: Session = Depends(get_db)):
                     if owner and r.get("class") in ("work", "personal"):
                         accounts["cursor"][owner] = r["class"]
                 before = json.loads(state[1]) if state and state[1] else {}
-                sets["accounts_json"] = json.dumps(accounts)
+                # A configuration poll or status log also updates the node heartbeat.
+                # Keep the observation time with this snapshot, even if no class changed.
+                sets["accounts_json"] = json.dumps({**accounts, "_snapshot": {"observedAt": now.isoformat()}})
                 for owner, cls in accounts["cursor"].items():
                     if cls == "personal" and (before.get("cursor") or {}).get(owner) != "personal":
                         seen.append(("account", "cursor", {"user": owner, "class": cls}))
@@ -416,7 +419,13 @@ def _record(db: Session, node: Any, seen: List[tuple], laptop: str, now: datetim
 
     org = node[1]
     stance = sa._stance(db, org)
-    reg_rows = db.execute(text("SELECT name, metadata_json FROM governance_discovered_assets WHERE org_id = :org AND source = 'mcp_registry'"), {"org": org}).fetchall()
+    # Match Shadow AI's latest registry snapshot, excluding approvals that disappeared.
+    reg_rows = db.execute(
+        text("SELECT a.name, a.metadata_json FROM governance_discovered_assets a "
+             "JOIN governance_integrations i ON i.id = a.integration_id AND i.org_id = a.org_id "
+             "WHERE a.org_id = :org AND a.source = 'mcp_registry' AND "
+             "(i.last_synced_at IS NULL OR a.observed_at = i.last_synced_at)"), {"org": org}
+    ).fetchall()
     registry = {re.sub(r"[^a-z0-9]", "", str(n or "").lower()) for n, _ in reg_rows} | {
         re.sub(r"[^a-z0-9]", "", str(json.loads(m or "{}").get("server_name") or "").split("/")[-1].lower()) for _, m in reg_rows
     } if reg_rows else None
@@ -460,33 +469,74 @@ def _app_name(cols: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def agent_as_facts(db: Session, org: str) -> List[tuple]:
+def _account_facts(raw: Optional[str], user: Optional[str]) -> List[Dict[str, Any]]:
+    accounts = json.loads(raw or "{}")
+    # Older snapshots still describe the account, but their observation time is unknown.
+    observed_at = accounts.pop("_snapshot", {}).get("observedAt")
+    who = (user or "").lower()
+    return [
+        {"service": service, "class": by_user[who], "observedAt": observed_at}
+        for service, by_user in accounts.items() if who in by_user
+    ]
+
+
+def agent_as_facts(db: Session, org: str, *, times: Optional[Dict[str, ReportTimes]] = None) -> List[tuple]:
     """Each enrolled laptop as a laptop record: AI apps it started in 30 days (kind used) and its edge models."""
     cut = (_now() - timedelta(days=KEEP_DAYS)).isoformat()
-    nodes = db.execute(text("SELECT id, serial, name, console_user, models_json, accounts_json FROM governance_agent_nodes WHERE org_id = :org AND last_seen >= :cut"), {"org": org, "cut": cut}).fetchall()
+    nodes = {}
+    for node in db.execute(
+        text("SELECT id, serial, name, console_user, CASE WHEN last_seen >= :cut THEN models_json END AS models_json, "
+             "accounts_json, integration_id, last_seen FROM governance_agent_nodes WHERE org_id = :org"),
+        {"org": org, "cut": cut},
+    ):
+        accounts = _account_facts(node.accounts_json, node.console_user)
+        if times is not None:
+            observed = accounts[0]["observedAt"] if accounts else None
+            times.setdefault(node.integration_id, ReportTimes()).record(node.last_seen, observed)
+        if node.last_seen >= cut:
+            nodes[node.id] = (node, accounts)
     if not nodes:
         return []
-    started: Dict[str, set] = {}
-    mcp: Dict[str, Dict[str, str]] = {}
-    for node_id, kind, svc, detail in db.execute(
-        text("SELECT node_id, kind, service, detail_json FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started')"), {"org": org, "cut": cut}
-    ).fetchall():
+    started: Dict[str, Dict[str, str]] = {}
+    mcp: Dict[str, Dict[str, tuple]] = {}
+    for node_id, kind, svc, detail, at in db.execute(
+        text("SELECT node_id, kind, service, detail_json, at FROM governance_agent_events WHERE org_id = :org AND at >= :cut AND kind IN ('app_started', 'mcp_started') ORDER BY at"), {"org": org, "cut": cut}
+    ):
+        if node_id not in nodes:
+            continue
+        if times is not None:
+            node, _ = nodes[node_id]
+            times[node.integration_id].record(node.last_seen, at)
         if kind == "app_started" and svc:
-            started.setdefault(node_id, set()).add(svc)
+            started.setdefault(node_id, {})[svc] = at
         elif kind == "mcp_started":
             d = json.loads(detail)
-            mcp.setdefault(node_id, {})[d["server"]] = d.get("program") or ""
+            mcp.setdefault(node_id, {})[d["server"]] = (d.get("program"), at)
     devices = [
         {
-            "serial": n[1], "name": n[2], "device_id": None, "user": (n[3] or "").lower() or None,
-            "apps": [{"service": s, "name": s, "version": None, "kind": "used"} for s in sorted(started.get(n[0], ()))],
-            "models": json.loads(n[4] or "[]"),
-            "accounts": [{"service": svc, "class": cls} for svc, by in json.loads(n[5] or "{}").items() for who, cls in by.items() if who == (n[3] or "").lower()],
-            "mcp": [{"name": name, "client": "FairMind agent", "command": prog or None} for name, prog in sorted(mcp.get(n[0], {}).items())],
+            "serial": n.serial, "name": n.name, "device_id": None, "user": (n.console_user or "").lower() or None,
+            "apps": [{"service": s, "name": s, "version": None, "kind": "used", "observedAt": at} for s, at in sorted(started.get(n.id, {}).items())],
+            "models": json.loads(n.models_json or "[]"),
+            "accounts": accounts,
+            "mcp": [{"name": name, "client": "FairMind agent", "command": prog or None, "observedAt": at} for name, (prog, at) in sorted(mcp.get(n.id, {}).items())],
         }
-        for n in nodes
+        for n, accounts in nodes.values()
     ]
     return [(KIND, json.dumps({"devices": devices}))]
+
+
+def last_observation(db: Session, org: str, integration_id: str, times: ReportTimes) -> Optional[str]:
+    """Quiet nodes can retain older events until the next agent log prunes them."""
+    cut = (_now() - timedelta(days=KEEP_DAYS)).isoformat()
+    if not times.contact or (times.observed and times.observed >= cut):
+        return times.observed
+    older = db.execute(
+        text("SELECT MAX(e.at) FROM governance_agent_events e JOIN governance_agent_nodes n ON n.id = e.node_id "
+             "WHERE e.org_id = :org AND n.org_id = :org AND n.integration_id = :iid AND e.at < :cut "
+             "AND e.kind IN ('app_started', 'mcp_started')"),
+        {"org": org, "iid": integration_id, "cut": cut},
+    ).scalar()
+    return max(older or "", times.observed or "") or None
 
 
 @router.get("")

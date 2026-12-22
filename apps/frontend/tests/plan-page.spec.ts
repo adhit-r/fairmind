@@ -44,12 +44,14 @@ test.describe('Plan page', () => {
 
   test('packs, the AI read, and unticking dims the column and updates Best', async ({ page }) => {
     await page.goto('/systems/sys-a/plan')
-    await expect(page.getByRole('heading', { level: 1, name: 'Plan for Grid system A' })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('heading', { level: 1, name: 'System setup for Grid system A' })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole('button', { name: 'Install 1 pack for the organisation' })).toBeEnabled()
     const read = page.getByRole('region', { name: 'What the AI read' })
     await expect(read.getByText('Credit scoring')).toBeVisible()
     await expect(read.getByText('MLflow registry')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Save plan for this system' })).toBeDisabled()
+    await expect(page.getByText(/Installing packs applies to the whole organisation/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Save plan for this system' })).toHaveCount(0)
+    await expect(page.getByText('Coming soon', { exact: true })).toHaveCount(0)
 
     await page.getByRole('button', { name: '1 workflow', exact: true }).click()
     await expect(page.getByRole('link', { name: 'Workflow w2' })).toBeVisible()
@@ -76,7 +78,7 @@ test.describe('Plan page', () => {
   test('no horizontal scroll at 375px', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/systems/sys-a/plan')
-    await expect(page.getByRole('heading', { level: 1, name: 'Plan for Grid system A' })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('heading', { level: 1, name: 'System setup for Grid system A' })).toBeVisible({ timeout: 30_000 })
     await page.getByRole('tab', { name: 'Requirements' }).click()
     await expect(page.locator('[data-mx="plancov"]')).toBeVisible()
     expect((await layoutFacts(page)).overflow).toBeLessThanOrEqual(0)

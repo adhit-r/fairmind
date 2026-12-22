@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -577,7 +578,12 @@ class RemediationCreateRequest(BaseModel):
     notes: str = ""
 
 
+class RiskAcceptanceDecision(BaseModel):
+    proposalId: str = Field(min_length=1, max_length=100)
+
+
 class RiskTreatmentRequest(BaseModel):
+    proposalId: Optional[str] = Field(default=None, min_length=1, max_length=100)
     status: Literal["accepted", "mitigated"]
     rationale: str = Field(min_length=1, max_length=2000)
     owner: Optional[str] = Field(default=None, max_length=200)
@@ -666,6 +672,7 @@ def _serialize_evidence_row(row: Any, linked_entities: Optional[List[Dict[str, A
         "confidence": confidence,
         "metadata": metadata,
         "timestamp": row[6],
+        "source": row[7],
         "linkedEntityCount": len(linked_entities),
         "linkedEntities": linked_entities,
         "metadataSummary": _evidence_metadata_summary(metadata, content, len(linked_entities), confidence),
@@ -787,8 +794,10 @@ def _latest_approvals(db: Session, ids: list[str], reopened=None) -> dict[str, d
 
 
 def _lock_release_system(db: Session, system_id: str) -> None:
-    # Serialize request creation, review and material changes on the same system row.
-    db.execute(text("SELECT id FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id})
+    # Retirement may have committed while the caller waited for the release lock.
+    stage = db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id = :id FOR UPDATE"), {"id": system_id})
+    if stage == "retired":
+        raise HTTPException(status_code=409, detail="This AI system is retired; its file is read only")
 
 
 def _fetch_remediation_tasks(db: Session, system_id: str) -> List[Dict[str, Any]]:
@@ -1046,8 +1055,8 @@ def _fetch_evidence_records(db: Session, system_id: str) -> List[Dict[str, Any]]
 def _evidence_by_system(db: Session, ids: list[str]) -> dict:
     rows = db.execute(
         text(
-            "SELECT id, system_id, evidence_type, content_json, confidence, metadata_json, created_at "
-            "FROM governance_evidence WHERE system_id = ANY(:ids) ORDER BY created_at DESC"
+            "SELECT id, system_id, evidence_type, content_json, confidence, metadata_json, created_at, source "
+            "FROM governance_evidence WHERE system_id = ANY(:ids) ORDER BY created_at DESC, id DESC"
         ),
         {"ids": ids},
     ).fetchall()
@@ -1331,6 +1340,28 @@ def get_ai_system(system_id: str, db: Session = Depends(get_db)):
     return _build_ai_system_payload(db, row)
 
 
+@router.get("/systems/{system_id}/connection")
+def system_connection(
+    system_id: str, http: Request,
+    current_user: TokenData = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm the effective CLI destination without fetching or creating evidence."""
+    _require_system_access(db, system_id, current_user)
+    org_id = _caller_org(http)
+    row = db.execute(text(
+        "SELECT s.name, s.lifecycle_stage, "
+        "(SELECT MAX(e.created_at) FROM governance_evidence e WHERE e.system_id = s.id) AS latest "
+        "FROM governance_ai_systems s WHERE s.org_id = :org AND s.id = :sid"
+    ), {"org": org_id, "sid": system_id}).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="AI system not found")
+    return {
+        "orgId": org_id, "systemId": system_id, "systemName": row.name,
+        "lifecycleStage": row.lifecycle_stage, "latestEvidenceAt": row.latest,
+    }
+
+
 @router.get("/lifecycle/{system_id}/summary")
 def get_ai_system_lifecycle_summary(system_id: str, db: Session = Depends(get_db)):
     row = db.execute(
@@ -1357,8 +1388,12 @@ def get_risk_dashboard(
     db: Session = Depends(get_db),
 ):
     if system_id:
+        from api.routes.violation_remediation import attach_tasks
+
         _require_system_access(db, system_id, current_user)
-        return _fetch_risk_dashboard_payload(db, system_id)
+        dashboard = _fetch_risk_dashboard_payload(db, system_id)
+        attach_tasks(db, membership.org_id, dashboard["risks"])
+        return dashboard
     else:
         rows = db.execute(
             text(
@@ -1623,6 +1658,7 @@ def create_system_approval(
 ):
     """Create an approval request for an AI system, using the default system workflow."""
     _require_system_access(db, system_id, current_user, mutate=True)
+    _lock_release_system(db, system_id)
     actor = _authenticated_actor(current_user)
 
     now = _utc_now_iso()
@@ -2032,18 +2068,21 @@ def get_system_approval_status(
 ):
     _require_system_access(db, system_id, current_user)
     request = _fetch_latest_system_approval(db, system_id)
-    if not request:
-        return {"systemId": system_id, "request": None, "decisions": []}
-    _require_approval_request_access(db, request["id"], current_user)
+    if request:
+        _require_approval_request_access(db, request["id"], current_user)
+    stage = db.scalar(text("SELECT lifecycle_stage FROM governance_ai_systems WHERE id = :id"), {"id": system_id})
     return {
         "systemId": system_id,
+        **({"retired": True} if stage == "retired" else {}),
         "request": request,
-        "decisions": _fetch_approval_decisions(db, request["id"]),
+        "decisions": _fetch_approval_decisions(db, request["id"]) if request else [],
     }
 
 
-def _tell_reviewers_a_decision_waits(db: Session, system_id: str, current_user: TokenData) -> None:
-    """Email the organisation's owners and admins (not the requester) that a release decision waits in Needs you."""
+def _tell_reviewers_a_decision_waits(
+    db: Session, system_id: str, request_id: str, current_user: TokenData,
+) -> None:
+    """Email the organisation's owners and admins (not the requester) a link to the exact release request."""
     from src.application.services.reviewer_notify import decision_email, reviewer_emails, send_in_background
 
     row = db.execute(
@@ -2059,7 +2098,7 @@ def _tell_reviewers_a_decision_waits(db: Session, system_id: str, current_user: 
             f"{name} is waiting for a release decision",
             [f"{_authenticated_actor(current_user)} asked for a release decision on {name} ({tier} risk).",
              "Open it to see what is proven, what is only claimed, and decide."],
-            "/needs-you",
+            f"/systems/{quote(system_id, safe='')}?{urlencode({'decide': request_id})}",
         ),
     )
 
@@ -2108,7 +2147,7 @@ def create_system_approval_request(
         },
     )
     db.commit()
-    _tell_reviewers_a_decision_waits(db, system_id, current_user)
+    _tell_reviewers_a_decision_waits(db, system_id, request_id, current_user)
 
     created_request = {
         "id": request_id,
@@ -2215,6 +2254,8 @@ def _serialize_evidence_item_v2(row: Any, link_rows: List[Any]) -> Dict[str, Any
         "systemId": row[1],
         "type": row[2],
         "title": row[7] or "",
+        # The check this kind of evidence relates to, even if a newer record now decides it.
+        "gateCheck": gate_check({"type": row[2], "content": content}),
         "source": row[8] or "",
         "status": row[9] or "draft",
         "uploadedBy": row[10] or "",
@@ -2854,7 +2895,7 @@ def treat_risk(
             raise HTTPException(status_code=409, detail="An acceptance of this risk is already waiting for approval")
         pending = {
             "rationale": rationale, "owner": owner, "proposedBy": actor, "proposedById": str(current_user.user_id),
-            "proposedAt": now, "previousStatus": row[4],
+            "proposalId": str(uuid.uuid4()), "proposedAt": now, "previousStatus": row[4],
         }
         metadata = {**_load_json_value(row[5], {}), "pendingAcceptance": pending}
         # Guarded: a passing run may have resolved the risk since the read above.
@@ -2864,6 +2905,13 @@ def treat_risk(
         ).rowcount:
             db.rollback()
             raise HTTPException(status_code=409, detail="This risk changed meanwhile; reload it")
+        # Check after the guarded UPDATE holds the same finding lock as violation assignment.
+        # An accepted risk cannot be mitigated, which would strand the open violation.
+        from api.routes.violation_remediation import has_open_violation
+
+        if has_open_violation(db, membership.org_id, risk_id):
+            db.rollback()
+            raise HTTPException(409, "Mitigate this finding to verify its linked compliance violation")
         db.commit()
         return {"riskId": risk_id, "title": row[1], "status": RISK_ACCEPTANCE_PENDING, **{k: v for k, v in pending.items() if k != "previousStatus"}}
     record = {
@@ -2872,22 +2920,28 @@ def treat_risk(
         "decidedBy": actor, "decidedAt": now,
     }
     if row[4] == RISK_ACCEPTANCE_PENDING:  # mitigating instead settles the pending acceptance and drops it
+        _check_proposal(_load_json_value(row[5], {}).get("pendingAcceptance"), request.proposalId)
+        record["proposalId"] = request.proposalId
         _settle_pending(db, risk_id, row, request.status, now)
-    # Guarded: a passing run may have resolved the risk since the read above.
-    elif not db.execute(
-        text("UPDATE governance_risks SET status = :status, updated_at = :now WHERE id = :id AND status NOT IN :closed").bindparams(
-            bindparam("closed", expanding=True)
-        ),
-        {"status": request.status, "now": now, "id": risk_id, "closed": list(CLOSED_RISK_STATUSES)},
+    elif request.proposalId or not db.execute(
+        text("UPDATE governance_risks SET status = :status, updated_at = :now WHERE id = :id AND status = :was"),
+        {"status": request.status, "now": now, "id": risk_id, "was": row[4]},
     ).rowcount:
         db.rollback()
-        raise HTTPException(status_code=409, detail="This risk is already closed")
+        raise HTTPException(status_code=409, detail="This finding changed. Reload it before recording a decision.")
     _record_risk_decision(db, str(row[0]), membership.org_id, record, actor, now)
     db.commit()
     return record
 
 
-def _pending_acceptance(db: Session, risk_id: str, current_user: TokenData) -> tuple:
+def _check_proposal(pending: Any, expected: Optional[str]) -> None:
+    # Older proposals carry a creation timestamp but predate the durable proposal ID.
+    actual = (pending.get("proposalId") or pending.get("proposedAt")) if isinstance(pending, dict) else None
+    if not expected or actual != expected:
+        raise HTTPException(status_code=409, detail="This proposal changed. Reload the finding and review it again.")
+
+
+def _pending_acceptance(db: Session, risk_id: str, current_user: TokenData, decision: Optional[RiskAcceptanceDecision]) -> tuple:
     row = db.execute(text(_RISK_FOR_TREATMENT_SQL), {"id": risk_id}).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Risk not found")
@@ -2895,6 +2949,7 @@ def _pending_acceptance(db: Session, risk_id: str, current_user: TokenData) -> t
     pending = _load_json_value(row[5], {}).get("pendingAcceptance")
     if row[4] != RISK_ACCEPTANCE_PENDING or not isinstance(pending, dict):
         raise HTTPException(status_code=409, detail="No acceptance of this risk is waiting for approval")
+    _check_proposal(pending, decision.proposalId if decision else None)
     return row, membership, pending
 
 
@@ -2919,11 +2974,12 @@ def _settle_pending(db: Session, risk_id: str, row: Any, status: str, now: str) 
 @router.post("/risks/{risk_id}/acceptance/approve")
 def approve_risk_acceptance(
     risk_id: str,
+    decision: Optional[RiskAcceptanceDecision] = None,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """The second person approves a pending acceptance. Only now is the risk accepted and the decision recorded, with both names."""
-    row, membership, pending = _pending_acceptance(db, risk_id, current_user)
+    row, membership, pending = _pending_acceptance(db, risk_id, current_user, decision)
     if str(pending.get("proposedById")) == str(current_user.user_id):
         raise HTTPException(status_code=403, detail="A different person must approve an acceptance you proposed")
     actor, now = _authenticated_actor(current_user), _utc_now_iso()
@@ -2931,6 +2987,7 @@ def approve_risk_acceptance(
         "riskId": risk_id, "title": row[1], "decision": "accepted", "rationale": pending.get("rationale"),
         "owner": pending.get("owner"), "residualSeverity": row[2], "residualLikelihood": row[3],
         "decidedBy": actor, "decidedAt": now,
+        "proposalId": pending.get("proposalId") or pending.get("proposedAt"),
         "proposedBy": pending.get("proposedBy"), "proposedAt": pending.get("proposedAt"), "approvedBy": actor, "approvedAt": now,
     }
     _settle_pending(db, risk_id, row, "accepted", now)
@@ -2942,11 +2999,12 @@ def approve_risk_acceptance(
 @router.post("/risks/{risk_id}/acceptance/withdraw")
 def withdraw_risk_acceptance(
     risk_id: str,
+    decision: Optional[RiskAcceptanceDecision] = None,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     """The proposer or anyone else who may change the system withdraws a pending acceptance; the risk goes back to how it was."""
-    row, _, pending = _pending_acceptance(db, risk_id, current_user)
+    row, _, pending = _pending_acceptance(db, risk_id, current_user, decision)
     previous = pending.get("previousStatus")
     status = previous if previous and previous not in CLOSED_RISK_STATUSES and previous != RISK_ACCEPTANCE_PENDING else "open"
     _settle_pending(db, risk_id, row, status, _utc_now_iso())

@@ -1,6 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { Button as Action } from '@/components/ui/button'
+import { Pill } from '@/components/packs/parts'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
@@ -16,23 +20,85 @@ import {
   type Reading,
   type Story,
   type ShadowAI,
+  type ShadowSource,
 } from '@/astryx/data/review'
-import { TYPE_LABEL, STANCE_LABEL, CHECKS, size } from './shared'
+import { TYPE_LABEL, STANCE_LABEL, CHECKS, currentChecks, size, timestamp } from './shared'
+
+const STEP_LABEL = { apps: 'App discovery', sso: 'Single sign-on', mcp: 'MCP discovery' }
+
+const SOURCE_STATUS = {
+  current: ['On schedule', 'done'],
+  stale: ['Stale', 'warn'],
+  failed: ['Last sync failed', 'block'],
+  never: ['Never scanned', 'plain'],
+  snapshot: ['Manual snapshot', 'info'],
+  report: ['Report only', 'info'],
+  unknown: ['Sync time unknown', 'plain'],
+} as const
+
+export function SourceFreshness({ sources }: { sources?: ShadowSource[] }) {
+  return (
+    <section className="fm-card">
+      <VStack gap={3}>
+        <Heading level={2}>Source freshness</Heading>
+        <Text size="sm" color="secondary" className="max-w-[70ch]">
+          Only scheduled sources count toward active checks. A sync is stale 15 minutes after it was due.
+          Uploads and device reports provide snapshots. A sync or check-in can succeed without seeing new activity.
+          Laptop and browser reports expire after 30 days. Agent contact is stale after 3 days.
+        </Text>
+        {!sources ? <Text>Freshness is unavailable. Refresh to check again.</Text> : !sources.length ? (
+          <Text>No sources connected yet.</Text>
+        ) : sources.map((source) => {
+          const [label, tone] = SOURCE_STATUS[source.status] ?? SOURCE_STATUS.unknown
+          return (
+            <div key={source.id} className="sh-source">
+              <div>
+                <strong>{source.name}</strong>
+                <span><Pill tone={tone} dot>{label}</Pill></span>
+                {source.pendingStep && <span>{STEP_LABEL[source.pendingStep]} needs its first sync</span>}
+                {source.directoryFailed && <span>Directory read failed</span>}
+                {source.disabledStep && <span>{STEP_LABEL[source.disabledStep]} is off</span>}
+              </div>
+              <div>
+                {'lastContactAt' in source ? (
+                  <span>{source.lastContactAt ? `Last contact ${timestamp(source.lastContactAt)}` : 'No contact recorded'}</span>
+                ) : (
+                  <span>{source.lastSyncedAt ? `Last successful sync ${timestamp(source.lastSyncedAt)}` : 'No successful sync recorded'}</span>
+                )}
+                {source.status === 'failed' && <span>Last attempt {timestamp(source.lastAttemptAt)}</span>}
+                {source.nextSyncAt && <span>Next sync due {timestamp(source.nextSyncAt)}</span>}
+              </div>
+              <div>
+                <span>{source.lastObservedAt ? `Last observation ${timestamp(source.lastObservedAt)}` : 'No observation recorded'}</span>
+                {source.factsStale && <span>Stale data from {timestamp(source.lastFactsAt)}</span>}
+              </div>
+            </div>
+          )
+        })}
+        <HStack><Action asChild variant="outline" size="sm"><Link href="/discovery?view=sources">Manage sources</Link></Action></HStack>
+      </VStack>
+    </section>
+  )
+}
 
 export function ReadsTab({ coverage }: { coverage: ShadowAI['coverage'] }) {
+  const current = currentChecks(coverage)
   return (
     <div className="dv-two">
       <section className="fm-card">
         <VStack gap={3}>
           <Heading level={2}>Checks</Heading>
           {CHECKS.map((c) => {
-            const on = c.on(coverage)
+            const on = current.includes(c)
+            const details = c.type === 'gateway_bypass'
+              ? 'Snapshot check. Upload new proxy logs and connect a LiteLLM gateway to compare traffic.'
+              : c.on(coverage) ? `Stored evidence only. Check the inputs for this comparison. It needs ${c.needs}.` : `Off. Needs ${c.needs}.`
             return (
               <div key={c.type} className="sh-check">
                 <i className={`dv-dot ${on ? 'live' : ''}`} aria-hidden="true" />
                 <span>
                   <span className="t">{TYPE_LABEL[c.type][0].toUpperCase() + TYPE_LABEL[c.type].slice(1)}</span>
-                  <span className="s">{on ? 'Running. ' : 'Not running: needs '}{on ? '' : c.needs}</span>
+                  <span className="s">{on ? 'Running on scheduled data.' : details}</span>
                 </span>
               </div>
             )
@@ -90,23 +156,24 @@ function Refs({ cites, evidence }: { cites: number[]; evidence: Reading['evidenc
 
 /** FairMind's reading: written by the organisation's own model, kept until the evidence changes. */
 export function ReadingCard({ subjectKey, onUseNudge }: { subjectKey: string; onUseNudge?: (text: string) => void }) {
+  const orgId = useOrgId()
   const [state, setState] = useState<{ reading: Reading | null; modelConnected: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let cancelled = false
-    getReading(subjectKey)
+    getReading(subjectKey, orgId)
       .then((r) => !cancelled && setState(r))
       .catch((e) => !cancelled && setError(e instanceof Error ? e.message : 'Could not load the reading'))
     return () => {
       cancelled = true
     }
-  }, [subjectKey])
+  }, [orgId, subjectKey])
   async function write() {
     setBusy(true)
     setError(null)
     try {
-      setState(await writeReading(subjectKey))
+      setState(await writeReading(subjectKey, orgId))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'FairMind could not read it')
     } finally {
@@ -229,21 +296,21 @@ export function CoverageStrip({ kinds, browsers }: { kinds: string[]; browsers: 
   return (
     <div className="sh-strip">
       <Text size="sm" weight="semibold" color="secondary">
-        Seeing with
+        Scheduled coverage
       </Text>
       <span className="sh-seg" aria-hidden="true">
         {lanes.map((l) => (
           <i key={l.key} className={on.has(l.key) ? 'f' : undefined} />
         ))}
       </span>
-      <Text size="sm">{labels.length ? labels.join(', ') : 'No sources yet'}</Text>
-      {seen.length < lanes.length && (
+      <Text size="sm">{labels.length ? labels.join(', ') : 'None'}</Text>
+      {seen.length > 0 && seen.length < lanes.length && (
         <Text size="sm" color="secondary">
-          Not yet: {lanes.filter((l) => !on.has(l.key)).map((l) => l.label).join(', ')}
+          Missing {lanes.filter((l) => !on.has(l.key)).map((l) => l.label).join(', ')}
         </Text>
       )}
       <span className="sh-strip-end">
-        <Button size="sm" variant="ghost" label="Sources" href="/discovery/connect" />
+        <Action asChild size="sm" variant="outline"><Link href="/discovery?view=sources">Sources</Link></Action>
       </span>
     </div>
   )

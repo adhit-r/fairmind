@@ -17,7 +17,7 @@ import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { LIBRARY, useReportCalls, type Format } from '@/astryx/reports/api'
 import { Briefing } from '@/astryx/reports/Briefing'
 import { CrosswalkCard, GridCard, TasksCard } from '@/astryx/reports/Compliance'
-import { DriftCard, FixesCard, GateCard, ToolsCard } from '@/astryx/reports/Engineering'
+import { FairnessHistoryCard, FixesCard, GateCard, MonitoringCard, ToolsCard } from '@/astryx/reports/Engineering'
 import { DecisionsCard, GovernedCard, OversightCard, RoadCard, TopRisksCard } from '@/astryx/reports/Executive'
 import { AcceptanceCard, HeatCard, LedgerCard, PacksCard, RegisterCard, SampleCard, SoaCard } from '@/astryx/reports/AuditorRisk'
 import { LibraryCard, RecentCard, ReportDrawer } from '@/astryx/reports/Library'
@@ -63,7 +63,8 @@ function Body({ m, role }: { m: ReportModel; role: Role }) {
           {m.engineering ? (
             <>
               <ToolsCard tools={m.engineering.toolExposure} />
-              <DriftCard drift={m.engineering.fairnessDrift} />
+              {m.systems ? <MonitoringCard systems={m.systems} /> : null}
+              <FairnessHistoryCard history={m.engineering.fairnessDrift} />
               <FixesCard fixes={m.engineering.fixes} />
             </>
           ) : null}
@@ -144,7 +145,7 @@ function ReportsHub() {
               {shown?.framework.name ? (
                 <>Framework: {shown.framework.name}</>
               ) : shown ? (
-                <>No framework followed. <Link href="/plan">Choose one in your plan</Link></>
+                <>No framework followed. <Link href="/plan">Choose one in Team tasks</Link></>
               ) : (
                 'Reading the record'
               )}
@@ -154,7 +155,7 @@ function ReportsHub() {
             <div className="rp-scope">
               <Selector label="Scope" options={options} value={system || 'org'} onChange={(v) => go({ system: String(v) === 'org' ? '' : String(v) })} />
             </div>
-            <Button label="Schedules" variant="secondary" href="/reports/schedules" />
+            <Button label="System assurance schedules" variant="secondary" href="/reports/schedules" />
             <Button label="Download report" variant="secondary" isDisabled={!shown} onClick={() => setDrawer({ item: LIBRARY[role][0], format: LIBRARY[role][0].formats[0] })} />
             <Button label="Prepare system assurance report" variant="primary" href={assuranceReportHref}>
               System assurance report

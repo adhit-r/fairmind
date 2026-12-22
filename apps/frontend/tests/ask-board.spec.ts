@@ -23,6 +23,13 @@ async function withSystemFile(page: Page) {
         { evidenceId: 'f2', title: 'Fairness run, Nov', rows: 950, allChecksPass: false, attributes: [{ attribute: 'gender', disparateImpactRatio: 0.78, checks: { di: false }, passedOnSignificance: [] }], confidence: 0.9, createdAt: '2026-11-20T10:00:00Z' },
       ])
     }
+    if (p.endsWith('/monitoring-runs')) {
+      return json(route, [{
+        evidenceId: 'm1', title: 'Snapshot before the new baseline', overallPsi: 0.019, allChecksPass: true,
+        recordedDriftStatus: 'stable', comparisonStatus: 'baseline_changed', driftStatus: 'unknown',
+        baselineEvidenceId: 'f1', createdAt: '2026-11-16T10:00:00Z',
+      }])
+    }
     if (p.endsWith('/evaluation-runs')) {
       return json(route, [
         { id: 'e1', evaluationId: 'EV-DAT-01', systemId: 'sys-a', systemName: 'Grid system A', status: 'passed', summary: 'Data checks passed', metrics: {}, files: {}, source: 'upload', createdAt: '2026-11-05T10:00:00Z', createdBy: null },
@@ -55,7 +62,10 @@ async function asking(page: Page, board: string, pinned: Pinned[] = [], more?: (
   })
   await page.route(/\/api\/v1\/packs\/ai-provider(\?|$)/, (route) => json(route, provider))
   await page.route(/\/api\/v1\/packs\/ask(\?|$)/, (route) =>
-    json(route, { answer: 'Two systems need attention.', board, systems: [], provider: 'Anthropic', model: 'test-model', systemsRead: 2, runsRead: 0 }),
+    json(route, {
+      answer: 'Two systems need attention.', board, systems: [], provider: 'Anthropic', model: 'test-model', systemsRead: 60, runsRead: 30,
+      scope: { exactCounts: false, systemsTotal: 61, waitingRunsTotal: 31, systemsTruncated: true, waitingRunsTruncated: true },
+    }),
   )
   await page.goto('/ask')
   await page.getByRole('textbox').fill('Which systems fail?')
@@ -64,8 +74,20 @@ async function asking(page: Page, board: string, pinned: Pinned[] = [], more?: (
 }
 
 test.describe('Ask FairMind board', () => {
+  test('a filtered waiting board links to the exact request and returns to Ask', async ({ page }) => {
+    await asking(page, 'root = Board([w])\nw = WaitingOnYou("approval")', [], async p => {
+      await p.route('**/approval-requests?**', route => json(route, [{
+        id: 'request-a', entity_id: 'sys-a', entity_type: 'ai_system', status: 'pending', updatedAt: '2026-10-02T00:00:00Z',
+      }]))
+    })
+    const list = page.getByRole('region', { name: 'Waiting on you' })
+    await expect(list.getByRole('link', { name: 'Review' })).toHaveAttribute('href', '/systems/sys-a?decide=request-a&from=ask')
+  })
+
   test('draws the release matrix from the fixtures, not from the model', async ({ page }) => {
     await asking(page, 'root = Board([m])\nm = ReleaseMatrix("all")')
+    await expect(page.getByText('Partial coverage', { exact: true })).toBeVisible()
+    await expect(page.getByText('Anthropic test-model received details for the first 60 of 61 registered systems by name and the newest 30 of 31 waiting workflow runs. Board widgets load data separately.', { exact: true })).toBeVisible()
     const board = page.getByRole('region', { name: 'Release checks' })
     await expect(board).toBeVisible()
     await expect(board.getByRole('link', { name: 'Grid system A' })).toHaveAttribute('href', '/systems/sys-a')
@@ -116,6 +138,9 @@ test.describe('Ask FairMind board', () => {
     await expect(fairness).toContainText('0.91')
     await expect(fairness).toContainText('0.78')
     await expect(fairness).toContainText('Failed')
+    const monitoring = board.getByRole('row', { name: /Overall PSI/ })
+    await expect(monitoring).toContainText('Drift unknown · Baseline changed')
+    await expect(monitoring).not.toContainText(/Passed|Stable|0\.02/)
     const evaluation = board.getByRole('row', { name: /EV-DAT-01/ })
     await expect(evaluation).toContainText('Passed')
     await expect(evaluation).toContainText('Failed')
@@ -126,6 +151,7 @@ test.describe('Ask FairMind board', () => {
     const items = page.getByRole('region', { name: 'System history' }).getByRole('listitem')
     await expect(items.first()).toContainText('Release decision: approved')
     await expect(items.nth(1)).toContainText('EV-DAT-01: failed')
+    await expect(items.nth(3)).toContainText('Monitoring at upload · stable against the baseline')
     await expect(items.last()).toContainText('Fairness run: passed')
   })
 

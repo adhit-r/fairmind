@@ -24,19 +24,18 @@ import { useAIProvider, useRuns } from '@/lib/api/hooks/usePacks'
 import { useNeedsYou } from './data/needsYou'
 import { UNAVAILABLE_ID, createPaletteSource, renderPaletteItem } from './data/paletteSearch'
 import { useRisks } from '@/lib/api/hooks/useRisks'
-import { CandidateQueueContext, useCandidateQueue, useShadowAI } from './data/review'
+import { CandidateQueueContext, ShadowContext, useCandidateQueue, useShadowResults } from './data/review'
 import { fairmindTheme } from './theme'
 import { ALL, NAV, SETTINGS, groupOf, isOn, type Place } from './nav'
 import { PageHelp } from './PageHelp'
 import { WhatsNewButton } from '@/components/whatsnew/WhatsNew'
 
 /** Live counts for the menu, read from the API. A count the API cannot give is left out, never guessed. */
-function useNavCounts(waitingCandidates: number | undefined): Partial<Record<NonNullable<Place['count']>, number>> {
+function useNavCounts(waitingCandidates: number | undefined, shadow: ReturnType<typeof useShadowResults>): Partial<Record<NonNullable<Place['count']>, number>> {
   const { systems } = useSystemContext()
   const needsYou = useNeedsYou()
   const runs = useRuns().data ?? []
   const { summary: risks } = useRisks()
-  const shadow = useShadowAI()
   return {
     // The same list the Review queue shows, so the badge and the page agree.
     ...(needsYou.total === undefined ? {} : { needs: needsYou.total }),
@@ -44,7 +43,7 @@ function useNavCounts(waitingCandidates: number | undefined): Partial<Record<Non
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
     waitingCandidates,
     ...(risks ? { findings: risks.open } : {}),
-    ...(shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
+    ...(!shadow.error && shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }
 
@@ -152,17 +151,66 @@ function Me() {
   )
 }
 
+/** Fictional review kept in memory only. It never reads a pending request or calls review actions. */
+function PracticeReview() {
+  const [decision, setDecision] = useState<'Approved' | 'Rejected' | null>(null)
+  return (
+    <section className="fm-demo-practice" aria-label="Simulated release review">
+      <Heading level={2}>Simulated release review</Heading>
+      <Text>This fictional example stays in this page. Your choice won’t change a system or save a decision.</Text>
+      <Text weight="semibold">Support ticket router · Version 2</Text>
+      <Text>In a test of 200 tickets, the router sent 194 to the correct team. A person reviews uncertain cases. The team plans to check routing errors every week.</Text>
+      <div role="status">
+        {decision && (
+          <>
+            <Heading level={3}>Example decision record</Heading>
+            <Text weight="semibold">{decision} · Support ticket router · Version 2</Text>
+            <Text>{decision === 'Approved'
+              ? 'The team can proceed with the reviewed version and the weekly checks.'
+              : 'Release is on hold. The team must address the routing errors and request another review.'}</Text>
+            <Text color="secondary">Example only. No live approval, audit entry or deployment was created.</Text>
+          </>
+        )}
+      </div>
+      <div className="fm-demo-actions">
+        {decision ? (
+          <>
+            <Button label="Try another decision" variant="secondary" size="sm" onClick={() => setDecision(null)} />
+            <a href="https://fairmind.xyz/request-access/">Request a pilot</a>
+          </>
+        ) : (
+          <>
+            <Button label="Approve example" size="sm" onClick={() => setDecision('Approved')} />
+            <Button label="Reject example" variant="secondary" size="sm" onClick={() => setDecision('Rejected')} />
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
 /** Shown while signed in to the public demo: the server refuses every change made there. */
 function DemoNotice() {
   const [demo, setDemo] = useState(false)
+  const [practising, setPractising] = useState(false)
   useEffect(() => {
     try { setDemo(localStorage.getItem(DEMO_FLAG) === '1') } catch { /* storage blocked */ }
   }, [])
   if (!demo) return null
   return (
-    <div className="fm-demo-notice" role="note">
-      <Text>You are in the FairMind demo. Look around freely; changes are switched off.</Text>
-      <Link href="/register">Request access</Link>
+    <div className="fm-demo-notice">
+      <div role="note"><Text>You are in the FairMind demo. Changes are switched off.</Text></div>
+      <div className="fm-demo-actions">
+        <Button
+          label={practising ? 'Close practice review' : 'Practice a review'}
+          aria-expanded={practising}
+          variant="secondary"
+          size="sm"
+          onClick={() => setPractising(!practising)}
+        />
+        <Link href="/register">Request access</Link>
+      </div>
+      {practising && <PracticeReview />}
     </div>
   )
 }
@@ -171,7 +219,8 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? '/dashboard'
   const router = useRouter()
   const queue = useCandidateQueue()
-  const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length)
+  const shadow = useShadowResults(pathname === '/shadow-ai')
+  const counts = useNavCounts(queue.loading || queue.error ? undefined : queue.candidates.length, shadow)
   const previousPath = useRef(pathname)
   const refreshQueue = queue.refresh
   useEffect(() => {
@@ -338,8 +387,12 @@ export function AstryxShell({ children }: { children: React.ReactNode }) {
           content={
             <LayoutContent padding={0}>
               <main id="fm-main" tabIndex={-1} className="fm-main">
-                <DemoNotice />
-                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : <CandidateQueueContext.Provider value={queue}>{children}</CandidateQueueContext.Provider>}
+                <DemoNotice key={pathname} />
+                {!orgLoading && !selectedOrg && !WITHOUT_ORG.test(pathname) ? <NoOrganisation /> : (
+                  <CandidateQueueContext.Provider value={queue}>
+                    <ShadowContext.Provider value={shadow}>{children}</ShadowContext.Provider>
+                  </CandidateQueueContext.Provider>
+                )}
               </main>
             </LayoutContent>
           }

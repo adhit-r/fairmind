@@ -36,9 +36,26 @@ export interface ComplianceSchedule {
     updated_at: string
 }
 
+export interface ViolationRemediation {
+    system_id: string
+    finding_id: string
+    finding_title: string
+    finding_status: string
+    task_id: string
+    task_number: number
+    task_status: string
+    assignee_user_id: string | null
+    assignee_name: string | null
+    evaluation_id: string | null
+    retest_evidence_id: string | null
+    verification_note: string | null
+    verified_by: string | null
+    verified_by_name?: string | null
+}
+
 export interface ComplianceViolation {
     id: string
-    model_id?: string
+    model_id?: string | null
     framework: string
     violation_type: string
     severity: 'critical' | 'high' | 'medium' | 'low'
@@ -49,10 +66,13 @@ export interface ComplianceViolation {
     resolved: boolean
     resolved_at?: string
     remediation_plan_id?: string
+    remediation: ViolationRemediation | null
 }
 
 export interface ComplianceReport {
     id: string
+    system_id?: string | null
+    system_name?: string | null
     framework: string
     schedule_id?: string
     overall_score: number
@@ -122,7 +142,7 @@ export const scheduleAPI = {
         is_active?: boolean
         offset?: number
         limit?: number
-    }): Promise<{ schedules: ComplianceSchedule[]; total: number; offset: number; limit: number }> => {
+    }): Promise<{ schedules: ComplianceSchedule[]; mapped_frameworks: string[]; total: number; offset: number; limit: number }> => {
         const query = new URLSearchParams()
         if (params?.framework) query.append('framework', params.framework)
         if (params?.is_active !== undefined) query.append('is_active', String(params.is_active))

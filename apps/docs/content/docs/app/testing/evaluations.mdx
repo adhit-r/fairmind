@@ -3,7 +3,7 @@ title: Evaluations
 description: Browse the evaluation catalogue, see which checks can run, and read the latest result for each system.
 ---
 
-<Status state="partial">Of the catalogue, only the evaluations marked Runnable have an engine behind them. The rest are listed so you can see the scope, and you attach evidence from your own tools. This page lists and explains evaluations. It does not start one; the Open to run button leads to the evaluation's own page.</Status>
+<Status state="partial">Run engine identifies a supported method. Check the system's inputs, connection and judge before launch. Derived checks read existing evidence.</Status>
 
 <Access status="partial" where="Testing › Evaluations" address="/evaluations" />
 
@@ -16,16 +16,16 @@ description: Browse the evaluation catalogue, see which checks can run, and read
 
 The catalogue is the list of every check FairMind knows about, grouped by pillar: Govern, Evaluate, Secure and Comply. Each entry states what it measures, the metric, the threshold, and what it applies to. Use this page to find the check you need and to see where results already exist.
 
-The line under the title gives live counts: how many evaluations there are, how many can run today, how many sit in installed packs, and how many have results on at least one system. For the current split, see [Status and limits](../../get-started/status-and-limits.mdx).
+The line under the title gives live counts: how many evaluations there are, how many have an engine or derive a result from evidence, how many sit in installed packs, and how many have results on at least one system. For the current split, see [Status and limits](../../get-started/status-and-limits.mdx).
 
 ## How to use it
 
-1. Open **Evaluations**. The list starts on **Runnable** only, because an evaluation with no engine is listed but hidden by default.
+1. Open **Evaluations**. Start with **All systems** to browse all methods, or select a system to group checks by their input requirements.
 2. Type in **Search** to match an ID, name, what it measures, or what it applies to.
-3. Narrow with the **Pillar** control. Switch **Engine** to **Not built yet** or **All** to see entries without an engine. Switch **Packs** to **Installed** to limit the list to installed packs.
+3. Narrow with the **Pillar** control. Filter **Method** by **Run engine** or **Derived**. Switch **Packs** to **Installed** to limit the list to installed packs.
 4. Click a pillar heading to collapse or expand its rows.
 5. Click an evaluation name to open the detail panel on the right. Use **Close** to dismiss it.
-6. In the panel, read **Results by system**. Each system name links to its file. Press **Open to run** (or **Open details** when no engine exists) to go to the evaluation page.
+6. In the panel, read **Results by system**. Each system name links to its file. Press **Check run requirements** or **Open details** to go to the evaluation page.
 
 If a request fails, a banner offers **Try again**.
 
@@ -37,10 +37,46 @@ The recording above, one screen at a time.
 
 ## What's on the page
 
-The table has five columns: Evaluation, Measures, Metric and threshold, Engine, and Latest result. An empty field reads "Not stated". The latest result shows a status word, plus the number of systems it covers. "Not recorded" means FairMind does not record results for that evaluation.
+The table has five columns: Evaluation, Measures, Metric and threshold, Method, and Latest result. An empty field reads "Not stated". The latest result shows a status word, plus the number of systems it covers. "Not recorded" means FairMind does not record results for that evaluation.
 
 The detail panel adds the pillar, the pack and whether it is installed, and one result per system with its detail text and an evidence ID with a date.
 
 Results here are the latest per system. Full history sits with the evidence; see [Evidence review](../../journeys/evidence-review.mdx).
+
+## Advanced bias API
+
+**Stored analyses** shows prior results. Specialists can submit JSON to `/api/v1/advanced-bias-detection` on deployments that enable this API. Sign in to the relevant organisation. Use `GET /analysis-methods` under that prefix for method descriptions.
+
+| POST suffix | Required JSON fields |
+| --- | --- |
+| `/causal-analysis` | `data`, `treatment_variable`, `outcome_variable`, `protected_attributes` |
+| `/counterfactual-analysis` | `model_predictions`, `protected_attributes` |
+| `/intersectional-analysis` | `data`, `intersection_groups`, `outcome_variable` |
+| `/adversarial-testing` | `model_predictions`, `attack_vectors`, `protected_attributes` |
+| `/temporal-analysis` | `time_series_data`, `time_column`, `outcome_variable`, `protected_attributes` |
+| `/contextual-analysis` | `data`, `context_features`, `protected_attributes`, `outcome_variable` |
+
+Omit `system_id` for a one-off calculation. Include it to save a result on a registered system. Saving requires owner, admin, editor or `model:write` access. A high-risk result can open a finding. These methods analyse the records or predictions you provide. They do not query your live model.
+
+Read the system history with `GET /systems/{system_id}/analyses` under the same prefix. For a saved result, make an authenticated GET request to the returned `stored_url` on the API host. Keep that link, the source version and any `finding_id` with your evidence. Check `systemId`, `kind` and `result` before comparing analyses. An analysis ID alone does not establish release evidence.
+
+New records include the effective method settings in `inputs.options` and the input digest in `inputs.rows_sha256`. Retain the original rows in your own storage. To repeat the analysis, use those options and the same ordered rows. For example, this Python expression computes the digest of the parsed `data`, `model_predictions` or `time_series_data` array.
+
+```python
+import hashlib
+import json
+
+encoded = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+```
+
+The digest identifies the row array. It differs from a checksum of the uploaded file. Older records may lack both the digest and the full set of options.
+
+## Dataset and model files
+
+- `POST /api/v1/core/datasets` and `POST /api/v1/core/models` register metadata only. A generated path does not contain the submitted file. Both require organisation write access, and model registration also checks the caller's `model:write` permission.
+- When enabled, `POST /api/v1/datasets/upload` accepts multipart `file` (CSV or Parquet, up to 100 MiB), optional `name` and `description`. The API saves bytes on the API host. Inspect `dataset.id`, `file_size` and `schema_json`.
+- For a new upload, save `dataset.download_url` and `dataset.sha256`. The original uploader with write access in the same organisation can make an authenticated GET request to that path on the API host. Compare the SHA-256 of the response bytes with the saved value before supplying the file to a fairness check or evaluation. A registry ID cannot substitute for the file.
+- Keep the source and checksum in your own storage. Files are host-local and can be removed during cleanup or redeployment. If the file is unavailable, upload the original again. Previous uploads with no recorded organisation and uploader cannot be downloaded by ID.
 
 <PageAnatomy route="evaluations" />

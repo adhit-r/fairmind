@@ -439,6 +439,53 @@ def test_compliance_reporting_refuses_another_organisations_system(client):
 # --------------------------------------------------------------------------- datasets
 
 
+@pytest.mark.parametrize("extension", ["csv", "parquet"])
+def test_uploaded_dataset_round_trip_and_reuse(client, db, tmp_path, monkeypatch, extension):
+    import hashlib
+    import duckdb
+    from api.routes.datasets import dataset_service
+
+    coeditor = str(uuid.uuid4())
+    with db[1]() as session:
+        _seed_member(session, ORG_A, coeditor, "editor")
+        session.commit()
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    monkeypatch.setattr(dataset_service._domain, "upload_dir", uploads)
+    with duckdb.connect() as conn:
+        source = tmp_path / f"source.{extension}"
+        conn.execute("COPY (SELECT * FROM (VALUES (1, 'A'), (2, 'B')) AS t(id, label)) TO ?", [str(source)])
+        original = source.read_bytes()
+
+        def upload(data):
+            response = client.post("/api/v1/datasets/upload", headers=A, files={"file": (source.name, data)})
+            assert response.status_code == 200, response.text
+            return response.json()["dataset"]
+
+        first = upload(original)
+        assert first["sha256"] == hashlib.sha256(original).hexdigest()
+        assert first["download_url"] == f"/api/v1/datasets/{first['id']}/download"
+        download = client.get(first["download_url"], headers=A)
+        assert download.status_code == 200
+        assert download.content == original
+        assert download.headers["content-disposition"].startswith("attachment")
+        assert "no-store" in download.headers["cache-control"]
+        assert client.get(first["download_url"], headers=B).status_code == 404
+        assert client.get(first["download_url"], headers=_bearer(coeditor)).status_code == 404
+
+        reused = upload(download.content)
+        assert reused["id"] != first["id"]
+        assert reused["sha256"] == first["sha256"]
+        assert reused["schema_json"] == first["schema_json"]
+        assert reused["row_count"] == 2
+
+        # Removed bytes and old files without an uploader binding are unavailable.
+        Path(first["file_path"]).unlink()
+        (uploads / f"{first['id']}.{extension}").write_bytes(original)
+        assert client.get(first["download_url"], headers=A).status_code == 404
+        assert client.get(reused["download_url"], headers=A).content == original
+
+
 def test_dataset_routes_need_an_organisation_and_cleanup_needs_admin(client):
     outsider = _bearer(str(uuid.uuid4()))
     files = {"file": ("d.csv", b"a,b\n1,2\n", "text/csv")}
@@ -1053,13 +1100,21 @@ async def test_scheduled_certificates_are_listed_by_org_framework_and_page(autom
     for schedule_id in schedules:
         await service.generate_automated_report(schedule_id)
 
+    # Later changes to the register cannot rewrite the identity on an issued PDF.
+    with db[1].begin() as session:
+        session.get(GovernanceAISystem, "system-a").name = "Renamed system"
+        session.delete(session.get(ComplianceSchedule, schedules[0]))
     page = automation.get(path, headers=A).json()
     assert page["total"] == 2
     newest, oldest = page["reports"]
+    assert [(r["system_id"], r["system_name"]) for r in page["reports"]] == [("system-a", "Credit assessment")] * 2
+    assert automation.get(path, headers=A, params={"report_id": oldest["id"]}).json()["reports"] == [oldest]
+    assert automation.get(path, headers=B, params={"report_id": oldest["id"]}).json()["reports"] == []
     assert [newest["schedule_id"], oldest["schedule_id"]] == [schedules[2], schedules[0]]
     assert newest["generated_at"] >= oldest["generated_at"]
     foreign = automation.get(path, headers=B).json()
     assert [r["schedule_id"] for r in foreign["reports"]] == [schedules[1]]
+    assert foreign["reports"][0]["system_id"] == "system-b"
     reports = [newest, oldest, *foreign["reports"]]
     assert len({r["file_path"] for r in reports}) == 3
     for report in reports:

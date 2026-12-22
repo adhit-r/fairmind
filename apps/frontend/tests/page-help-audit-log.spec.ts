@@ -26,9 +26,9 @@ async function mock(page: Page, auditRequests: URL[] = []) {
     window.localStorage.setItem('access_token', 'playwright-token')
     window.localStorage.setItem('selected_org_id', 'org-1')
   })
-  await page.route('**/api/proxy/**', async (route) => {
+  await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url())
-    const path = url.pathname.replace('/api/proxy', '')
+    const path = url.pathname.slice(url.pathname.indexOf('/api/v1/'))
     if (path === '/api/v1/auth/me') return json(route, { id: 'user-1', username: 'reviewer', email: 'reviewer@acme.test' })
     if (path === '/api/v1/organizations') return json(route, { organizations: [organization] })
     if (path === '/api/v1/ai-governance/systems') return json(route, systems)
@@ -73,11 +73,70 @@ test.describe('page help', () => {
   })
 })
 
+test('platform workspace counts exclude requests to join an existing team', async ({ page }) => {
+  await mock(page)
+  await page.route('**/api/v1/auth/me', route => json(route, { id: 'user-1', username: 'reviewer', email: 'reviewer@acme.test', role: 'admin' }))
+  await page.route('**/api/v1/registrations?**', route => json(route, { requests: [{ id: 'new', join: false }, { id: 'team', join: true }] }))
+  await page.goto('/settings?section=access-requests')
+  await expect(page.getByText(/1 new workspace request is waiting/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Review platform requests' })).toHaveAttribute('href', '/admin/registrations')
+  await page.getByRole('link', { name: 'Team join requests' }).click()
+  await expect(page.getByRole('heading', { name: 'Team join requests' })).toBeVisible()
+  await expect(page.getByText('No team join requests are waiting.')).toBeVisible()
+  await expect(page.getByText('POST /api/v1/organizations/org-1/roles')).toBeVisible()
+})
+
+test('CI setup generates the chosen approval policy and keeps fresh evidence opt-in', async ({ page }) => {
+  await mock(page)
+  // CI must use the same base the dashboard used to fetch the register, including any proxy prefix.
+  const register = page.waitForRequest('**/api/v1/ai-governance/systems*')
+  await page.goto('/settings?section=developers')
+  const base = (await register).url().split('/api/v1/')[0].replace(/\/+$/, '')
+  await expect(page.getByText(base, { exact: true })).toBeVisible()
+  const policy = page.getByRole('combobox', { name: 'CI policy' })
+  const yaml = page.locator('pre code').filter({ hasText: 'fairmind-gate' })
+  await expect(page.getByText(/Only a go passes, even if approval is pending/)).toBeVisible()
+  await expect(page.getByText(/read-only by default.*upload fails.*even after an earlier go/)).toBeVisible()
+  await expect(page.getByText(/Your team controls deployment.*needs: release-gate/)).toBeVisible()
+  await expect(yaml).toContainText('# predictions: artifacts/predictions.csv')
+  await expect(yaml).toContainText('require-approval: "false"')
+  await expect(yaml).toContainText('allow-conditional: "false"')
+
+  await policy.click()
+  await page.getByRole('option', { name: 'Require human approval' }).click()
+  await expect(page.getByText(/conditional go passes only after a reviewer approves.*no go always blocks/)).toBeVisible()
+  await expect(yaml).toContainText('require-approval: "true"')
+  await expect(yaml).toContainText('allow-conditional: "false"')
+
+  await policy.click()
+  await page.getByRole('option', { name: 'Allow conditional go' }).click()
+  await expect(page.getByText(/conditional go passes even if approval is pending/)).toBeVisible()
+  await expect(yaml).toContainText('require-approval: "false"')
+  await expect(yaml).toContainText('allow-conditional: "true"')
+})
+
+test('CI setup keeps past approvals separate from eligibility to release a retired system', async ({ page }) => {
+  await mock(page)
+  await page.route('**/api/v1/ai-governance/systems*', route => json(route, [
+    { ...systems[0], lifecycleStage: 'retired' }, systems[1],
+  ]))
+  await page.goto('/settings?section=developers')
+  await expect(page.getByText('Retired systems always block CI')).toBeVisible()
+  await expect(page.getByText(/Past approvals remain in the decision history/)).toBeVisible()
+  await expect(page.locator('pre code').filter({ hasText: 'fairmind-gate' })).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'System', exact: true }).click()
+  await page.getByRole('option', { name: 'Support Bot' }).click()
+  await expect(page.getByText('system-2', { exact: true })).toBeVisible()
+  await expect(page.locator('pre code').filter({ hasText: 'fairmind-gate' })).toBeVisible()
+})
+
 test.describe('audit log filters', () => {
   test('the server applies the filters and the export reads every match', async ({ page }) => {
     const requests: URL[] = []
     await mock(page, requests)
     await page.goto('/settings?section=audit-log')
+    await page.getByText('Additional audit report formats').click()
+    await expect(page.getByText('GET /api/v1/organizations/org-1/compliance/audit-report')).toBeVisible()
     await expect(page.getByRole('status').filter({ hasText: /entries$/ })).toHaveText('Page 1 of 2, 41 entries')
 
     await page.getByRole('combobox', { name: 'Who' }).click()

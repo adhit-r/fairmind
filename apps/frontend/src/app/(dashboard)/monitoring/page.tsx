@@ -18,17 +18,18 @@ import { useOrgResource } from '@/lib/api/hooks/usePacks'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { checkCell, type CellState } from '@/components/ui/matrix'
+import { historicalSnapshot, snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useSystemMonitoring } from '@/astryx/data/monitoring'
 
 type Coverage = CellState | 'unknown'
 
 const STATE: Record<string, { word: string; color: 'green' | 'blue' | 'orange' | 'red' | 'default' }> = {
   unknown: { word: 'Gate status unknown', color: 'default' },
-  proven: { word: 'Proven', color: 'green' },
+  proven: { word: 'Evidence recorded', color: 'blue' },
   attested: { word: 'Attested', color: 'green' },
   estimated: { word: 'Estimated', color: 'blue' },
   stale: { word: 'Out of date', color: 'orange' },
-  fails: { word: 'Drifting', color: 'red' },
+  fails: { word: 'Outside thresholds', color: 'red' },
   open: { word: 'No current gate evidence', color: 'default' },
 }
 
@@ -41,6 +42,8 @@ const cadence = (hours: number) => (hours % 24 === 0 ? `every ${hours / 24 === 1
 function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: string; state: Coverage }) {
   const { runs, policy, loading, error, policyError, reload } = useSystemMonitoring(id)
   const latest = runs[0]
+  const comparison = latest?.comparisonStatus ?? (state === 'stale' ? 'stale' : undefined)
+  const nextStep = snapshotNextStep(comparison)
   const drift = latest ? (latest.attributes ?? []).map((a) => a.maxRateDrift).filter((d): d is number => d != null) : []
   const worst = drift.length ? Math.max(...drift) : null
   const s = STATE[state] ?? STATE.unknown
@@ -60,17 +63,16 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
         ) : latest ? (
           <>
             <span>
-              Latest snapshot <b>{when(latest.createdAt)}</b>
+              Snapshot received <b>{when(latest.createdAt)}</b>
             </span>
-            <span>
-              Overall PSI <b>{latest.overallPsi == null ? 'not scored' : latest.overallPsi.toFixed(3)}</b>
-            </span>
-            <span>
-              Worst attribute drift <b>{worst == null ? 'not scored' : worst.toFixed(3)}</b>
-            </span>
-            <span>
-              Checks <b>{latest.allChecksPass == null ? 'not scored' : latest.allChecksPass ? 'all pass' : 'some fail'}</b>
-            </span>
+            <b>{snapshotStatus(latest.driftStatus, latest.allChecksPass, comparison)}</b>
+            {nextStep && <span>{nextStep}</span>}
+            {!historicalSnapshot(comparison) && (
+              <>
+                <span>Overall PSI <b>{latest.overallPsi == null ? 'not scored' : latest.overallPsi.toFixed(3)}</b></span>
+                <span>Worst attribute drift <b>{worst == null ? 'not scored' : worst.toFixed(3)}</b></span>
+              </>
+            )}
           </>
         ) : (
           <span>No snapshot uploaded yet. {tier} risk.</span>
@@ -84,7 +86,11 @@ function SystemRow({ id, name, tier, state }: { id: string; name: string; tier: 
           </span>
         )}
       </div>
-      <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}#operate`} />
+      <VStack gap={1}>
+        <Button label="Upload a snapshot" variant="secondary" size="sm" href={`/systems/${encodeURIComponent(id)}#operate`} />
+        <Button label="Cadence and CI" variant="ghost" size="sm" href={`/systems/${encodeURIComponent(id)}#watch`} />
+        <Button label="Set up Autopilot" variant="ghost" size="sm" href={`/systems/${encodeURIComponent(id)}?stage=assess#autopilot`} />
+      </VStack>
     </li>
   )
 }
@@ -123,9 +129,9 @@ export default function MonitoringPage() {
         <HStack gap={3} justify="between" align="start" wrap="wrap">
           <VStack gap={1}>
             <Heading level={1}>Monitoring</Heading>
-            <Text color="secondary">Is each active registered system still behaving the way it was released? Uploaded snapshots are compared against a baseline on a schedule.</Text>
+            <Text color="secondary">The counts show evidence for each release gate. To measure drift, compare a recent snapshot with a fairness test. Upload snapshots here, schedule them in CI or connect Autopilot.</Text>
           </VStack>
-          <Button label="Scheduled compliance checks" href="/compliance-automation" />
+          <Button label="Schedule compliance reports" variant="secondary" href="/compliance-automation" />
         </HStack>
 
         {registryError && <Banner status="error" title="The system register could not load" description={registryError} endContent={<Button label="Retry register" size="sm" onClick={() => void refreshSystems()} />} />}
@@ -145,7 +151,7 @@ export default function MonitoringPage() {
               <ul className="fm-mon-counts" aria-label="Monitoring across active registered systems">
                 <li>
                   <b>{count('proven', 'attested')}</b>
-                  <span>Proven or attested</span>
+                  <span>Measured or attested</span>
                 </li>
                 <li>
                   <b>{count('estimated')}</b>
@@ -157,7 +163,7 @@ export default function MonitoringPage() {
                 </li>
                 <li className="bad">
                   <b>{count('fails')}</b>
-                  <span>Drifting</span>
+                  <span>Outside thresholds</span>
                 </li>
                 <li>
                   <b>{count('unknown')}</b>

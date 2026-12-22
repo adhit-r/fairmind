@@ -2,8 +2,12 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { TraceHistory } from './TraceHistory'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
+import { DOCS_ORIGIN } from '@/astryx/helpText'
 import type { MonitoringPolicy, MonitoringRunSummary } from '@/lib/api/hooks/useSystemFile'
 import type { LiveRunSummary } from '@/lib/api/hooks/usePacks'
+import { historicalSnapshot, snapshotNextStep, snapshotReason, snapshotStatus } from '@/lib/monitoring'
 import { cn } from '@/lib/utils'
 
 const CADENCES = [
@@ -20,13 +24,15 @@ function cronFor(hours: number) {
 
 function age(iso: string) {
   const hours = (Date.now() - new Date(iso).getTime()) / 3_600_000
+  if (!Number.isFinite(hours)) return 'at an unknown time'
   if (hours >= 48) return `${Math.floor(hours / 24)} days ago`
   if (hours >= 1) return `${Math.floor(hours)} hours ago`
   return 'under an hour ago'
 }
 
 function shortDate(iso: string) {
-  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  const date = new Date(iso)
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : 'Date unknown'
 }
 
 export function workflow(systemId: string, cron: string, attributes: string[]) {
@@ -58,15 +64,52 @@ jobs:
 `
 }
 
-const SNAPSHOT_CHECKS: Record<string, string> = { disparate_impact: 'impact ratio', selection_rate_stable: 'selection-rate drift', score_stable: 'score drift' }
+const SNAPSHOT_CHECKS: Record<string, string> = { disparate_impact: 'impact ratio', selection_rate_stable: 'selection-rate drift', impact_ratio_stable: 'impact-ratio drift', score_stable: 'score drift' }
+
+type UploadResult = Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes' | 'driftStatus' | 'recordedDriftStatus' | 'recordedAllChecksPass'>
+
+function atUpload(run: UploadResult) {
+  return {
+    passed: run.recordedAllChecksPass === undefined ? run.allChecksPass : run.recordedAllChecksPass,
+    drift: run.recordedDriftStatus ?? run.driftStatus,
+  }
+}
 
 /** A snapshot's bar label: the lowest impact ratio, then the checks it actually failed, which may be drift rather than the ratio. */
-export function snapshotLabel(run: Pick<MonitoringRunSummary, 'allChecksPass' | 'attributes'>, ratio: number | null): string {
+export function snapshotLabel(run: UploadResult, ratio: number | null): string {
   const lead = `Lowest impact ratio ${ratio === null ? 'not available' : ratio.toFixed(2)}`
-  if (run.allChecksPass === null) return `${lead}, check result not recorded`
-  if (run.allChecksPass) return `${lead}, all checks within thresholds`
+  const { passed, drift } = atUpload(run)
+  if (passed === null) return `${lead}, check result not recorded`
+  // Recalculated checks cannot explain an earlier verdict that has since changed.
+  if (passed || passed !== run.allChecksPass) return `${lead}, ${snapshotStatus(drift, passed).toLowerCase()}`
   const failing = run.attributes.flatMap((a) => Object.entries(a.checks ?? {}).filter(([, ok]) => !ok).map(([k]) => `${a.attribute} ${SNAPSHOT_CHECKS[k] ?? k.replace(/_/g, ' ')}`))
   return `${lead}, outside thresholds: ${failing.length ? failing.join(', ') : 'at least one check'}`
+}
+
+export function snapshotBar(run: MonitoringRunSummary, cadenceHours: number, now: number) {
+  // Older APIs only supply the cadence and receipt date. Age each bar separately.
+  const elapsed = now - Date.parse(run.createdAt)
+  const expired = !Number.isFinite(elapsed) || elapsed > STALE_AFTER_CADENCES * cadenceHours * 3_600_000
+  const comparison = run.comparisonStatus ?? (expired ? 'stale' : undefined)
+  const historical = historicalSnapshot(comparison)
+  const reason = snapshotReason(comparison)
+  const failed = !historical && run.allChecksPass === false
+  const stable = !reason && run.allChecksPass === true && run.driftStatus === 'stable'
+  const current = snapshotStatus(run.driftStatus, run.allChecksPass, comparison)
+  const recorded = atUpload(run)
+  const changed = recorded.passed !== run.allChecksPass || recorded.drift !== run.driftStatus
+  const original = recorded.passed === null ? 'Check result not recorded' : snapshotStatus(recorded.drift, recorded.passed)
+  const ratios = run.attributes.map((a) => a.disparateImpactRatio).filter(Number.isFinite)
+  const ratio = ratios.length ? Math.min(...ratios) : null
+  const shifts = run.attributes.map((a) => a.maxRateDrift).filter((d): d is number => d != null && Number.isFinite(d))
+  const date = shortDate(run.createdAt)
+  return {
+    id: run.evidenceId, date, comparison, failed, stable, ratio, current,
+    drift: shifts.length ? Math.max(...shifts) : null,
+    status: failed ? current : reason ?? (stable ? 'Stable' : 'Unknown'),
+    upload: historical || changed ? original : null,
+    label: `${date} · At upload · ${snapshotLabel(run, ratio)} · Now · ${current}`,
+  }
 }
 
 const LIVE_RUN_EVALUATIONS: Record<string, string> = {
@@ -83,16 +126,21 @@ fm.record_trace("${systemId}", run_id, steps=steps, status="ok")
 
 /** Live runs the system's own code sends: runs per day with errors, the last run, and the evaluations that read them. */
 function LiveRuns({ systemId, live, onCopy, copied }: { systemId: string; live: LiveRunSummary | null; onCopy: (text: string) => void; copied: boolean }) {
+  const orgId = useOrgId()
   const max = Math.max(1, ...(live?.days ?? []).map((d) => d.runs))
   const sending = !!live?.lastRunAt
   return (
     <div className="grid min-w-0 gap-3 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
       <div>
-        <div className="text-[13.5px] font-semibold">Live runs</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[13.5px] font-semibold">Live runs</div>
+          <a className="text-xs underline" href={`${DOCS_ORIGIN}/docs/app/testing/agent-audits#sdk-trace-history`} target="_blank" rel="noreferrer">SDK trace history and permissions</a>
+        </div>
         <div className="text-[12px] text-[var(--fm-ink2)]">
-          {sending ? <>Last run {age(live.lastRunAt as string)}. Evaluations read the last 7 days.</> : 'None sent yet. Add the code below where your agent finishes a run.'}
+          {!live ? 'Run counts are unavailable. Open trace history to check individual runs.' : sending ? <>Last run {age(live.lastRunAt as string)}. Evaluations read the last 7 days.</> : 'None sent yet. Add the code below where your agent finishes a run.'}
         </div>
       </div>
+      {orgId && <TraceHistory key={`${orgId}:${systemId}`} systemId={systemId} />}
       {sending && live && (
         <>
           <div className="flex flex-wrap gap-5 tabular-nums">
@@ -169,21 +217,20 @@ export function WatchPanel({
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'workflow' | 'code' | null>(null)
   const [now] = useState(() => Date.now())
-  if (!policy) return null
+  const liveRuns = <LiveRuns systemId={systemId} live={live} copied={copied === 'code'} onCopy={(text) => void copy(text, 'code')} />
+  if (!policy) return (
+    <div className="grid min-w-0 gap-4 sm:col-span-2 xl:col-span-3">
+      <p role="status">The monitoring cadence is unavailable. You can still review live runs.</p>
+      {error && <p role="alert">{error}</p>}
+      {liveRuns}
+    </div>
+  )
 
   const latest = runs[0]
-  const stale = latest ? now - new Date(latest.createdAt).getTime() > STALE_AFTER_CADENCES * policy.cadenceHours * 3_600_000 : false
+  const trend = runs.slice(0, TREND_LENGTH).reverse().map((r) => snapshotBar(r, policy.cadenceHours, now))
+  const newest = trend.at(-1)
+  const nextStep = snapshotNextStep(newest?.comparison)
   const options = CADENCES.some((c) => c.hours === policy.cadenceHours) ? CADENCES : [...CADENCES, { hours: policy.cadenceHours, label: `Every ${policy.cadenceHours} hours`, cron: cronFor(policy.cadenceHours) }]
-  const trend = runs.slice(0, TREND_LENGTH).reverse().map((r) => {
-    const ratio = r.attributes.length ? Math.min(...r.attributes.map((a) => a.disparateImpactRatio)) : null
-    return {
-      at: r.createdAt,
-      ok: r.allChecksPass !== false,
-      ratio,
-      label: snapshotLabel(r, ratio),
-      drift: r.attributes.reduce<number | null>((m, a) => (a.maxRateDrift === null || a.maxRateDrift === undefined ? m : Math.max(m ?? 0, a.maxRateDrift)), null),
-    }
-  })
   const snippet = workflow(systemId, cronFor(policy.cadenceHours), latest?.attributes.map((a) => a.attribute) ?? [])
 
   async function change(hours: number) {
@@ -198,7 +245,7 @@ export function WatchPanel({
     }
   }
 
-  async function copy(text = snippet, which: 'workflow' | 'code' = 'workflow') {
+  async function copy(text: string, which: 'workflow' | 'code' = 'workflow') {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(which)
@@ -210,17 +257,19 @@ export function WatchPanel({
 
   return (
     <div className="grid min-w-0 gap-4 sm:col-span-2 xl:col-span-3">
-    <div className="grid min-w-0 gap-4 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
+    <div className="grid min-w-0 grid-cols-1 gap-4 rounded-[12px] border border-[var(--fm-line)] bg-[var(--fm-bg)] p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-[13.5px] font-semibold">Watch</div>
           <div className="text-[12px] text-[var(--fm-ink2)]">
-            {latest ? (
-              <>Last snapshot {age(latest.createdAt)}{stale && <> · <span className="font-semibold text-[#b4232c]">stale</span>, the gate no longer counts it as proven</>}</>
+            {newest ? (
+              <>Snapshot received {age(latest.createdAt)} · {newest.current}</>
             ) : (
               'No snapshot yet. Once one arrives the gate expects the next within one and a half cadences.'
             )}
           </div>
+          {nextStep && <p className="mt-1 text-[12.5px]">{nextStep}</p>}
+          {newest?.upload && <p className="text-[12px] text-[var(--fm-ink2)]">At upload · {newest.upload.toLowerCase()}</p>}
         </div>
         <div>
           <label className="block text-[11.5px] font-medium text-[var(--fm-ink2)]" htmlFor="watch-cadence">Expected cadence</label>
@@ -229,37 +278,39 @@ export function WatchPanel({
           </select>
         </div>
       </div>
-      {error && <p className="rounded-[10px] bg-[#fde9ea] px-3 py-2 text-[12.5px] text-[#b4232c]">{error}</p>}
+      {error && <p role="alert" className="rounded-[10px] bg-[#fde9ea] px-3 py-2 text-[12.5px] text-[#b4232c]">{error}</p>}
 
       {trend.length > 0 && (
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--fm-ink3)]">Last {trend.length} snapshots, oldest to newest</div>
-          <div className="mt-2 flex gap-2 overflow-x-auto">
+        <div className="min-w-0">
+          <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--fm-ink3)]">Snapshot history, oldest to newest</div>
+          <div className="mt-2 flex items-start gap-2 overflow-x-auto">
             {trend.map((t) => (
-              <div key={t.at} className="grid w-[58px] shrink-0 justify-items-center gap-0.5 text-[11.5px] tabular-nums">
+              <div key={t.id} title={t.label} className="grid w-[108px] shrink-0 justify-items-center gap-0.5 text-center text-[11.5px] tabular-nums">
                 <svg width="28" height="40" viewBox="0 0 28 40" role="img" aria-label={t.label}>
                   <rect x="0" y="0" width="28" height="40" rx="4" fill="var(--fm-line)" />
-                  <rect x="0" y={40 - 40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} width="28" height={40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} rx="4" fill={t.ok ? '#1f7a4d' : '#b4232c'} />
+                  <rect x="0" y={40 - 40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} width="28" height={40 * Math.min(Math.max(t.ratio ?? 0, 0), 1)} rx="4" fill={t.failed ? '#b4232c' : t.stable ? '#1f7a4d' : 'var(--fm-ink3)'} />
                 </svg>
-                <span className={cn('font-medium', !t.ok && 'text-[#b4232c]')}>{t.ratio === null ? 'n/a' : t.ratio.toFixed(2)}</span>
+                <span className={cn('font-medium', t.failed && 'text-[#b4232c]')}>{t.ratio === null ? 'n/a' : t.ratio.toFixed(2)}</span>
                 <span className="text-[var(--fm-ink2)]">{t.drift === null ? 'n/a' : t.drift.toFixed(3)}</span>
-                <span className="text-[var(--fm-ink3)]">{shortDate(t.at)}</span>
+                <span className="text-[var(--fm-ink3)]">{t.date}</span>
+                <span className="font-semibold">Now · {t.status}</span>
+                {t.upload && <span className="text-[var(--fm-ink2)]">At upload · {t.upload.toLowerCase()}</span>}
               </div>
             ))}
           </div>
-          <div className="mt-1.5 text-[11.5px] text-[var(--fm-ink3)]">Per snapshot: lowest impact ratio across attributes (bar and first figure), then largest selection-rate drift, then the date.</div>
+          <div className="mt-1.5 text-[11.5px] text-[var(--fm-ink3)]">Each bar shows the lowest impact ratio at upload, with the largest selection-rate drift and the date below.</div>
         </div>
       )}
 
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[13px] font-semibold">Schedule it</div>
+            <div className="text-[13px] font-semibold">Schedule snapshots with GitHub Actions</div>
             <div className="text-[12px] text-[var(--fm-ink2)]">
-              Your side pushes the snapshot; FairMind stores no credentials. {policy.driftWindow} drifting snapshots in a row open a finding.
+              Your workflow sends snapshots. Setting the expected cadence alone does not schedule uploads. {policy.driftWindow} consecutive snapshots outside thresholds open a finding. A new baseline restarts the drift count. Consecutive disparity failures still count.
             </div>
           </div>
-          <button type="button" onClick={() => void copy()} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">
+          <button type="button" onClick={() => void copy(snippet)} className="h-9 rounded-full border border-[var(--fm-line)] bg-white px-4 text-[12.5px] font-semibold">
             {copied === 'workflow' ? 'Copied' : 'Copy workflow'}
           </button>
         </div>
@@ -269,7 +320,7 @@ export function WatchPanel({
         </div>
       </div>
     </div>
-    <LiveRuns systemId={systemId} live={live} copied={copied === 'code'} onCopy={(text) => void copy(text, 'code')} />
+    {liveRuns}
     </div>
   )
 }
