@@ -13,12 +13,19 @@ import { HStack, VStack } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { useCanDecide } from '@/astryx/data/approvals'
-import { decisionsFor, GATE_KINDS, usePackActions, type Decision, type Run } from '@/lib/api/hooks/usePacks'
+import { decisionsFor, GATE_KINDS, usePackActions, useRun, type Decision, type MutationResult, type Run } from '@/lib/api/hooks/usePacks'
 
 export const DECISION_LABEL: Record<Decision, string> = { approve: 'Approve', request_changes: 'Request changes', reject: 'Reject' }
 
 // Both run pages must keep a link to an older request from opening its replacement.
-export function useWorkflowLink(run: Run | null, refresh: () => void) {
+export function useWorkflowRun(runId: string, onChanged?: () => void) {
+  const run = useRun(runId)
+  const { waiting } = useNeedsYou()
+  const refresh = () => {
+    run.reload()
+    waiting.reload()
+    onChanged?.()
+  }
   const selected = recordParam(useSearchParams(), 'approval')
   const path = usePathname()
   const openCurrent = () => {
@@ -28,8 +35,8 @@ export function useWorkflowLink(run: Run | null, refresh: () => void) {
     }
     refresh()
   }
-  const stale = selected !== undefined && (!selected || run?.waitingFor !== 'approval' || selected !== run.approvalRequestId)
-  return { stale, openCurrent }
+  const stale = selected !== undefined && (!selected || run.data?.waitingFor !== 'approval' || selected !== run.data.approvalRequestId)
+  return { run, waiting, refresh, stale, openCurrent }
 }
 
 export function ReplacedRequest({ onOpen }: { onOpen: () => void }) {
@@ -45,13 +52,38 @@ export function WorkflowTarget({ systemId }: { systemId: string | null }) {
   return <Text weight="semibold">{selectedOrg?.name} · {name}</Text>
 }
 
-export function RunChanged({ onReload, queue = false }: { onReload: () => void; queue?: boolean }) {
+type ReviewIssue = 'changed' | 'unconfirmed'
+
+export function RunChanged({ onReload, queue = false, issue = 'changed' }: {
+  onReload: () => void; queue?: boolean; issue?: ReviewIssue
+}) {
+  const uncertain = issue === 'unconfirmed'
   return (
-    <Banner status="warning" title="Review the latest workflow step"
-      description="The selected step could not be confirmed. Nothing was recorded. Reload and check the latest work before continuing."
+    <Banner status="warning" title={uncertain ? 'Could not confirm the result' : 'Review the latest workflow step'}
+      description={uncertain
+        ? 'Your submission may have been recorded. Check the latest workflow before trying again.'
+        : 'The selected step could not be confirmed. Reload and check the latest work before continuing.'}
       endContent={<Button size="sm" variant="secondary" label={queue ? 'Refresh queue' : 'Reload run'} onClick={onReload} />}
     />
   )
+}
+
+// A timeout can arrive after the server commits. Require a fresh read before another write.
+export function useWorkflowWrite<Action extends string>(runId: string, onAccepted: () => void) {
+  const [busy, setBusy] = useState<Action | null>(null)
+  const [failure, setFailure] = useState<string | null>(null)
+  const [issue, setIssue] = useState<ReviewIssue>()
+  async function submit(action: Action, write: () => Promise<MutationResult<Run>>) {
+    setBusy(action)
+    setFailure(null)
+    const { status, data, error } = await write()
+    if (!error && data?.id === runId) return onAccepted()
+    if (status === 409) return setIssue('changed')
+    if (!status || status < 400 || status === 408 || status >= 500) return setIssue('unconfirmed')
+    setBusy(null)
+    setFailure(error || 'The server declined this submission.')
+  }
+  return { busy, failure, issue, submit, clearFailure: () => setFailure(null) }
 }
 
 type ReviewProps = {
@@ -82,25 +114,14 @@ function DecisionForm({ run, requestId, choices, onAccepted, onReload, queue }: 
   const canDecide = useCanDecide()
   const me = useSession().user?.id
   const [notes, setNotes] = useState('')
-  const [busy, setBusy] = useState<Decision | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-  const [stale, setStale] = useState(false)
+  const { busy, failure, issue, submit } = useWorkflowWrite<Decision>(run.id, onAccepted)
   const proposal = run.events.findLast(e => e.kind === 'step.completed' && typeof e.payload?.summary === 'string')
   const { summary, route, externalReference } = proposal?.payload ?? {}
 
-  async function decide(decision: Decision) {
-    setBusy(decision)
-    setFailure(null)
-    const result = await decideRun(run.id, requestId, decision, notes.trim() || undefined)
-    if (result.status === 409) return setStale(true)
-    if (result.error || !result.data) {
-      setBusy(null)
-      return setFailure(result.error || 'Could not record this decision.')
-    }
-    onAccepted()
-  }
+  const decide = (decision: Decision) => submit(decision, () =>
+    decideRun({ runId: run.id, requestId }, decision, notes.trim() || undefined))
 
-  if (stale) return <RunChanged onReload={onReload} queue={queue} />
+  if (issue) return <RunChanged issue={issue} onReload={onReload} queue={queue} />
   return (
     <VStack gap={3}>
       <div className="grid gap-1 [overflow-wrap:anywhere]">

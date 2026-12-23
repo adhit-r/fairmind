@@ -1,5 +1,6 @@
 """Tests for agentic pack routes, on a fresh PostgreSQL database with real organizations and members."""
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -8,9 +9,11 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Boolean, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
@@ -396,6 +399,63 @@ def test_run_detail_allows_readers_but_excludes_an_overlapping_claim(tmp_databas
         assert writer.execute(statement, params).first() is None
         reader.rollback()
         assert writer.execute(statement, params).scalar() == gate["id"]
+
+
+@pytest.mark.parametrize("action", ["read", "stale_output"])
+def test_run_lock_released_before_session_cleanup(tmp_database, monkeypatch, action):
+    _, client = _installed_org(tmp_database)
+    run = _start(client)
+    url = f"{PACKS}/runs/{run['id']}"
+    with sessionmaker(bind=tmp_database)() as db, tmp_database.begin() as writer:
+        # Keep the request's session open to check the lock before dependency teardown.
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+        if action == "read":
+            assert client.get(url).json() == run
+        else:
+            stale = {"summary": "Obsolete", "expected_event_seq": run["events"][-1]["seq"] - 1}
+            assert client.post(f"{url}/steps/collect/output", json=stale).status_code == 409
+        statement = text("SELECT status FROM workflow_runs WHERE id = :id FOR UPDATE SKIP LOCKED")
+        assert writer.execute(statement, {"id": run["id"]}).scalar() == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_agent_waiting_for_run_detail_does_not_block_the_event_loop(tmp_database, monkeypatch):
+    from api.routes import packs
+
+    _, client = _installed_org(tmp_database)
+    run = _start(client)
+    url = f"{PACKS}/runs/{run['id']}"
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), Event()
+    run_json, claim = packs._run_json, packs._claim
+
+    def hold_reader(db, run_id):
+        snapshot = run_json(db, run_id)
+        if not release.is_set():
+            loop.call_soon_threadsafe(reading.set)
+            assert release.wait(timeout=5)
+        return snapshot
+
+    def claim_while_reading(db, *args, **kwargs):
+        # If the UPDATE blocks this loop, the reader cannot release its shared lock.
+        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        loop.call_soon_threadsafe(release.set)
+        return claim(db, *args, **kwargs)
+
+    monkeypatch.setattr(packs, "_run_json", hold_reader)
+    monkeypatch.setattr(packs, "_claim", claim_while_reading)
+    async with AsyncClient(
+        transport=ASGITransport(app, raise_app_exceptions=False),
+        base_url=str(client.base_url),
+        headers=dict(client.headers),
+        params=dict(client.params),
+    ) as api:
+        reader = asyncio.create_task(api.get(url))
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        response = await api.post(f"{url}/steps/collect/agent")
+        assert (await reader).json() == run
+        assert response.status_code == 200, response.text
+        assert _completed(response.json(), "collect")["source"] == "agent"
 
 
 def test_first_visit_allows_legacy_clients_but_never_an_incorrect_pin(tmp_database):

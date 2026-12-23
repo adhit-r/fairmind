@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -941,7 +942,11 @@ def list_runs(
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, m: OrgMembership = Depends(_member), db: Session = Depends(get_db)):
     _run_or_404(db, m.org_id, run_id)
-    return _run_json(db, run_id)
+    try:
+        return _run_json(db, run_id)
+    finally:
+        # The snapshot is fully materialized. Release FOR SHARE before sending the response.
+        db.rollback()
 
 
 def _open_gate(db: Session, run, requested_by: Optional[str]) -> str:
@@ -1178,28 +1183,24 @@ def _step_round(db: Session, run_id: str, step_id: str, expected_seq: Optional[i
     raise HTTPException(status_code=409, detail="This step has changed. Reload the run and review the current input.")
 
 
-def _claim(
-    db: Session,
-    run_id: str,
-    step_id: str,
-    *,
-    expected_event_seq: Optional[int] = None,
-    approval_request_id: Optional[str] = None,
-) -> None:
-    """Lock the waiting row before checking the round. A revision can return to the very same step."""
-    claimed = db.execute(
-        text(
-            "UPDATE workflow_runs SET status = 'running', updated_at = :now "
-            "WHERE id = :id AND status = 'waiting' AND current_step = :step RETURNING approval_request_id"
-        ),
-        {"now": _utc_now_iso(), "id": run_id, "step": step_id},
-    ).first()
-    if not claimed or (approval_request_id is not None and claimed.approval_request_id != approval_request_id):
+def _claim(db: Session, run_id: str, step_id: str, *, expected: StepRound | str) -> None:
+    """Lock the waiting row before matching the input round or approval request ID."""
+    try:
+        claimed = db.execute(
+            text(
+                "UPDATE workflow_runs SET status = 'running', updated_at = :now "
+                "WHERE id = :id AND status = 'waiting' AND current_step = :step RETURNING approval_request_id"
+            ),
+            {"now": _utc_now_iso(), "id": run_id, "step": step_id},
+        ).first()
+        if claimed and isinstance(expected, StepRound):
+            # Read after the lock, including when the UPDATE waited for a concurrent transaction.
+            _step_round(db, run_id, step_id, expected.expected_event_seq)
+        elif not claimed or not expected or claimed.approval_request_id != expected:
+            raise HTTPException(status_code=409, detail="This run has changed. Reload it to review the current step.")
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=409, detail="This run has changed. Reload it to review the current step.")
-    if approval_request_id is None:
-        # Use a fresh read after the lock, including when the UPDATE waited for a concurrent transaction.
-        _step_round(db, run_id, step_id, expected_event_seq)
+        raise
 
 
 @router.post("/runs/{run_id}/steps/{step_id}/output")
@@ -1227,7 +1228,7 @@ def submit_step_output(
         raise HTTPException(status_code=422, detail="Enter a step summary before recording it")
     if body.external_completed and not reference:
         raise HTTPException(status_code=422, detail="Provide an external record or ticket reference for completed work")
-    _claim(db, run_id, step_id, expected_event_seq=body.expected_event_seq)
+    _claim(db, run_id, step_id, expected=body)
     payload = {"summary": body.summary, "source": "manual", "submittedBy": m.user_id}
     if body.external_completed:
         payload["externalReference"] = reference
@@ -1436,12 +1437,17 @@ async def agent_step(
 ):
     """Compatibility endpoint for clients explicitly requesting immediate execution."""
     run, step, payload, seq = await _generate_step(db, m, run_id, step_id, body)
-    _claim(db, run_id, step_id, expected_event_seq=seq)
-    payload.update({"source": "agent", "submittedBy": "agent", "requestedBy": m.user_id})
-    _append(db, run_id, "step.completed", step_id, payload)
-    target = next(e.to for e in step.next if e.label == payload["route"]) if "route" in payload else _edge(step)
-    _advance(db, run, target, m.user_id)
-    return _commit_run(db, run_id)
+
+    def record_output():
+        _claim(db, run_id, step_id, expected=StepRound(expected_event_seq=seq))
+        payload.update({"source": "agent", "submittedBy": "agent", "requestedBy": m.user_id})
+        _append(db, run_id, "step.completed", step_id, payload)
+        target = next(e.to for e in step.next if e.label == payload["route"]) if "route" in payload else _edge(step)
+        _advance(db, run, target, m.user_id)
+        return _commit_run(db, run_id)
+
+    # A blocking claim may need another request on this event loop to release its lock.
+    return await run_in_threadpool(record_output)
 
 
 # --- Ask FairMind: questions about the estate, answered by the organisation's model ---
@@ -1878,7 +1884,7 @@ def decide_run(
         )
         if rounds >= MAX_REVISIONS and _edge(step, "sla"):
             target, escalated = _edge(step, "sla"), True
-    _claim(db, run_id, step.id, approval_request_id=run["approval_request_id"])
+    _claim(db, run_id, step.id, expected=run["approval_request_id"])
     decision = DECISION_STATUS[body.decision]
     now = _utc_now_iso()
     decided = db.execute(

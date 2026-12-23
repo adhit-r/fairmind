@@ -4,9 +4,8 @@ import { useParams } from 'next/navigation'
 import { useMemo, type ReactNode } from 'react'
 import Link from 'next/link'
 import { withPackSystem } from '@/lib/assurance/packScope'
-import { GATE_KINDS, useRun, useWorkflow, versionName, workflowStepStatus, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
-import { DECISION_LABEL, ReplacedRequest, useWorkflowLink, WorkflowReview } from '@/components/packs/WorkflowReview'
-import { useNeedsYou } from '@/astryx/data/needsYou'
+import { GATE_KINDS, useWorkflow, versionName, workflowStepStatus, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
+import { DECISION_LABEL, ReplacedRequest, useWorkflowRun, WorkflowReview } from '@/components/packs/WorkflowReview'
 import { StepEditor } from '@/components/packs/StepEditor'
 import { IsoFigure } from '@/components/packs/IsoFigure'
 import { runFigure } from '@/components/packs/figures'
@@ -62,15 +61,8 @@ export default function RunPage() {
 }
 
 function RunView({ runId }: { runId: string }) {
-  const run = useRun(runId)
+  const { run, waiting, refresh, stale, openCurrent } = useWorkflowRun(runId)
   const workflow = useWorkflow(run.data?.workflowId, run.data?.systemId ?? undefined)
-  const { waiting } = useNeedsYou()
-  const refresh = () => {
-    run.reload()
-    waiting.reload()
-  }
-
-  const link = useWorkflowLink(run.data, refresh)
   const view = useMemo(() => {
     const r = run.data
     if (!r) return null
@@ -109,7 +101,7 @@ function RunView({ runId }: { runId: string }) {
     )
   }
 
-  if (link.stale) return <ReplacedRequest onOpen={link.openCurrent} />
+  if (stale) return <ReplacedRequest onOpen={openCurrent} />
   const r = run.data
   const isWaiting = r.status === 'waiting'
   const stage = workflow.data ? lifecycleStage(workflow.data.stage) : null
@@ -187,7 +179,7 @@ function RunView({ runId }: { runId: string }) {
                     ))}
                 </dl>
               )}
-              <WorkflowReview run={r} onAccepted={link.openCurrent} onReload={refresh} />
+              <WorkflowReview run={r} onAccepted={openCurrent} onReload={refresh} />
             </>
           ) : (
             <>

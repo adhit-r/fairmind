@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { installGridFixtures, installReviewFeeds } from './grid-fixtures'
+import { installGridFixtures, installReviewFeeds, workflowEvent } from './grid-fixtures'
 
-async function workflowQueue(page: Page, replaced = false, viewer = false) {
+async function workflowQueue(page: Page, { replaced = false, viewer = false, lostResponse = false } = {}) {
   await installGridFixtures(page)
   await installReviewFeeds(page)
   if (viewer) await page.route('**/api/v1/organizations', route => route.fulfill({ json: {
@@ -22,14 +22,15 @@ async function workflowQueue(page: Page, replaced = false, viewer = false) {
       ...summary(), proposalBy: 'user-1', approval: { status: 'pending' }, chainValid: true,
       steps: [{ id: 'ask', systems: [], title: 'Review the proposal', kind: 'ask', next: [{ label: 'approved', to: 'record' }] }],
       events: [
-        { hash: 'a'.repeat(64), createdAt: '2026-12-18T12:00:00Z', seq: 4, kind: 'step.completed', stepId: 'suggest', payload: { summary: 'Approve the pilot only.', externalReference: 'TICKET-12' } },
-        { hash: 'a'.repeat(64), createdAt: '2026-12-18T12:00:00Z', seq: 5, kind: 'gate.opened', stepId: 'ask', payload: { approvalRequestId: current } },
+        workflowEvent(4, 'step.completed', 'suggest', { summary: 'Approve the pilot only.', externalReference: 'TICKET-12' }),
+        workflowEvent(5, 'gate.opened', 'ask', { approvalRequestId: current }),
       ],
     } })
   })
   await page.route('**/packs/runs/workflow-1/decision?**', route => {
     decisions.push(route.request().postDataJSON())
     waiting = false
+    if (lostResponse) return route.abort('connectionreset')
     return route.fulfill({ json: { ...summary(), status: 'done', waitingFor: null } })
   })
   await page.goto('/needs-you?type=run')
@@ -53,7 +54,7 @@ test('the queue shows the submitted output and offers only branches available fo
 })
 
 test('the queue cannot silently switch a selected workflow approval to a later request', async ({ page }) => {
-  const { drawer, decisions } = await workflowQueue(page, true)
+  const { drawer, decisions } = await workflowQueue(page, { replaced: true })
   const refresh = drawer.getByRole('button', { name: 'Refresh queue' })
   await expect(refresh).toBeVisible()
   await expect(drawer.getByRole('button', { name: /Approve|Reject|Request changes/ })).toHaveCount(0)
@@ -76,7 +77,7 @@ test('a request stays pinned from the queue through Runs to the full page after 
     id: 'workflow-1', workflowName: 'Review rollout', status: 'waiting', waitingFor: 'approval', currentStep: 'ask',
     approvalRequestId: 'request-B', approval: { status: 'pending' }, chainValid: true, systemId: 'sys-b', version: '1',
     steps: [{ id: 'ask', title: 'Check again', systems: [], kind: 'ask', next: [{ label: 'approved', to: 'record' }] }],
-    events: [{ hash: 'a'.repeat(64), createdAt: '2026-12-18T12:00:00Z', seq: 8, kind: 'gate.opened', stepId: 'ask', payload: { approvalRequestId: 'request-B' } }],
+    events: [workflowEvent(8, 'gate.opened', 'ask', { approvalRequestId: 'request-B' })],
   } }))
   await full.click()
   await expect(page.getByText('This workflow request is no longer pending.')).toBeVisible()
@@ -90,17 +91,28 @@ test('a request stays pinned from the queue through Runs to the full page after 
 })
 
 test('viewers can inspect the proposal but cannot decide, generate drafts or record input', async ({ page }) => {
-  const { drawer, decisions } = await workflowQueue(page, false, true)
+  const { drawer, decisions } = await workflowQueue(page, { viewer: true })
   await expect(drawer).toContainText('Approve the pilot only.')
   await expect(drawer.getByRole('button', { name: /Approve|Reject|Request changes/ })).toHaveCount(0)
   await page.route('**/packs/runs/workflow-1?**', route => route.fulfill({ json: {
     id: 'workflow-1', workflowName: 'Review rollout', status: 'waiting', waitingFor: 'input', currentStep: 'revise',
     version: '1', systemId: 'sys-a', chainValid: true,
     steps: [{ id: 'revise', title: 'Revise the proposal', systems: [], kind: 'suggest', next: [] }],
-    events: [{ hash: 'a'.repeat(64), createdAt: '2026-12-18T12:00:00Z', seq: 6, kind: 'step.started', stepId: 'revise', payload: {} }],
+    events: [workflowEvent(6, 'step.started', 'revise', {})],
   } }))
   await page.goto('/runs?run=workflow-1')
   await expect(page.getByText('You have read-only access to this step.')).toBeVisible()
   await expect(page.getByRole('button', { name: /Generate draft|Accept and record/ })).toHaveCount(0)
   expect(decisions).toEqual([])
+})
+
+test('the queue reconciles a decision when the response is lost after recording', async ({ page }) => {
+  const { drawer, decisions } = await workflowQueue(page, { lostResponse: true })
+  await drawer.getByRole('button', { name: 'Approve', exact: true }).click()
+  await expect(drawer).toContainText('Could not confirm the result')
+  await expect(drawer.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0)
+  await drawer.getByRole('button', { name: 'Refresh queue' }).click()
+  await expect(drawer).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Decide', exact: true })).toHaveCount(0)
+  expect(decisions).toHaveLength(1)
 })

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { installGridFixtures } from './grid-fixtures'
+import { installGridFixtures, workflowEvent } from './grid-fixtures'
 
 const check = 'EV-OVS-04'
 const path = `/compliance/evaluations/${check}`
@@ -159,10 +159,6 @@ test('workflow drafts remain editable until an explicit acceptance records the s
   }])
 })
 
-function workflowEvent(seq: number, kind: string, stepId: string | null, payload: Record<string, unknown> = {}) {
-  return { seq, kind, stepId, payload, createdAt: record.createdAt, hash: String(seq).repeat(64), prevHash: seq > 1 ? String(seq - 1).repeat(64) : null }
-}
-
 // The same run can return to both the same input step and the same approval step.
 async function reviewRounds(page: Page, waitingFor: 'input' | 'approval', mismatchedGate = false) {
   await installGridFixtures(page)
@@ -172,7 +168,7 @@ async function reviewRounds(page: Page, waitingFor: 'input' | 'approval', mismat
     workflowEvent(2, 'step.started', 'revise'),
     workflowEvent(3, 'step.completed', 'revise', { summary: 'Initial proposal', submittedBy: 'author' }),
     workflowEvent(4, 'gate.opened', 'ask', { approvalRequestId: 'gate-1' }),
-    workflowEvent(5, 'gate.decided', 'ask', { decision: 'request_changes' }),
+    workflowEvent(5, 'gate.decided', 'ask', { decision: 'request_changes', notes: 'Name the reviewer.' }),
     workflowEvent(6, 'step.started', 'revise'),
     workflowEvent(7, 'step.completed', 'revise', { summary: 'Revised proposal', submittedBy: 'author' }),
     workflowEvent(8, 'gate.opened', 'ask', { approvalRequestId: 'gate-2' }),
@@ -326,4 +322,71 @@ test('live behaviour checks distinguish the target, runner, judge setup and judg
   await page.getByLabel('Test context').fill('Review sample answers')
   await expect(launch).toBeEnabled()
   expect(launches).toBe(0)
+})
+
+test('selecting a waiting run keeps its request in the shared URL across revisions', async ({ page }) => {
+  const posts = await reviewRounds(page, 'approval')
+  await page.goto('/runs')
+  const row = page.getByRole('button', { name: /Release review/ })
+  await row.click()
+  await expect(page).toHaveURL('/runs?run=w1&approval=gate-1')
+  await row.click()
+  await expect(page).toHaveURL('/runs?run=w1&approval=gate-1')
+  await page.getByRole('button', { name: 'Approve', exact: true }).click()
+  await page.getByRole('button', { name: 'Reload run' }).click()
+  await expect(page.getByText('This workflow request is no longer pending.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0)
+  await row.click()
+  await expect(page).toHaveURL('/runs?run=w1&approval=gate-2')
+  await expect(page.getByText('Revised proposal', { exact: true })).toBeVisible()
+  expect(posts).toHaveLength(1)
+})
+
+test('an ambiguous workflow run link cannot offer a decision on the first run', async ({ page }) => {
+  await reviewRounds(page, 'approval')
+  await page.goto('/runs?run=w1&run=w2&approval=gate-1')
+  await expect(page.getByText('Invalid workflow run link')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0)
+})
+
+test('a stale draft conflict requires a reload before more editing', async ({ page }) => {
+  const posts = await reviewRounds(page, 'input')
+  await page.goto('/runs?run=w1')
+  await page.getByRole('button', { name: 'Generate draft' }).click()
+  await expect(page.getByText('Review the latest workflow step')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Step output' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Reload run' }).click()
+  await expect(page.getByText('Name the reviewer.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'Revise evidence' })).toContainText('Current step')
+  await expect(page.getByRole('textbox', { name: 'Step output' })).toHaveValue('')
+  expect(posts).toEqual([{ action: 'steps/revise/draft', body: { expected_event_seq: 2 } }])
+})
+
+test('a provider conflict on the same step still allows manual drafting', async ({ page }) => {
+  await reviewRounds(page, 'input')
+  await page.route('**/packs/runs/w1/steps/revise/draft?**', route =>
+    route.fulfill({ status: 409, json: { detail: 'Configure your provider' } }))
+  await page.goto('/runs?run=w1')
+  await page.getByRole('button', { name: 'Generate draft' }).click()
+  await expect(page.getByText('Configure your provider')).toBeVisible()
+  await page.getByRole('textbox', { name: 'Step output' }).fill('Handwritten proposal')
+  await expect(page.getByRole('button', { name: 'Accept and record step' })).toBeEnabled()
+})
+
+test('an uncertain step write must be checked before retrying', async ({ page }) => {
+  await reviewRounds(page, 'input')
+  let writes = 0
+  await page.route('**/packs/runs/w1/steps/revise/output?**', route => {
+    writes++
+    return route.fulfill({ status: 504, json: { detail: 'Gateway timeout' } })
+  })
+  await page.goto('/compliance/runs/w1')
+  await page.getByRole('textbox', { name: 'Step output' }).fill('Do not repeat')
+  const accept = page.getByRole('button', { name: 'Accept and record step' })
+  await accept.click()
+  await expect(page.getByText('Could not confirm the result')).toBeVisible()
+  await expect(accept).toHaveCount(0)
+  await page.getByRole('button', { name: 'Reload run' }).click()
+  await expect(page.getByRole('textbox', { name: 'Step output' })).toHaveValue('')
+  expect(writes).toBe(1)
 })

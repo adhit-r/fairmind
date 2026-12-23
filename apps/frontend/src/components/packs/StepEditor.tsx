@@ -6,7 +6,7 @@ import { VStack, HStack } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { Banner } from '@astryxdesign/core/Banner'
 import { useCanDecide } from '@/astryx/data/approvals'
-import { RunChanged, WorkflowTarget } from './WorkflowReview'
+import { RunChanged, useWorkflowWrite, WorkflowTarget } from './WorkflowReview'
 import { usePackActions, type Run, type Step } from '@/lib/api/hooks/usePacks'
 
 export function StepEditor({ run, step, onRefresh }: { run: Run; step: Step; onRefresh: () => void }) {
@@ -35,45 +35,42 @@ function InputForm({ runId, step, eventSeq, onRefresh }: {
   runId: string; step: Step; eventSeq: number; onRefresh: () => void
 }) {
   const input = { runId, stepId: step.id, eventSeq }
-  const { draftStep, submitStepOutput } = usePackActions()
+  const { draftStep, isCurrentInput, submitStepOutput } = usePackActions()
   const [output, setOutput] = useState('')
   const [route, setRoute] = useState('')
   const [mode, setMode] = useState<'llm' | 'rules'>()
   const [external, setExternal] = useState(false)
   const [reference, setReference] = useState('')
-  const [busy, setBusy] = useState<'draft' | 'record' | null>(null)
+  const write = useWorkflowWrite<'record'>(runId, onRefresh)
+  const [generating, setGenerating] = useState(false)
+  const busy = generating ? 'draft' : write.busy
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const branches = step.next.length > 1 ? step.next : []
 
   async function generate() {
-    setBusy('draft')
+    setGenerating(true)
+    write.clearFailure()
     setError(null)
     const result = await draftStep(input)
-    // Draft generation can also fail because of provider setup. Manual input stays available.
-    setBusy(null)
+    if (result.status === 409 && !await isCurrentInput(input)) return setStale(true)
+    setGenerating(false)
     if (!result.data?.summary) return setError(result.error || 'No draft was returned.')
     setMode(result.data.mode)
     setOutput(result.data.summary)
     setRoute(result.data.route ?? '')
   }
 
-  async function accept() {
-    setBusy('record')
+  function accept() {
     setError(null)
-    const result = await submitStepOutput(input, output.trim(), route || undefined, {
+    return write.submit('record', () => submitStepOutput(input, output.trim(), route || undefined, {
       draft_mode: mode,
       ...(external ? { external_completed: true, external_reference: reference.trim() } : {}),
-    })
-    if (result.status === 409) return setStale(true)
-    if (result.error || !result.data) {
-      setBusy(null)
-      return setError(result.error || 'Could not record the step.')
-    }
-    onRefresh()
+    }))
   }
 
   function discard() {
+    write.clearFailure()
     setOutput('')
     setMode(undefined)
     setRoute('')
@@ -82,7 +79,7 @@ function InputForm({ runId, step, eventSeq, onRefresh }: {
     setError(null)
   }
 
-  if (stale) return <RunChanged onReload={onRefresh} />
+  if (stale || write.issue) return <RunChanged issue={write.issue} onReload={onRefresh} />
   return (
     <VStack gap={3}>
       <Text color="secondary">Write the input or generate an editable draft. Only accepting records it on the ledger and advances this run. Approval decisions still require a person.</Text>
@@ -117,7 +114,7 @@ function InputForm({ runId, step, eventSeq, onRefresh }: {
           <input className="w-full rounded-lg border border-[var(--fm-line)] p-2" required maxLength={500} value={reference} disabled={!!busy} onChange={(e) => setReference(e.target.value)} />
         </label>
       )}
-      {error && <Banner status="error" title="Step not recorded" description={error}
+      {(error || write.failure) && <Banner status="error" title={error ? 'Could not generate a draft' : 'Step not recorded'} description={error || write.failure || undefined}
         endContent={<Button size="sm" variant="secondary" label="Reload run" onClick={onRefresh} />} />}
       <div>
         <Button label="Accept and record step" size="sm" isLoading={busy === 'record'} isDisabled={!!busy || !output.trim() || (!!branches.length && !route) || (external && !reference.trim())} onClick={accept} />

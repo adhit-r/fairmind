@@ -777,6 +777,7 @@ export function workflowStepStatus(run: Run) {
     run.currentStep === id ? 'current' : completed.has(id) ? 'done' : 'next'
 }
 
+export type WorkflowApproval = { runId: string; requestId: string }
 export type WorkflowInput = { runId: string; stepId: string; eventSeq: number }
 
 export interface MutationResult<T> {
@@ -809,12 +810,20 @@ export function usePackActions() {
       installFramework: (frameworkKey: string) => send<{ installed: string[] }>(API_ENDPOINTS.packs.installFramework(frameworkKey), (p) => apiClient.post(p)),
       startRun: (workflowId: string, systemId?: string) =>
         send<Run>(API_ENDPOINTS.packs.startRun(workflowId), (p) => apiClient.post(p, systemId ? { system_id: systemId } : {})),
-      decideRun: (runId: string, requestId: string, decision: Decision, notes?: string) =>
+      decideRun: ({ runId, requestId }: WorkflowApproval, decision: Decision, notes?: string) =>
         send<Run>(API_ENDPOINTS.packs.decision(runId), (p) => apiClient.post(p, { approval_request_id: requestId, decision, ...(notes ? { notes } : {}) }, { enableRetry: false })),
       createDraft: (workflowId: string) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.post(p)),
       saveDraft: (workflowId: string, steps: Step[]) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.put(p, { steps })),
       discardDraft: (workflowId: string) => send<{ discarded: number }>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.delete(p)),
       publishDraft: (workflowId: string) => send<Workflow>(API_ENDPOINTS.packs.publishDraft(workflowId), (p) => apiClient.post(p)),
+      // A draft 409 can also mean that the provider is unavailable. Allow manual input
+      // only after confirming the same visit to the same step is still waiting.
+      isCurrentInput: async ({ runId, stepId, eventSeq }: WorkflowInput) => {
+        const { data } = await send<Run>(API_ENDPOINTS.packs.run(runId), (p) => apiClient.get(p, { cache: 'no-store' }))
+        const head = data?.events?.at(-1)
+        return data?.id === runId && data.chainValid && data.status === 'waiting' && data.waitingFor === 'input' &&
+          data.currentStep === stepId && head?.kind === 'step.started' && head.stepId === stepId && head.seq === eventSeq
+      },
       draftStep: ({ runId, stepId, eventSeq }: WorkflowInput) =>
         send<{ summary: string; route: string | null; mode: 'llm' | 'rules'; model?: string }>(
           API_ENDPOINTS.packs.stepDraft(runId, stepId), (p) => apiClient.post(p, { expected_event_seq: eventSeq }, { timeout: 90_000, enableRetry: false }),

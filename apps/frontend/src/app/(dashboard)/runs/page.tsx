@@ -14,12 +14,11 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import { ReplacedRequest, useWorkflowLink, WorkflowReview } from '@/components/packs/WorkflowReview'
-import { useNeedsYou } from '@/astryx/data/needsYou'
+import { ReplacedRequest, useWorkflowRun, WorkflowReview } from '@/components/packs/WorkflowReview'
+import { recordParam } from '@/lib/assurance/evaluationLinks'
 import { Token } from '@astryxdesign/core/Token'
 import {
   GATE_KINDS,
-  useRun,
   useRuns,
   versionName,
   workflowStepStatus,
@@ -36,16 +35,8 @@ import { Workflows } from './Workflows'
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void }) {
-  const run = useRun(runId)
-  const { waiting } = useNeedsYou()
-  const refresh = () => {
-    run.reload()
-    waiting.reload()
-    onChanged()
-  }
-
+  const { run, refresh, stale, openCurrent } = useWorkflowRun(runId, onChanged)
   const r = run.data
-  const link = useWorkflowLink(r, refresh)
   const view = useMemo(() => {
     if (!r) return null
     const stepStatus = workflowStepStatus(r)
@@ -68,7 +59,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
     )
   }
 
-  if (link.stale) return <ReplacedRequest onOpen={link.openCurrent} />
+  if (stale) return <ReplacedRequest onOpen={openCurrent} />
   const fullRun = `/compliance/runs/${encodeURIComponent(r.id)}`
   const fullHref = r.waitingFor === 'approval' && r.approvalRequestId
     ? `${fullRun}?approval=${encodeURIComponent(r.approvalRequestId)}` : fullRun
@@ -110,7 +101,7 @@ function RunDetail({ runId, onChanged }: { runId: string; onChanged: () => void 
               The run is holding at {current ? current.title : 'the gate'}. Your decision controls which branch the workflow follows.
             </Text>
             {current?.detail && <Text type="supporting" color="secondary">Workflow guidance · {current.detail}</Text>}
-            <WorkflowReview run={r} onAccepted={link.openCurrent} onReload={refresh} />
+            <WorkflowReview run={r} onAccepted={openCurrent} onReload={refresh} />
           </VStack>
         </>
       )}
@@ -197,16 +188,17 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
   const params = useSearchParams()
   const runs = useRuns()
   const [status, setStatus] = useState<'all' | RunStatus>('all')
-  const selectedId = params.get('run')
+  const selectedId = recordParam(params, 'run')
 
   const all: RunSummary[] = useMemo(() => runs.data ?? [], [runs.data])
   const present = useMemo(() => (Object.keys(STATUS_WORD) as RunStatus[]).filter((s) => all.some((r) => r.status === s)), [all])
   const visible = status === 'all' ? all : all.filter((r) => r.status === status)
   const waitingOnPerson = all.filter((r) => r.status === 'waiting').length
-  const select = (id: string) => {
+  const select = (run: RunSummary) => {
     const next = new URLSearchParams(params)
-    next.set('run', id)
-    next.delete('approval')
+    next.set('run', run.id)
+    if (run.waitingFor === 'approval') next.set('approval', run.approvalRequestId ?? '')
+    else next.delete('approval')
     router.replace(`/runs?${next}`, { scroll: false })
   }
 
@@ -260,7 +252,7 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
                 <ul>
                   {visible.map((r) => (
                     <li key={r.id}>
-                      <button type="button" className={`fm-rn-item${r.id === selectedId ? ' is-selected' : ''}`} onClick={() => select(r.id)}>
+                      <button type="button" className={`fm-rn-item${r.id === selectedId ? ' is-selected' : ''}`} onClick={() => select(r)}>
                         <span className="fm-rn-item-top">
                           <span className="fm-rn-item-name">{r.workflowName}</span>
                           <Token size="sm" color={STATUS_COLOR[r.status]} label={STATUS_WORD[r.status]} />
@@ -276,7 +268,9 @@ function RunsView({ tabs }: { tabs: React.ReactNode }) {
               )}
             </div>
             <div className="fm-card">
-              {selectedId ? (
+              {selectedId === null ? (
+                <Banner status="warning" title="Invalid workflow run link" description="Select a run from the list to continue." />
+              ) : selectedId ? (
                 <RunDetail key={selectedId} runId={selectedId} onChanged={runs.reload} />
               ) : (
                 <EmptyState title="No run selected" description="Pick a run to see its steps, approval and ledger." isCompact />
@@ -300,6 +294,7 @@ function RunsTabs() {
     else next.set('tab', value)
     // A selected workflow run or system scope belongs to one tab; the system scope is kept.
     next.delete('run')
+    next.delete('approval')
     router.push(`/runs${next.size ? `?${next}` : ''}`, { scroll: false })
   }
   const tabs = (

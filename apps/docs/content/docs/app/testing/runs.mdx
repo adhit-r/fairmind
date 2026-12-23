@@ -42,7 +42,11 @@ Start a workflow from a framework or a system. When the list is empty, select **
 6. Choose **Accept and record step** to save the reviewed output and follow the selected branch. Read **Steps** and **Ledger** to check the recorded result.
 7. For **Needs a decision**, compare the request, target and latest submitted output. Add notes if needed. The workflow determines which of **Approve**, **Request changes** and **Reject** are available. Asking for changes can return the run to a previous step.
 
+When a run is waiting for approval, selecting it in **Runs** includes the pending request in the URL. Share that link to ask someone to review the same proposal.
+
 When another person has moved the run forward, choose **Reload run** to review the new round. If you followed an older approval link, choose **Open current run**. The new round starts with empty inputs and notes. A withdrawn or replaced request cannot be decided from the old form.
+
+If you see **Could not confirm the result**, the server may have saved your submission before the connection failed. Choose **Reload run** or **Refresh queue** and check the latest status and ledger before trying again. If draft generation fails but the input step is still current, you can write the output manually.
 
 Owners, admins, editors and members with the `model:write` permission can decide and record output. Other members can read the submitted work. If you recorded the proposal, FairMind warns you before you decide and marks your decision as a self-review in the ledger.
 
