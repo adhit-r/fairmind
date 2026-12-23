@@ -851,6 +851,7 @@ ENGINES: List[Engine] = [
         slots=(EXPORT,),
         platform=memory_scan,
         judge=True,
+        judge_fallback="optional",
     ),
     Engine(
         id="EV-SEC-20",
@@ -868,6 +869,7 @@ ENGINES: List[Engine] = [
             Param("approved_mcp_hosts", "Approved MCP hosts", "Comma-separated; *.example.com covers subdomains."),
         ),
         platform=shadow_mcp,
+        one_of=("approved_agents", "approved_mcp_hosts"),
     ),
     Engine(
         id="EV-SEC-19",

@@ -33,7 +33,7 @@ import { KIND_LABEL } from '@/astryx/data/discovery'
 import { BUCKET_LABEL, defaultWay, fmtWhen, keptAs, presetFor, proves } from '@/astryx/data/evaluations'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
-import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { EvaluationEvidenceLink } from '@/components/packs/EvaluationEvidenceLink'
 import { evaluationHref, findingHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { TraceView } from '@/components/traces/TraceView'
@@ -252,6 +252,10 @@ function Arrow({ label, broken, muted }: { label?: string; broken?: boolean; mut
 }
 
 /** A behaviour test: FairMind writes probes, the system (or its live runs, or FairMind's agent) answers, the judge decides. Without both ends, the steps to set them up. */
+function judgeAvailable(status: EngineSpec['judgeStatus']) {
+  return status === 'tested' || status === 'server'
+}
+
 function Flow({ spec, system, recorded, replays = false, sending, answers, onReady }: { spec: EngineSpec; system: { id: string; name: string; kind?: string | null }; recorded: boolean; replays?: boolean; sending: string; answers: string; onReady: (ready: boolean) => void }) {
   const provider = useAIProvider()
   const calls = spec.live === 'target' && !recorded // live runs already hold the answers, so the system is not called
@@ -261,7 +265,9 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
   const runner = calls && t?.via === 'runner'
   const checking = (calls && target.loading) || provider.loading
   const judgeOk = !provider.error && !!cfg?.enabled && !!cfg.keyReadable && cfg.model !== ''
-  const judgeTested = judgeOk && (cfg.testedOk === true || cfg.provider === 'grok_cli')
+  const judgeTested = judgeOk && (spec.judgeStatus === undefined
+    ? cfg.testedOk === true
+    : judgeAvailable(spec.judgeStatus) && (spec.judgeStatus === 'server' || cfg.testedOk === true))
   const targetOk = !calls || (!target.error && !!t?.authReadable && !runner)
   const connected = !checking && judgeTested && targetOk && (!calls || t?.testedOk !== false)
   useEffect(() => onReady(connected), [connected, onReady])
@@ -308,7 +314,7 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
       {targetOk && calls && t?.testedOk === false && <p>The last target test failed. <Link className="underline" href={targetHref}>Retest the connection</Link></p>}
       {judgeOk && cfg?.testedOk === false && <p>The last provider test failed. <Link className="underline" href={judgeHref}>Retest the judge provider</Link></p>}
       {judgeOk && !judgeTested && cfg?.testedOk !== false && <p>The saved judge connection is untested. <Link className="underline" href={judgeHref}>Test the judge provider</Link></p>}
-      {judgeTested && cfg?.provider !== 'grok_cli' && <Link href={judgeHref} className="fm-ev-small underline">Review judge settings</Link>}
+      {judgeTested && spec.judgeStatus !== 'server' && <Link href={judgeHref} className="fm-ev-small underline">Review judge settings</Link>}
       {judgeTested && <p className="fm-ev-muted fm-ev-small">Judge configured. Validate its agreement with human reviewers before relying on its verdicts for release decisions.</p>}
       {!checking && left > 0 && (
         <section className="fm-ev-card" aria-labelledby="ev-setup">
@@ -443,7 +449,12 @@ function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, sy
   const settings = (choosing ? spec.params.filter((p) => p !== countParam && p !== benchParam) : active.params)
     .filter((p) => from !== 'traces' || !(p.name.endsWith('_column') || p.name === 'features' || p.name === 'ignore'))
   // Files a person may add to live runs, such as a drift reference in place of the weeks before.
-  const liveUploads = from === 'traces' ? (spec.liveRunsUploads ?? []).flatMap((u) => spec.slots.filter((s) => s.name === u.name).map((s) => ({ ...s, help: u.help }))) : []
+  const liveUploads = from === 'traces' ? (spec.liveRunsUploads ?? []).flatMap((upload) => {
+    const slot = spec.slots.find((s) => s.name === upload.name)
+    if (!slot) return []
+    const required = method?.requiredUpload === slot.name
+    return [{ ...slot, required, help: required ? slot.help : upload.help }]
+  }) : []
   const sampling = choosing ? spec.sampling : null
   const agreed = Number((params.max_rate ?? '').trim())
   const limit = sampling ? sampling.limit ?? ((params.max_rate ?? '').trim() && !Number.isNaN(agreed) ? agreed : null) : null
@@ -457,11 +468,14 @@ function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, sy
     for (const slot of slots) if (slot.required && !files[slot.name]) missing.push(slot.label)
     if (choosing && probeSlot && probes === 'upload' && !files.probes) missing.push(probeSlot.label)
   }
+  if (method?.requiredUpload && !files[method.requiredUpload]) {
+    missing.push(liveUploads.find((s) => s.name === method.requiredUpload)?.label ?? method.requiredUpload)
+  }
   if (method?.oneOf?.length && !method.oneOf.some((name) => files[name] || params[name]?.trim())) {
     missing.push(method.oneOf.map((name) => [...slots, ...settings].find((field) => field.name === name)?.label ?? name).join(' or '))
   }
   const keywordsOnly = method?.judge === 'limited' && (spec.judgeStatus === 'missing' || spec.judgeStatus === 'disabled')
-  const blocked = method?.state === 'connection' && !keywordsOnly
+  const blocked = method?.missingTraceData || (method?.state === 'connection' && !keywordsOnly)
   const ready = !blocked && (!active.live || connected) && (from !== 'connection' || !!connection) && missing.length === 0
 
   function finish(run: EngineRun, expectedId?: string) {
@@ -546,7 +560,7 @@ function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, sy
       }}
     >
       {active.live ? (
-        <Flow spec={active} system={system} recorded={from === 'traces' && active === spec} replays={from === 'traces' && active !== spec} sending={sending} answers={choosing && probes === 'write' ? `${count} answers` : ''} onReady={setConnected} />
+        <Flow spec={active === spec ? spec : { ...active, judgeStatus: spec.judgeStatus }} system={system} recorded={from === 'traces' && active === spec} replays={from === 'traces' && active !== spec} sending={sending} answers={choosing && probes === 'write' ? `${count} answers` : ''} onReady={setConnected} />
       ) : (
         way === 'files' && slots.length > 0 && <Compare slots={slots} threshold={threshold} psi={psi} system={system.name} />
       )}
@@ -621,7 +635,7 @@ function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, sy
                 mode="dropzone"
                 label={s.label}
                 description={s.help}
-                isOptional={!s.required || from === 'traces'}
+                isOptional={!s.required}
                 accept={ACCEPT[s.kind] || undefined}
                 value={files[s.name] ?? null}
                 onChange={(f) => setFiles((v) => ({ ...v, [s.name]: Array.isArray(f) ? f[0] ?? null : f }))}
@@ -698,7 +712,7 @@ function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, sy
 
 /** Optional pattern scans and keyword-only checks have different limits without a judge. */
 function JudgeNote({ use, status }: { use: NonNullable<MethodReadiness['judge']>; status?: EngineSpec['judgeStatus'] }) {
-  const configured = status === 'tested' || status === 'server'
+  const configured = judgeAvailable(status)
   return (
     <span className="fm-ev-muted fm-ev-small">
       {configured ? 'The judge is configured. Validate agreement with human reviewers before relying on its verdicts.'
@@ -837,10 +851,12 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
   const asked = search.get('source') === 'traces' ? 'live_runs' : null
   // Honour explicit source links. Otherwise open the method that determined the catalogue status.
   const requested = chosenWay ?? (asked && ways.some((w) => w.way === asked && w.ready) ? asked : null)
-  const way = spec ? requested ?? spec.preferredWay ?? defaultWay(ways) ?? 'files' : null
+  const preferred = spec?.preferredWay
+  const selectable = preferred === 'calls_system' || ways.some((w) => w.way === preferred && w.ready)
+  const way = spec ? requested ?? (selectable ? preferred : null) ?? defaultWay(ways) ?? 'files' : null
   const method = way ? spec?.methodReadiness?.[way] : undefined
   const behaviour = spec && way === 'calls_system' ? (spec.live === 'target' ? spec : spec.alternate?.live === 'target' ? spec.alternate : null) : null
-  const runSpec = behaviour ?? spec
+  const runSpec = behaviour && behaviour !== spec ? { ...behaviour, judgeStatus: spec?.judgeStatus } : spec
   const kind = spec?.kind ?? null
   const KindIcon = KIND_ICON[kind ?? ''] ?? Cpu
   const historyError = runs.error || (runs.data && (!Array.isArray(runs.data) || runs.data.some((r) => !r || r.systemId !== systemId || r.evaluationId !== evaluationId))
@@ -856,7 +872,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
   const live = !!runSpec?.live
   const kept = way ? keptAs(way, live, !!spec?.liveRunsEngine) : null
   // the stored run is model judged when a live engine runs, a judged platform check reads the platform, or live runs are replayed
-  const judged = method ? !!method.judge && (spec?.judgeStatus === 'tested' || spec?.judgeStatus === 'server')
+  const judged = method ? !!method.judge && judgeAvailable(spec?.judgeStatus)
     : live || (way === 'platform' && !!runSpec?.judge) || (way === 'live_runs' && !!spec?.liveRunsEngine)
   const showPasses = !(way === 'files' && runSpec && !runSpec.live && runSpec.slots.length > 0)
 
@@ -870,11 +886,11 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
         {/* the label belongs to the way that judges; before a way is chosen it stands for the evaluation */}
         {e.judgeNotValidated && (!way || judged || !!method?.judge || !!runSpec?.fileJudge) && <Pill>Judge not validated</Pill>}
         {system && <Link className="font-semibold underline" href={`/systems/${encodeURIComponent(system.id)}`}>{system.name}</Link>}
-        {!shown && current && <>
+        {shown ? (
+          <EvaluationEvidenceLink result={shown} className="break-all underline" />
+        ) : current && <>
           <ResultPill status={current.status} />
-          <Link className="break-all underline" href={evidenceRecordHref(current.systemId, current.evidenceId)}>
-            Evidence {current.evidenceId} · <time dateTime={current.at}>{fmtWhen(current.at)}</time>
-          </Link>
+          <EvaluationEvidenceLink result={current} className="break-all underline" />
         </>}
       </div>
       {finding && sourceFinding && (

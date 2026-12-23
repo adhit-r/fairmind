@@ -501,7 +501,7 @@ def _evaluation_view(db: Session, m: OrgMembership, system_id: Optional[str], ev
     installed = set(_installed_ids(db, m.org_id))
     results = evaluation_results.results(db, m.org_id, system_id)
     if setup:
-        setup["recorded"] = {ev for ev, res in results.items() if res["systems"]}
+        setup["recorded"] = evaluation_results.recorded_ids(results)
 
     def render(ev):
         row = _evaluation_json(ev, installed, results)
@@ -1835,21 +1835,27 @@ def delete_ai_provider(m: OrgMembership = Depends(_manager), db: Session = Depen
 async def test_ai_provider(body: AIProviderBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     stored = _ai_row(db, m.org_id)
     conn, fields = _body_connection(body, stored)
-    db.rollback()  # hold no transaction open while the provider answers
-    result = await llm.test(conn)
-    stored = _ai_row(db, m.org_id)
-    if (
+    # Only a test of the original saved configuration can certify it. The network call may
+    # outlive another editor's save, including a key rotation with unchanged provider and model.
+    testing_saved = (
         stored
         and stored is not _CLI_ROW
         and stored["provider"] == body.provider
         and stored["model"] == conn.model
         and json.loads(stored["fields_json"] or "{}") == fields
         and not (body.apiKey or "").strip()
-    ):
-        db.execute(
-            text("UPDATE org_ai_providers SET tested_ok = :ok, tested_at = :now, test_message = :msg WHERE org_id = :org"),
-            {"ok": result["ok"], "now": _utc_now_iso(), "msg": result["message"][:300], "org": m.org_id},
+    )
+    db.rollback()  # hold no transaction open while the provider answers
+    result = await llm.test(conn)
+    if testing_saved:
+        updated = db.execute(
+            text("UPDATE org_ai_providers SET tested_ok = :ok, tested_at = :now, test_message = :msg "
+                 "WHERE org_id = :org AND updated_at = :revision AND api_key_enc IS NOT DISTINCT FROM :key"),
+            {"ok": result["ok"], "now": _utc_now_iso(), "msg": result["message"][:300], "org": m.org_id,
+             "revision": stored["updated_at"], "key": stored["api_key_enc"]},
         )
+        if updated.rowcount != 1:
+            raise HTTPException(status_code=409, detail="The saved provider changed during the test. Reload and test the new settings.")
         db.commit()
     return result
 

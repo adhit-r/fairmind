@@ -67,7 +67,7 @@ from src.application.services.eval_engines.stored import READERS as STORED_READE
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, GovernanceAssuranceService, OrgMembership
 from src.application.services import evaluation_results
 from src.application.services.eval_engines.suites import SECTORS
-from src.application.services.evaluation_readiness import readiness
+from src.application.services.evaluation_readiness import JudgeStatus, SystemSetup, readiness
 from src.application.services.system_kinds import fit, system_kind
 
 logger = logging.getLogger(__name__)
@@ -200,7 +200,7 @@ _RUN_COLS = (
 )
 
 
-def _judge_status(db: Session, org_id: str) -> str:
+def _judge_status(db: Session, org_id: str) -> JudgeStatus:
     row = _ai_row(db, org_id)
     if not row:
         return "missing"
@@ -224,7 +224,7 @@ def _judge_status(db: Session, org_id: str) -> str:
     return "tested" if row["tested_ok"] else "failed"
 
 
-def system_setup(db: Session, m: OrgMembership, system_id: str, evaluation_id: Optional[str] = None) -> Dict[str, Any]:
+def system_setup(db: Session, m: OrgMembership, system_id: str, evaluation_id: Optional[str] = None) -> SystemSetup:
     """The system's kind and which ways of running it are set up; 404 for a system outside the organisation."""
     org_id = m.org_id
     row = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
@@ -270,7 +270,7 @@ def system_setup(db: Session, m: OrgMembership, system_id: str, evaluation_id: O
 REPLAY_VIA_RUNNER = "This system is called by your runner inside your network, and FairMind replays live runs only on a connection it calls itself"
 
 
-def fit_and_ways(evaluation_id: str, setup: Dict[str, Any]) -> Dict[str, Any]:
+def fit_and_ways(evaluation_id: str, setup: SystemSetup) -> Dict[str, Any]:
     """Whether the evaluation fits the system's kind, and each way FairMind can run it with whether that way is ready."""
     kind_fit = fit(EVALUATIONS[evaluation_id].appliesTo, setup["kind"])
     engine = REGISTRY.get(evaluation_id)
@@ -317,7 +317,7 @@ def get_engine(evaluation_id: str, system: Optional[str] = Query(default=None, m
     if system:
         setup = system_setup(db, m, system, evaluation_id)
         if evaluation_id in SECTORS:
-            setup["recorded"] = {ev for ev, res in evaluation_results.results(db, m.org_id, system).items() if res["systems"]}
+            setup["recorded"] = evaluation_results.recorded_ids(evaluation_results.results(db, m.org_id, system))
         out.update({"kind": setup["kind"], **fit_and_ways(evaluation_id, setup)})
     return out
 

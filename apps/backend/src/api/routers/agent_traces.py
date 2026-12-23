@@ -36,6 +36,7 @@ from api.routes.packs import _ai_row, _manager, _member, _stored_connection
 from api.routes.system_targets import _system_or_404, stored_target
 from database.connection import get_db
 from database.governance_models import _new_id
+from src.application.services.evaluation_readiness import TraceGap
 from src.application.services.eval_engines import explain
 from src.application.services.eval_engines.behaviour import CallError
 from src.application.services.governance_assurance_service import OrgMembership
@@ -558,7 +559,7 @@ TRACE_UPLOADS = {"EV-DAT-01": {"reference": "Optional: a CSV with a prompt colum
 TRACE_ENGINES = {"EV-OVS-04": explain.ENGINE}
 
 
-def trace_readiness(db: Session, system_id: str) -> dict[str, str | None]:
+def trace_readiness(db: Session, system_id: str) -> dict[str, TraceGap | None]:
     """Missing trace inputs for each reader at its default settings, before any upload.
 
     Check all readers in one query. EXISTS can stop at the first match, and only
@@ -617,18 +618,21 @@ def trace_readiness(db: Session, system_id: str) -> dict[str, str | None]:
             "blank": r'^"(\s|\\[tnrf])*"$',  # JSON strings containing only whitespace
         },
     ).one()
-    calls = None if flags.calls else "Send a live run with a named tool call."
-    prompts = None if flags.prompts else "Send a live run with a prompt."
-    return {
-        "EV-MON-02": calls or (None if flags.prior_calls else "Keep sending tool calls for more than a week to build a baseline."),
-        "EV-TST-03": None if flags.grounded else "Send a completed run with an answer and a retrieval or tool output.",
-        "EV-OVS-04": None if flags.explained else "Send a completed run with an input, a decision and its reason.",
-        "EV-DAT-01": prompts or (None if flags.prior_prompts else "Upload reference prompts or collect live prompts for more than a week."),
-        "EV-AGT-02": calls,
-        "EV-TST-06": None if flags.expected else "Send a finished run with expected tool calls.",
-        "EV-MON-05": calls,
-        "EV-SEC-16": None if flags.has_text else "Send a live run with input, output, a reason or an error message.",
+    calls = None if flags.calls else TraceGap("Send a live run with a named tool call.")
+    prompts = None if flags.prompts else TraceGap("Send a live run with a prompt.")
+    if not prompts and not flags.prior_prompts:
+        prompts = TraceGap("Upload reference prompts or collect live prompts for more than a week.", upload="reference")
+    gaps = {
+        _mon02_files: calls or (None if flags.prior_calls else TraceGap("Keep sending tool calls for more than a week to build a baseline.")),
+        _tst03_files: None if flags.grounded else TraceGap("Send a completed run with an answer and a retrieval or tool output."),
+        _ovs04_files: None if flags.explained else TraceGap("Send a completed run with an input, a decision and its reason."),
+        _dat01_files: prompts,
+        _agt02_files: calls,
+        _tst06_files: None if flags.expected else TraceGap("Send a finished run with expected tool calls."),
+        _mon05_files: calls,
+        _sec16_files: None if flags.has_text else TraceGap("Send a live run with input, output, a reason or an error message."),
     }
+    return {ev: gaps[reader] for ev, reader in TRACE_READERS.items()}
 
 
 def read_live_runs(db: Session, evaluation_id: str, system_id: str, params: Dict[str, Any], uploaded=frozenset()):

@@ -45,7 +45,7 @@ def test_each_reader_requires_its_own_data_and_time_window(tmp_database):
 
     assert client.post(_url(system), json={**trace, "traceId": "today"}).is_success
     reasons = _check(tmp_database, system, set(agent_traces.TRACE_READERS) - {"EV-DAT-01", "EV-MON-02"})
-    assert "reference" in reasons["EV-DAT-01"] and "baseline" in reasons["EV-MON-02"]
+    assert reasons["EV-DAT-01"].upload == "reference" and "baseline" in reasons["EV-MON-02"].reason
     assert client.post(_url(system), json={**trace, "traceId": "before"}).is_success
     _age(tmp_database, "before", 12)
     _check(tmp_database, system, set(agent_traces.TRACE_READERS))

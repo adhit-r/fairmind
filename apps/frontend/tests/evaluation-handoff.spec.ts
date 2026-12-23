@@ -66,6 +66,35 @@ test('denied, wrong and incomplete results stay unavailable until the exact run 
   await expect(result.getByText(/Partial live-run coverage/)).toBeVisible()
 })
 
+test('a historical run opens its own dated evidence even when a newer result is on file', async ({ page }) => {
+  await installGridFixtures(page)
+  const latest = { systemId: record.systemId, systemName: record.systemName, status: 'failed', evidenceId: 'run-latest', at: '2026-12-01T12:00:00Z' }
+  await page.route(`**/packs/evaluations/${check}?**`, (route) => route.fulfill({ json: {
+    ...definition, results: { status: latest.status, systems: [latest] },
+  } }))
+  await page.route('**/packs/evaluation-runs/run-reviewed?**', (route) => route.fulfill({ json: record }))
+  const evidence = [
+    { id: latest.evidenceId, title: 'Latest evaluation', timestamp: latest.at },
+    { id: record.id, title: 'Historical evaluation', timestamp: record.createdAt },
+  ].map((item) => ({
+    ...item, systemId: record.systemId, type: 'evaluation_run', source: 'fairmind.eval_engines', status: 'collected',
+    uploadedBy: 'reviewer', capturedAt: item.timestamp, confidence: 1, tags: [], metadata: {}, linkedEntities: [],
+    metadataSummary: {}, linkedEntityCount: 0, stale: false,
+    content: { evaluationId: check, status: item.id === record.id ? record.status : latest.status },
+  }))
+  await page.route('**/evidence-v2/sys-b?**', (route) => route.fulfill({ json: evidence }))
+  await page.route('**/evidence/sys-b/summary?**', (route) => route.fulfill({ json: {
+    systemId: record.systemId, totalEvidence: evidence.length, missingSignals: [],
+  } }))
+  await page.goto(path + '?system=sys-b&run=run-reviewed')
+  const link = page.getByRole('link', { name: /Evidence run-reviewed/ })
+  await expect(link.locator('time')).toHaveAttribute('datetime', record.createdAt)
+  await expect(page.getByRole('link', { name: /Evidence run-latest/ })).toHaveCount(0)
+  await link.click()
+  await expect(page).toHaveURL('/evidence?system=sys-b&evidence=run-reviewed')
+  await expect(page.getByRole('dialog', { name: 'Historical evaluation' }).getByText(record.id, { exact: true })).toBeVisible()
+})
+
 const derived = {
   ...definition, id: 'EV-FAI-01', name: 'Selection-rate parity', pillar: 'EVALUATE',
   runnable: false, engine: 'Engine exists', derivedFrom: 'fairness_test', ways: [],
@@ -188,11 +217,23 @@ test('agent audits keep the selected system for results, actions and return navi
   const reads: Array<string | null> = []
   await page.route('**/packs/evaluations?**', (route) => {
     reads.push(new URL(route.request().url()).searchParams.get('system'))
-    return route.fulfill({ json: [{ ...definition, id: 'EV-SEC-18', pillar: 'SECURE' }] })
+    return route.fulfill({ json: [
+      { ...definition, id: 'EV-SEC-18', name: 'Shadow agents', pillar: 'SECURE', preferredWay: 'files', readiness: 'input' },
+      { ...definition, id: 'EV-DEV-02', name: 'Credential hygiene', preferredWay: 'fairmind_data', readiness: 'ready',
+        results: { status: 'passed', systems: [{ ...derived.results.systems[0], evidenceId: 'ev-prompt' }] } },
+    ] })
   })
   await page.goto('/evaluations?system=sys-b')
   await page.getByRole('link', { name: 'Agent audits' }).click()
-  await expect(page.getByRole('link', { name: 'Run', exact: true })).toHaveAttribute('href', '/compliance/evaluations/EV-SEC-18?system=sys-b')
+  const shadow = page.getByRole('row').filter({ hasText: 'Shadow agents' })
+  await expect(shadow).toContainText('An uploaded file')
+  await expect(shadow.getByRole('link', { name: 'Run', exact: true })).toHaveAttribute('href', '/compliance/evaluations/EV-SEC-18?system=sys-b')
+  const hygiene = page.getByRole('row').filter({ hasText: 'Credential hygiene' })
+  await expect(hygiene).toContainText('The saved system prompt')
+  await hygiene.getByRole('button', { name: 'Credential hygiene' }).click()
+  const evidence = page.getByRole('link', { name: /Evidence ev-prompt/ })
+  await expect(evidence).toHaveAttribute('href', '/evidence?system=sys-b&evidence=ev-prompt')
+  await expect(evidence.locator('time')).toHaveAttribute('datetime', derived.results.systems[0].at)
   await expect(page.getByRole('link', { name: 'All evaluations' })).toHaveAttribute('href', '/evaluations?system=sys-b')
   expect(reads.length).toBeGreaterThan(0)
   expect(reads.every((id) => id === 'sys-b')).toBe(true)
@@ -521,4 +562,42 @@ test('an uncertain step write must be checked before retrying', async ({ page })
   await page.getByRole('button', { name: 'Reload run' }).click()
   await expect(page.getByRole('textbox', { name: 'Step output' })).toHaveValue('')
   expect(writes).toBe(1)
+})
+
+test('a trace run needs usable current data and a reference when no baseline exists', async ({ page }) => {
+  await installGridFixtures(page)
+  const id = 'EV-DAT-01'
+  const url = '/compliance/evaluations/' + id + '?system=sys-b&source=traces'
+  const drift = { ...definition, id, name: 'Data drift', fit: 'applies', kind: 'llm_app' }
+  const launch = page.getByRole('button', { name: 'Run evaluation' })
+  let gap: 'current' | 'reference' | 'none' = 'current'
+  await page.route('**/packs/evaluations/EV-DAT-01?**', route => route.fulfill({ json: drift }))
+  await page.route('**/packs/evaluations/EV-DAT-01/engine?**', route => route.fulfill({ json: {
+    ...drift, live: '', params: [], preferredWay: 'files',
+    slots: [{ name: 'reference', label: 'Reference set', help: 'Supply reference prompts.', kind: 'csv', required: true }],
+    liveRunsUploads: [{ name: 'reference', help: 'Leave blank for the stored baseline.' }],
+    ways: [{ way: 'live_runs', ready: true }, { way: 'files', ready: true }],
+    methodReadiness: {
+      live_runs: gap === 'current' ? { state: 'input', missingTraceData: true, reason: 'Send a live run with a prompt.' }
+        : gap === 'reference' ? { state: 'input', requiredUpload: 'reference', reason: 'Upload reference prompts.' }
+          : { state: 'ready', reason: null },
+    },
+  } }))
+  await page.goto(url)
+  await expect(page.getByText(/Send a live run with a prompt/)).toBeVisible()
+  await expect(launch).toBeDisabled()
+  const upload = page.locator('input[type=file]').first()
+  const reference = { name: 'reference.csv', mimeType: 'text/csv', buffer: Buffer.from('prompt\nOrder status') }
+  await upload.setInputFiles(reference)
+  await expect(launch).toBeDisabled()
+  gap = 'reference'
+  await page.reload()
+  await expect(page.getByText('Still required · Reference set')).toBeVisible()
+  await expect(launch).toBeDisabled()
+  await upload.setInputFiles(reference)
+  await expect(launch).toBeEnabled()
+  gap = 'none'
+  await page.reload()
+  await expect(page.getByText('Leave blank for the stored baseline.')).toBeVisible()
+  await expect(launch).toBeEnabled()
 })

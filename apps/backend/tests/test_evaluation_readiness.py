@@ -141,3 +141,53 @@ def test_input_alternatives_require_real_values_and_support_a_supplied_probe_set
     assert rows["EV-SEC-18"]["methodReadiness"]["files"]["oneOf"] == ["approved_agents", "approved_mcp_hosts"]
     assert rows["EV-TRN-01"]["preferredWay"] == "calls_system"
     assert rows["EV-TRN-01"]["methodReadiness"]["calls_system"]["state"] == "ready"
+
+
+def test_unusable_traces_do_not_outrank_the_target_or_block_file_fallbacks(tmp_database):
+    from tests.test_agent_traces_api import _url
+
+    org, client = _org(tmp_database)
+    system = _system(tmp_database, org)
+    assert _save_provider(client).is_success
+    with tmp_database.begin() as conn:
+        conn.execute(text("UPDATE org_ai_providers SET tested_ok=true WHERE org_id=:org"), {"org": str(org)})
+        conn.execute(text("UPDATE governance_ai_systems SET metadata_json=:meta WHERE id=:id"),
+                     {"meta": json.dumps({"asset_kind": "llm_app"}), "id": system})
+    rows = _catalogue(client, system)
+    assert rows["EV-TST-03"]["preferredWay"] == "calls_system"
+    assert rows["EV-TST-03"]["readiness"] == "connection"
+    assert client.post(_url(system), json={"traceId": "sparse", "status": "ok", "input": "Where?"}).is_success
+    rows = _catalogue(client, system)
+    for ev in ("EV-TST-03", "EV-MON-02", "EV-OVS-04"):
+        assert rows[ev]["preferredWay"] != "live_runs"
+        assert rows[ev]["methodReadiness"]["live_runs"]["missingTraceData"]
+    assert rows["EV-DAT-01"]["methodReadiness"]["live_runs"]["requiredUpload"] == "reference"
+    assert rows["EV-DAT-01"]["preferredWay"] == "live_runs"
+    assert rows["EV-DAT-01"]["readiness"] == "input"
+    assert "export" in rows["EV-SEC-18"]["methodReadiness"]["files"]["reason"].lower()
+    assert "approved agents" in rows["EV-SEC-18"]["methodReadiness"]["files"]["reason"].lower()
+    assert client.post(_url(system), json={"traceId": "grounded", "status": "ok", "input": "Where?",
+                                           "output": "Here", "steps": [{"kind": "retrieval", "output": "Here"}]}).is_success
+    grounded = _catalogue(client, system)["EV-TST-03"]
+    assert grounded["preferredWay"] == "live_runs" and grounded["readiness"] == "ready"
+
+
+def test_a_provider_test_cannot_certify_another_editors_new_key(tmp_database, monkeypatch):
+    from api.routes import llm
+
+    org, client = _org(tmp_database)
+    system = _system(tmp_database, org)
+    _target(tmp_database, org, system)
+    assert _save_provider(client).is_success
+
+    async def rotate_while_testing(conn):
+        with tmp_database.begin() as editor:
+            editor.execute(text("UPDATE org_ai_providers SET api_key_enc=:new WHERE org_id=:org"),
+                           {"new": llm.encrypt("different-test-value"), "org": str(org)})
+        return {"ok": True, "message": "Previous model answered", "latencyMs": 2, "models": []}
+
+    monkeypatch.setattr(llm, "test", rotate_while_testing)
+    response = client.post(f"{PACKS}/ai-provider/test", json={"provider": "anthropic"})
+    assert response.status_code == 409
+    assert client.get(f"{PACKS}/ai-provider").json()["config"]["testedOk"] is None
+    assert _catalogue(client, system)["EV-SEC-01"]["judgeStatus"] == "untested"

@@ -18,10 +18,11 @@ import {
   usePlatformConnections,
   type PlatformConnection,
   type PlatformTest,
+  type RunWay,
 } from '@/lib/api/hooks/usePacks'
 import { BUCKET_LABEL, RESULT_COLOR, RESULT_WORD, bucketOf, fmtWhen, resultsFor } from '@/astryx/data/evaluations'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { EvaluationEvidenceLink } from '@/components/packs/EvaluationEvidenceLink'
 import { evaluationHref } from '@/lib/assurance/evaluationLinks'
 import { Categories } from './Categories'
 
@@ -29,6 +30,13 @@ const PLATFORM = 'claude_managed_agents'
 /** Checks that read the connected platform, then the one that runs on an uploaded file. Static config. */
 const PLATFORM_CHECKS = ['EV-SEC-18', 'EV-SEC-19', 'EV-SEC-06', 'EV-SEC-27', 'EV-SEC-21', 'EV-SEC-20', 'EV-DEV-01', 'EV-DEV-02', 'EV-SEC-14', 'EV-AGT-01']
 const FILE_CHECKS = ['EV-SEC-17']
+const SOURCE_LABEL: Record<RunWay, string> = {
+  platform: 'The connected platform',
+  files: 'An uploaded file',
+  fairmind_data: 'The saved system prompt',
+  live_runs: 'Live runs',
+  calls_system: 'The connected system',
+}
 const COUNT_LABELS: Record<string, string> = { memoryStores: 'memory stores' }
 
 function ConnectionCard({ conn, reload }: { conn: PlatformConnection | null; reload: () => void }) {
@@ -139,8 +147,6 @@ function AgentAuditChecks({ system }: { system?: { id: string; name: string } })
   const [open, setOpen] = useState<Set<string>>(() => new Set())
 
   const conn = connections.data?.find((c) => c.platform === PLATFORM) ?? null
-  const ready = !!conn?.connected && !!conn.keyReadable
-
   const byId = useMemo(() => new Map((evals.data ?? []).map((e) => [e.id, e])), [evals.data])
   const checks = [...PLATFORM_CHECKS, ...FILE_CHECKS].map((id) => byId.get(id)).filter((e) => !!e)
   const missing = [...PLATFORM_CHECKS, ...FILE_CHECKS].filter((id) => evals.data && !byId.has(id))
@@ -180,9 +186,9 @@ function AgentAuditChecks({ system }: { system?: { id: string; name: string } })
         <VStack gap={2}>
           <Heading level={2}>Audit checks{system && ` for ${system.name}`}</Heading>
           <Text color="secondary">
-            {ready
-              ? 'Open a check to run it from the connection on a registered system. Results are the latest per system.'
-              : 'Connect Claude Managed Agents above to run the platform checks. Open a check to see whether it also supports an uploaded export.'}
+            {system
+              ? 'Each check shows its suggested source for this system. Open the check to review inputs and other available sources.'
+              : 'Open a check and choose a system to see which sources are available. Results are the latest per system.'}
           </Text>
         </VStack>
 
@@ -216,7 +222,8 @@ function AgentAuditChecks({ system }: { system?: { id: string; name: string } })
                     const systems = resultsFor(e, system?.id)
                     const status = system ? systems[0]?.status ?? 'not_run' : e.results?.status
                     const isOpen = open.has(e.id)
-                    const fromFile = FILE_CHECKS.includes(e.id)
+                    const source = e.preferredWay ? SOURCE_LABEL[e.preferredWay]
+                      : FILE_CHECKS.includes(e.id) ? SOURCE_LABEL.files : 'Depends on the system'
                     return (
                       <Fragment key={e.id}>
                         <tr className="fm-au-check">
@@ -228,7 +235,7 @@ function AgentAuditChecks({ system }: { system?: { id: string; name: string } })
                             <div className="fm-au-id">{e.id}</div>
                             {system && e.readiness && <span className="fm-au-muted">{BUCKET_LABEL[bucketOf(e)]}{e.readinessReason && ` · ${e.readinessReason}`}</span>}
                           </td>
-                          <td>{fromFile ? 'An uploaded file' : 'The connected platform'}</td>
+                          <td>{source}</td>
                           <td>
                             {status && e.results ? (
                               <Token size="sm" color={RESULT_COLOR[status]} label={RESULT_WORD[status]} />
@@ -261,9 +268,7 @@ function AgentAuditChecks({ system }: { system?: { id: string; name: string } })
                                 </HStack>
                               </td>
                               <td colSpan={2} className="fm-au-muted">
-                                <Link className="fm-ev-source" href={evidenceRecordHref(s.systemId, s.evidenceId)}>
-                                  Evidence <span className="fm-au-id">{s.evidenceId}</span> · {fmtWhen(s.at) || 'Date unavailable'}
-                                </Link>
+                                <EvaluationEvidenceLink result={s} idClassName="fm-au-id" />
                               </td>
                             </tr>
                           ))}

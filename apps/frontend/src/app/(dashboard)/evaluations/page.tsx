@@ -17,12 +17,12 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
-import { useEvaluations, type EvaluationResults, type EvaluationRow, type RunWay } from '@/lib/api/hooks/usePacks'
+import { useEvaluations, type EvaluationRow, type RunWay } from '@/lib/api/hooks/usePacks'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { EvaluationEvidenceLink } from '@/components/packs/EvaluationEvidenceLink'
 import { evaluationHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { KIND_LABEL } from '@/astryx/data/discovery'
-import { BUCKET_LABEL, RESULT_COLOR, RESULT_WORD, bucketOf, catalogueView, fmtWhen, groupRows, resultsFor, type Bucket } from '@/astryx/data/evaluations'
+import { BUCKET_LABEL, RESULT_COLOR, RESULT_WORD, bucketOf, catalogueView, groupRows, resultsFor, type Bucket } from '@/astryx/data/evaluations'
 import { AgentAudits } from './AgentAudits'
 import { Categories } from './Categories'
 import { Environment } from './Environment'
@@ -35,28 +35,13 @@ function MethodToken({ row }: { row: EvaluationRow }) {
   return <Token size="sm" color="gray" label={row.derivedFrom ? 'Derived from evidence' : row.runnable ? 'Run engine' : 'Unavailable'} />
 }
 
-function ResultLink({ result, compact }: { result: EvaluationResults['systems'][number]; compact?: boolean }) {
-  const date = fmtWhen(result.at)
-  return (
-    <Link
-      className="fm-ev-source"
-      href={evidenceRecordHref(result.systemId, result.evidenceId)}
-      onClick={(e) => e.stopPropagation()}
-      title={`Evidence ${result.evidenceId} for ${result.systemName}`}
-    >
-      Evidence {!compact && <span className="fm-ev-id">{result.evidenceId}</span>}
-      {date ? <> · <time dateTime={result.at}>{date}</time></> : ' · Date unavailable'}
-    </Link>
-  )
-}
-
 function ResultToken({ row, onOpen }: { row: EvaluationRow; onOpen: () => void }) {
   if (!row.results) return <Text type="supporting" color="secondary">Not recorded</Text>
   const { status, systems } = row.results
   return (
     <VStack gap={1}>
       <Token size="sm" color={RESULT_COLOR[status]} label={RESULT_WORD[status]} />
-      {systems.length === 1 && <ResultLink result={systems[0]} compact />}
+      {systems.length === 1 && <EvaluationEvidenceLink result={systems[0]} compact />}
       {systems.length > 1 && (
         <button type="button" className="fm-ev-source" onClick={(e) => { e.stopPropagation(); onOpen() }}>
           Evidence for {systems.length} systems
@@ -111,7 +96,7 @@ function Panel({ row, systemId, onClose }: { row: EvaluationRow; systemId?: stri
                   <Token size="sm" color={RESULT_COLOR[s.status]} label={RESULT_WORD[s.status]} />
                 </div>
                 {s.detail && <Text type="supporting" color="secondary">{s.detail}</Text>}
-                <ResultLink result={s} />
+                <EvaluationEvidenceLink result={s} />
               </div>
             ))}
           </div>
@@ -156,7 +141,7 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
               </Link>
               <div className="fm-ev-row-result">
                 <Token size="sm" color={mine ? RESULT_COLOR[mine.status] : 'gray'} label={mine ? RESULT_WORD[mine.status] : r.derivedFrom ? 'No evidence yet' : 'No result yet'} />
-                {mine && <ResultLink result={mine} />}
+                {mine && <EvaluationEvidenceLink result={mine} />}
               </div>
             </li>
           )

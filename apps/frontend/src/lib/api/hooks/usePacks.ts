@@ -184,6 +184,8 @@ export interface MethodReadiness {
   state: 'ready' | 'input' | 'connection'
   reason: string | null
   judge: 'required' | 'optional' | 'limited' | null
+  missingTraceData?: boolean
+  requiredUpload?: string
   needsProbeSource?: boolean
   needsSystemPrompt?: boolean
   oneOf?: string[]

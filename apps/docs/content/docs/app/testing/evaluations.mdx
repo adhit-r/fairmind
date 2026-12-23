@@ -23,17 +23,23 @@ If your role cannot start evaluations, **View only** keeps the applicable checks
 
 ![Installed pack checks for an ML model, including fairness results derived from stored evidence.](/media/app/testing/evaluations/readiness.png)
 
+## Complete missing inputs
+
+A recent trace might lack the answer, source or tool calls a check needs. Open the check to see the missing data. If another method is available, choose it under **Run by**. For data drift, upload a reference CSV with a `prompt` column when FairMind has current prompts but no baseline.
+
 ## Set up a judge for live checks
 
 Live behaviour checks need a judge model. For checks that call your system, also configure its connection in the [system file](../inventory/system-file.mdx).
 
 In [Settings › AI provider](../settings/settings.mdx#ai-provider), enable the provider, choose a model and save. If the saved configuration is **untested**, choose **Test connection**. If the **last test failed**, correct the settings, save and test again. A saved judge needs a successful connection test before a method that depends on it can appear under **Ready here**. Testing unsaved changes leaves the saved connection status unchanged. A server-managed Grok CLI has no saved connection test.
 
-A successful test confirms the provider responded. **Judge not validated** means agreement with human reviewers is still unverified.
+If another editor changes the saved provider during a test, reload the settings and test the new configuration. A successful test confirms the provider responded. **Judge not validated** means agreement with human reviewers is still unverified.
 
 If the check offers a method that scores an upload without a judge, you can use it while setting up the provider. For example, **EV-TST-01** can calculate accuracy from a CSV of predictions and known outcomes.
 
 ## Read a result
+
+Opening a past run shows its own evidence link and date, even when a later run changed the current result.
 
 Choose the dated **Evidence** link next to a result to open its source record. For **Selection-rate parity (impact ratio)**, this takes you to the underlying fairness test. If you see **No evidence yet**, open the check and choose **Open fairness tests** to record a measurement. Other derived checks use monitoring snapshots or environmental assessments.
 

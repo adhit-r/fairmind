@@ -1,14 +1,16 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import {
   useAIProvider,
   useAIProviders,
   usePackActions,
   type AIProviderBody,
+  type AIProviderConfig,
+  type AIProviderOption,
   type AIProviderTest,
 } from '@/lib/api/hooks/usePacks'
-import { BTN, BTN_P, ErrorNote, LABEL, MUTED, Pill, when } from '@/components/packs/parts'
+import { BTN, BTN_P, ErrorNote, LABEL, Loading, MUTED, Pill, when } from '@/components/packs/parts'
 
 const FIELD = 'w-full rounded-[10px] border border-[var(--fm-line)] bg-white px-3 py-2 text-sm text-[var(--fm-ink)] focus:border-[var(--fm-ink)] focus:outline-none'
 const NEEDS: Record<'baseUrl' | 'endpoint' | 'region', { label: string; placeholder: string; help: string }> = {
@@ -21,34 +23,37 @@ const NEEDS: Record<'baseUrl' | 'endpoint' | 'region', { label: string; placehol
 export function AIProviderSettings() {
   const providers = useAIProviders()
   const saved = useAIProvider()
-  const { saveAIProvider, deleteAIProvider, testAIProvider } = usePackActions()
-  const cfg = saved.data?.config ?? null
+  if (providers.error || saved.error) {
+    return <ErrorNote message={`AI provider settings could not be loaded. ${providers.error ?? saved.error ?? ''}`} onRetry={() => (providers.reload(), saved.reload())} />
+  }
+  if (!providers.data || !saved.data) return <Loading label="Loading AI provider settings" />
+  return <ProviderForm providers={providers.data} cfg={saved.data.config} refreshing={saved.loading} reload={saved.reload} />
+}
 
-  const [provider, setProvider] = useState('')
-  const [model, setModel] = useState('')
+// A refresh updates the saved test status without replacing the user's draft.
+function ProviderForm({ providers, cfg, refreshing, reload }: {
+  providers: AIProviderOption[]
+  cfg: AIProviderConfig | null
+  refreshing: boolean
+  reload: () => void
+}) {
+  const { saveAIProvider, deleteAIProvider, testAIProvider } = usePackActions()
+  const initial = providers.find((p) => p.id === cfg?.provider) ?? providers[0]
+  const existing = initial && cfg?.provider === initial.id ? cfg : null
+
+  const [provider, setProvider] = useState(initial?.id ?? '')
+  const [model, setModel] = useState(existing?.model ?? initial?.default_model ?? '')
   const [apiKey, setApiKey] = useState('')
-  const [fields, setFields] = useState<Record<string, string>>({})
-  const [enabled, setEnabled] = useState(true)
+  const [fields, setFields] = useState<Record<string, string>>(() => ({
+    baseUrl: existing?.baseUrl ?? '', endpoint: existing?.endpoint ?? '', region: existing?.region ?? '',
+  }))
+  const [enabled, setEnabled] = useState(existing?.enabled ?? true)
   const [busy, setBusy] = useState<'test' | 'save' | 'remove' | null>(null)
   const [test, setTest] = useState<AIProviderTest | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  // The form starts from what is saved, or from the first provider when what is saved is not offered here.
-  useEffect(() => {
-    const offered = (id: string) => !!providers.data?.some((p) => p.id === id)
-    if (cfg && (!providers.data || offered(cfg.provider))) {
-      setProvider(cfg.provider)
-      setModel(cfg.model)
-      setFields({ baseUrl: cfg.baseUrl ?? '', endpoint: cfg.endpoint ?? '', region: cfg.region ?? '' })
-      setEnabled(cfg.enabled)
-    } else if (providers.data?.length && !offered(provider)) {
-      setProvider(providers.data[0].id)
-      setModel(providers.data[0].default_model)
-    }
-  }, [cfg, providers.data])
-
-  const option = useMemo(() => providers.data?.find((p) => p.id === provider) ?? null, [providers.data, provider])
+  const option = providers.find((p) => p.id === provider)
   const keySaved = !!cfg?.hasKey && cfg.provider === provider && cfg.keyReadable
   const cli = option?.key === 'none' // this server's Grok CLI: used without saving, so there is nothing to save or remove
   const testingSaved = cfg?.provider === provider && cfg.model === model.trim() && !apiKey.trim() &&
@@ -62,23 +67,28 @@ export function AIProviderSettings() {
   })
 
   function choose(id: string) {
-    const next = providers.data?.find((p) => p.id === id)
+    const next = providers.find((p) => p.id === id)
     setProvider(id)
     setModel(cfg?.provider === id ? cfg.model : next?.default_model ?? '')
     setApiKey('')
+  }
+
+  function clearFeedback() {
     setTest(null)
     setFailure(null)
+    setNotice(null)
   }
 
   async function act(kind: 'test' | 'save' | 'remove') {
     setBusy(kind)
-    setFailure(null)
-    setNotice(null)
-    setTest(null)
+    clearFeedback()
     if (kind === 'test') {
       const res = await testAIProvider(body())
       if (res.error) setFailure(res.error)
-      else setTest(res.data)
+      else {
+        setTest(res.data)
+        if (testingSaved) reload()
+      }
     } else if (kind === 'save') {
       const res = await saveAIProvider(body())
       if (res.error) setFailure(res.error)
@@ -87,27 +97,24 @@ export function AIProviderSettings() {
         setNotice(res.data?.config?.enabled && res.data.config.testedOk == null
           ? 'Saved. Test the saved connection before using the judge.'
           : 'Provider settings saved.')
+        reload()
       }
     } else {
       const res = await deleteAIProvider()
       if (res.error) setFailure(res.error)
       else {
-        setTest(null)
         setApiKey('')
         setNotice('Removed. The agent now works by rules.')
+        reload()
       }
     }
     setBusy(null)
-    // A discovery test on an unsaved model must not reset the draft to the previous provider.
-    if (kind !== 'test' || testingSaved) saved.reload()
-  }
-
-  if (providers.error || saved.error) {
-    return <ErrorNote message={`AI provider settings could not be loaded. ${providers.error ?? saved.error ?? ''}`} onRetry={() => (providers.reload(), saved.reload())} />
   }
 
   const needsKey = option?.key === 'required' && !keySaved && !apiKey.trim()
-  const canSubmit = !!option && !busy && !needsKey && (option.needs ?? []).every((n) => (fields[n] ?? '').trim())
+  const pending = !!busy || refreshing
+  const canSubmit = !!option && !pending && !needsKey && (option.needs ?? []).every((n) => (fields[n] ?? '').trim())
+  const showSavedStatus = !pending && !failure && !test && testingSaved
 
   return (
     <section id="ai-provider" className="mt-8 p-8 fm-card">
@@ -131,7 +138,7 @@ export function AIProviderSettings() {
 
       <form
         className="flex flex-col gap-5"
-        onChange={() => { setTest(null); setNotice(null) }}
+        onChange={clearFeedback}
         onSubmit={(e) => {
           e.preventDefault()
           if (!cli && canSubmit && model.trim()) act('save')
@@ -139,8 +146,8 @@ export function AIProviderSettings() {
       >
         <div className="flex flex-col gap-1.5">
           <label htmlFor="ai-provider-select" className="text-[13px] font-semibold text-[var(--fm-ink)]">Provider</label>
-          <select id="ai-provider-select" value={provider} onChange={(e) => choose(e.target.value)} className={FIELD} disabled={providers.loading}>
-            {(providers.data ?? []).map((p) => (
+          <select id="ai-provider-select" value={provider} onChange={(e) => choose(e.target.value)} className={FIELD} disabled={pending}>
+            {providers.map((p) => (
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
@@ -156,6 +163,7 @@ export function AIProviderSettings() {
             <label htmlFor={`ai-${n}`} className="text-[13px] font-semibold text-[var(--fm-ink)]">{NEEDS[n].label}</label>
             <input
               id={`ai-${n}`}
+              disabled={pending}
               value={fields[n] ?? ''}
               onChange={(e) => setFields((f) => ({ ...f, [n]: e.target.value }))}
               placeholder={NEEDS[n].placeholder}
@@ -177,6 +185,7 @@ export function AIProviderSettings() {
             </label>
             <input
               id="ai-key"
+              disabled={pending}
               type="password"
               autoComplete="off"
               value={apiKey}
@@ -191,6 +200,7 @@ export function AIProviderSettings() {
           <label htmlFor="ai-model" className="text-[13px] font-semibold text-[var(--fm-ink)]">Model</label>
           <input
             id="ai-model"
+            disabled={pending}
             list="ai-models"
             value={model}
             onChange={(e) => setModel(e.target.value)}
@@ -213,7 +223,7 @@ export function AIProviderSettings() {
 
         {!cli && (
           <label className="flex items-center gap-2.5 text-sm text-[var(--fm-ink)]">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4" />
+            <input type="checkbox" checked={enabled} disabled={pending} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4" />
             Enable this provider for the agent and evaluation judge
           </label>
         )}
@@ -225,10 +235,10 @@ export function AIProviderSettings() {
           </div>
         )}
         {test && !testingSaved && !cli && <p className={`m-0 text-xs ${MUTED}`}>This test used unsaved settings. Save and test again to update evaluation readiness.</p>}
-        {!test && cfg?.enabled && cfg.keyReadable && !cli && cfg.testedOk == null && testingSaved && (
+        {showSavedStatus && cfg.enabled && cfg.keyReadable && !cli && cfg.testedOk == null && (
           <p className={`m-0 text-xs ${MUTED}`}>The saved judge connection is untested.</p>
         )}
-        {!test && cfg?.testedAt && testingSaved && (
+        {showSavedStatus && cfg.testedAt && (
           <p className={`m-0 text-xs ${MUTED}`}>
             Last tested {when(cfg.testedAt)}: {cfg.testedOk ? 'worked' : 'failed'}. {cfg.testMessage}
           </p>
@@ -246,7 +256,7 @@ export function AIProviderSettings() {
             </button>
           )}
           {cfg && !cli && (
-            <button type="button" className={BTN} disabled={!!busy} onClick={() => act('remove')}>
+            <button type="button" className={BTN} disabled={pending} onClick={() => act('remove')}>
               {busy === 'remove' ? 'Removing' : 'Remove'}
             </button>
           )}

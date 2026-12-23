@@ -210,6 +210,11 @@ def _monitoring_result(summary: dict, measured: dict, required: set[str]) -> Tup
     return status, f"{detail}. {note}"
 
 
+def recorded_ids(results: Dict[str, Dict[str, Any]]) -> set[str]:
+    """Only evaluations with a deciding result supply inputs to a suite."""
+    return {ev for ev, result in results.items() if result["systems"]}
+
+
 def results(db: Session, org_id: str, system_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """Latest results and their status within the requested system or organisation.
 
