@@ -51,6 +51,8 @@ export function AIProviderSettings() {
   const option = useMemo(() => providers.data?.find((p) => p.id === provider) ?? null, [providers.data, provider])
   const keySaved = !!cfg?.hasKey && cfg.provider === provider && cfg.keyReadable
   const cli = option?.key === 'none' // this server's Grok CLI: used without saving, so there is nothing to save or remove
+  const testingSaved = cfg?.provider === provider && cfg.model === model.trim() && !apiKey.trim() &&
+    (option?.needs ?? []).every((name) => (fields[name] ?? '').trim() === (cfg[name] ?? ''))
   const body = (): AIProviderBody => ({
     provider,
     model: model.trim(),
@@ -72,6 +74,7 @@ export function AIProviderSettings() {
     setBusy(kind)
     setFailure(null)
     setNotice(null)
+    setTest(null)
     if (kind === 'test') {
       const res = await testAIProvider(body())
       if (res.error) setFailure(res.error)
@@ -81,7 +84,9 @@ export function AIProviderSettings() {
       if (res.error) setFailure(res.error)
       else {
         setApiKey('')
-        setNotice('Saved. The key is encrypted and is never shown again.')
+        setNotice(res.data?.config?.enabled && res.data.config.testedOk == null
+          ? 'Saved. Test the saved connection before using the judge.'
+          : 'Provider settings saved.')
       }
     } else {
       const res = await deleteAIProvider()
@@ -93,7 +98,8 @@ export function AIProviderSettings() {
       }
     }
     setBusy(null)
-    saved.reload()
+    // A discovery test on an unsaved model must not reset the draft to the previous provider.
+    if (kind !== 'test' || testingSaved) saved.reload()
   }
 
   if (providers.error || saved.error) {
@@ -106,7 +112,7 @@ export function AIProviderSettings() {
   return (
     <section id="ai-provider" className="mt-8 p-8 fm-card">
       <div className="mb-1 flex flex-wrap items-center gap-2.5">
-        <h2 className="m-0 text-lg font-semibold text-[var(--fm-ink)]">AI provider for the agent</h2>
+        <h2 className="m-0 text-lg font-semibold text-[var(--fm-ink)]">AI provider for the agent and evaluation judge</h2>
         {cfg ? (
           cfg.enabled && cfg.keyReadable ? <Pill tone="done" dot>On: {cfg.providerName}</Pill> : <Pill tone="warn" dot>Off</Pill>
         ) : (
@@ -114,7 +120,7 @@ export function AIProviderSettings() {
         )}
       </div>
       <p className={`mb-6 mt-2 text-sm leading-normal ${MUTED}`}>
-        Bring your own key and the packs agent uses your model to do workflow steps: collecting, checking and drafting. Without one, it works by rules, listing what is on file and what is missing. Every approval still waits for a person, and each step records which model did it.
+        The agent uses this model for workflow steps. Live behaviour checks use it as their judge. Save changes, then test the saved connection. A successful test confirms connectivity. Validate the judge separately against human reviewers before relying on its verdicts.
       </p>
 
       {cfg && !cfg.keyReadable && (
@@ -125,9 +131,10 @@ export function AIProviderSettings() {
 
       <form
         className="flex flex-col gap-5"
+        onChange={() => { setTest(null); setNotice(null) }}
         onSubmit={(e) => {
           e.preventDefault()
-          if (!cli) act('save')
+          if (!cli && canSubmit && model.trim()) act('save')
         }}
       >
         <div className="flex flex-col gap-1.5">
@@ -207,7 +214,7 @@ export function AIProviderSettings() {
         {!cli && (
           <label className="flex items-center gap-2.5 text-sm text-[var(--fm-ink)]">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4" />
-            Let the agent use this provider
+            Enable this provider for the agent and evaluation judge
           </label>
         )}
 
@@ -217,7 +224,11 @@ export function AIProviderSettings() {
             {test.ok && test.latencyMs !== null ? ` (${(test.latencyMs / 1000).toFixed(1)} s)` : ''}
           </div>
         )}
-        {!test && cfg?.testedAt && cfg.provider === provider && (
+        {test && !testingSaved && !cli && <p className={`m-0 text-xs ${MUTED}`}>This test used unsaved settings. Save and test again to update evaluation readiness.</p>}
+        {!test && cfg?.enabled && cfg.keyReadable && !cli && cfg.testedOk == null && testingSaved && (
+          <p className={`m-0 text-xs ${MUTED}`}>The saved judge connection is untested.</p>
+        )}
+        {!test && cfg?.testedAt && testingSaved && (
           <p className={`m-0 text-xs ${MUTED}`}>
             Last tested {when(cfg.testedAt)}: {cfg.testedOk ? 'worked' : 'failed'}. {cfg.testMessage}
           </p>
@@ -240,7 +251,7 @@ export function AIProviderSettings() {
             </button>
           )}
         </div>
-        <p className={`m-0 ${LABEL}`}>Only owners and admins can change this.</p>
+        <p className={`m-0 ${LABEL}`}>Changing this setting requires permission to edit the organization.</p>
       </form>
     </section>
   )

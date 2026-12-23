@@ -36,7 +36,7 @@ One workflow run counts toward every framework it maps to. Run an AI risk assess
 | | |
 |---|---|
 | **90** agentic workflows | in **21 packs** across four pillars: Govern, Evaluate, Secure, Comply |
-| **109** evaluations | each has an engine in FairMind: 104 in the engine registry, 5 that read stored runs |
+| **109** evaluations | 104 registered engines and 5 checks derived from stored evidence |
 | **51** frameworks in the catalogue, **38** with decomposed requirements | **539** requirements, linked through **29** common controls and **922** crosswalk entries |
 
 FairMind helps a team get ready for review and shows an auditor the evidence. It does not certify compliance, and it never approves a release on its own.
@@ -53,7 +53,7 @@ FairMind helps a team get ready for review and shows an auditor the evidence. It
 |---|---|
 | **AI systems** | Register a system, or discover it from MLflow, GitHub or the Hugging Face Hub and promote it from a review queue. Each system has one page that walks it through Onboard, Assess, Govern, Remediate and Operate. |
 | **Packs and workflows** | Install packs, start workflow runs, record step outputs, decide at gates. Draft and publish your own version of any workflow. |
-| **Evaluations** | Run any of the 109 evaluations, given the input it needs: on uploaded files, against your live AI system, on your agent platform's configuration, or on results from your own sandbox, drills and detectors. Results are stored as measured evidence. |
+| **Evaluations** | Choose an AI system to see which checks are ready, which need inputs or connections, and which use stored evidence. Open a result to inspect its source and date. |
 | **Release gate** | Five checks (fairness, data governance, human oversight, monitoring, environmental) give `go`, `conditional_go` or `no_go`. Failing blocking policy rules force `no_go`. Approval is refused while critical findings are open. An EU AI Act Art 5 screen that indicates a prohibited practice holds the verdict at `no_go`, and one that cannot conclude blocks approval, until a person records a clearance. |
 | **Policies** | Write rules mapped to framework controls. Results are evaluated live and count as evidence for those controls. |
 | **Evidence for auditors** | Read the gate per framework clause, export inspection packs, share a read-only auditor link, and verify a pack offline with `fairmind verify`. |

@@ -4,7 +4,7 @@ import '@/astryx/pages/evaluations.css'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ChevronDown, ChevronRight, Database, FileText, Network, Plug } from 'lucide-react'
+import { Activity, ChevronDown, ChevronRight, Database, Eye, FileText, Network, Plug } from 'lucide-react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Divider } from '@astryxdesign/core/Divider'
@@ -17,12 +17,12 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
-import { useEvaluations, type EvaluationRow, type ResultStatus, type RunWay } from '@/lib/api/hooks/usePacks'
+import { useEvaluations, type EvaluationResults, type EvaluationRow, type RunWay } from '@/lib/api/hooks/usePacks'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { evaluationHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { KIND_LABEL } from '@/astryx/data/discovery'
-import { RESULT_COLOR, RESULT_WORD, fmtWhen, groupRows, type Bucket } from '@/astryx/data/evaluations'
+import { BUCKET_LABEL, RESULT_COLOR, RESULT_WORD, bucketOf, catalogueView, fmtWhen, groupRows, resultsFor, type Bucket } from '@/astryx/data/evaluations'
 import { AgentAudits } from './AgentAudits'
 import { Categories } from './Categories'
 import { Environment } from './Environment'
@@ -35,25 +35,44 @@ function MethodToken({ row }: { row: EvaluationRow }) {
   return <Token size="sm" color="gray" label={row.derivedFrom ? 'Derived from evidence' : row.runnable ? 'Run engine' : 'Unavailable'} />
 }
 
-function ResultToken({ row }: { row: EvaluationRow }) {
+function ResultLink({ result, compact }: { result: EvaluationResults['systems'][number]; compact?: boolean }) {
+  const date = fmtWhen(result.at)
+  return (
+    <Link
+      className="fm-ev-source"
+      href={evidenceRecordHref(result.systemId, result.evidenceId)}
+      onClick={(e) => e.stopPropagation()}
+      title={`Evidence ${result.evidenceId} for ${result.systemName}`}
+    >
+      Evidence {!compact && <span className="fm-ev-id">{result.evidenceId}</span>}
+      {date ? <> · <time dateTime={result.at}>{date}</time></> : ' · Date unavailable'}
+    </Link>
+  )
+}
+
+function ResultToken({ row, onOpen }: { row: EvaluationRow; onOpen: () => void }) {
   if (!row.results) return <Text type="supporting" color="secondary">Not recorded</Text>
-  const status: ResultStatus = row.results.status
-  const n = row.results.systems.length
+  const { status, systems } = row.results
   return (
     <VStack gap={1}>
       <Token size="sm" color={RESULT_COLOR[status]} label={RESULT_WORD[status]} />
-      {n > 0 && <Text type="supporting" color="secondary">{n} system{n === 1 ? '' : 's'}</Text>}
+      {systems.length === 1 && <ResultLink result={systems[0]} compact />}
+      {systems.length > 1 && (
+        <button type="button" className="fm-ev-source" onClick={(e) => { e.stopPropagation(); onOpen() }}>
+          Evidence for {systems.length} systems
+        </button>
+      )}
     </VStack>
   )
 }
 
-function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
-  const systems = row.results?.systems ?? []
+function Panel({ row, systemId, onClose }: { row: EvaluationRow; systemId?: string; onClose: () => void }) {
+  const systems = resultsFor(row, systemId)
   const panel = useRef<HTMLElement>(null)
   useEffect(() => {
     // On narrow screens the details follow the entire catalogue.
     if (window.matchMedia('(max-width: 1100px)').matches) panel.current?.focus()
-  }, [row.id])
+  }, [row.id, systemId])
   return (
     <aside ref={panel} tabIndex={-1} className="fm-ev-panel" aria-label="Evaluation details">
       <VStack gap={3}>
@@ -73,27 +92,26 @@ function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
             <MethodToken row={row} />
             {row.judgeNotValidated && <Token size="sm" color="gray" label="Judge not validated" />}
           </MetadataListItem>
+          {systemId && <MetadataListItem label="Readiness">{BUCKET_LABEL[bucketOf(row)]}</MetadataListItem>}
         </MetadataList>
-        <Button label={row.runnable ? 'Check run requirements' : 'Open details'} variant={row.runnable ? 'primary' : 'secondary'} href={evaluationHref(row.id)} />
+        {systemId && row.readinessReason && <Text type="supporting" color="secondary">{row.readinessReason}</Text>}
+        <Button label={row.runnable && row.canRun !== false ? 'Check run requirements' : 'Open details'} variant={row.runnable ? 'primary' : 'secondary'} href={evaluationHref(row.id, systemId)} />
         <Divider />
-        <Heading level={3}>Results by system</Heading>
+        <Heading level={3}>{systemId ? 'Result for this system' : 'Results by system'}</Heading>
         {!row.results ? (
           <Text type="supporting" color="secondary">FairMind does not record results for this evaluation yet.</Text>
         ) : systems.length === 0 ? (
-          <Text type="supporting" color="secondary">No system has a result for this evaluation yet.</Text>
+          <Text type="supporting" color="secondary">{systemId ? 'No result for this system yet.' : 'No system has a result for this evaluation yet.'}</Text>
         ) : (
           <div>
             {systems.map((s) => (
               <div className="fm-ev-sys" key={`${s.systemId}-${s.evidenceId}`}>
                 <div className="fm-ev-sys-top">
-                  <Link href={`/systems/${s.systemId}`}>{s.systemName}</Link>
+                  <Link href={`/systems/${encodeURIComponent(s.systemId)}`}>{s.systemName}</Link>
                   <Token size="sm" color={RESULT_COLOR[s.status]} label={RESULT_WORD[s.status]} />
                 </div>
                 {s.detail && <Text type="supporting" color="secondary">{s.detail}</Text>}
-                <Text type="supporting" color="secondary">
-                  <Link className="fm-ev-id" href={evidenceRecordHref(s.systemId, s.evidenceId)}>Evidence {s.evidenceId}</Link>
-                  {fmtWhen(s.at) ? `, ${fmtWhen(s.at)}` : ''}
-                </Text>
+                <ResultLink result={s} />
               </div>
             ))}
           </div>
@@ -105,35 +123,41 @@ function Panel({ row, onClose }: { row: EvaluationRow; onClose: () => void }) {
 
 const ALL = 'all'
 const SHOWN = 8
-const BUCKET: Record<Bucket, string> = { ready: 'Inputs available', file: 'Need a file', setup: 'Check setup', derived: 'Derived from evidence', other: 'Do not apply' }
+const BUCKET_ORDER: Bucket[] = ['ready', 'input', 'connection', 'derived', 'view', 'other', 'unavailable']
+const GROUP_ICON: Record<Bucket, typeof Plug> = { ready: Activity, input: FileText, connection: Plug, derived: Database, view: Eye, other: FileText, unavailable: FileText }
 const ROW_ICON: Record<RunWay, typeof Plug> = { calls_system: Plug, live_runs: Activity, platform: Network, fairmind_data: Database, files: FileText }
-/** The way a row's icon shows: the first one set up, else the first listed. */
-const rowWay = (r: EvaluationRow): RunWay => (r.ways?.find((w) => w.ready) ?? r.ways?.[0])?.way ?? 'files'
+const rowWay = (r: EvaluationRow): RunWay => r.preferredWay ?? r.ways?.[0]?.way ?? 'files'
 
 function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow[]; systemId: string }) {
   const [all, setAll] = useState(false)
   if (rows.length === 0) return null
   const shown = all ? rows : rows.slice(0, SHOWN)
-  const Icon = bucket === 'ready' ? Plug : bucket === 'derived' ? Database : FileText
+  const Icon = GROUP_ICON[bucket]
   return (
     <section className="fm-ev-card fm-ev-group-card" aria-labelledby={`ev-${bucket}`}>
       <div className="fm-ev-group-head">
         <span className={`fm-ev-group-icon${bucket === 'ready' ? ' is-ready' : ''}`} aria-hidden><Icon size={14} /></span>
-        <h2 id={`ev-${bucket}`} className="fm-ev-h2">{BUCKET[bucket]}</h2>
+        <h2 id={`ev-${bucket}`} className="fm-ev-h2">{BUCKET_LABEL[bucket]}</h2>
         <span className="fm-ev-muted">{rows.length}</span>
       </div>
       <ul className="fm-ev-rows">
         {shown.map((r) => {
           const RowIcon = r.derivedFrom ? Database : ROW_ICON[rowWay(r)]
-          const mine = r.results?.systems.find((s) => s.systemId === systemId)
+          const [mine] = resultsFor(r, systemId)
           return (
             <li key={r.id}>
-              <Link href={evaluationHref(r.id, systemId)}>
+              <Link className="fm-ev-check" href={evaluationHref(r.id, systemId)}>
                 <span className="fm-ev-row-icon" aria-hidden><RowIcon size={14} /></span>
-                <span className="fm-ev-row-name">{r.name}</span>
+                <span className="fm-ev-name">
+                  <span className="fm-ev-row-name">{r.name}</span>
+                  {r.readinessReason && <span className="fm-ev-muted fm-ev-small">{r.readinessReason}</span>}
+                </span>
                 <span className="fm-ev-row-limit" title={r.threshold}>{r.threshold}</span>
-                <Token size="sm" color={mine ? RESULT_COLOR[mine.status] : 'gray'} label={mine ? RESULT_WORD[mine.status] : r.derivedFrom ? 'No evidence yet' : 'Not run'} />
               </Link>
+              <div className="fm-ev-row-result">
+                <Token size="sm" color={mine ? RESULT_COLOR[mine.status] : 'gray'} label={mine ? RESULT_WORD[mine.status] : r.derivedFrom ? 'No evidence yet' : 'No result yet'} />
+                {mine && <ResultLink result={mine} />}
+              </div>
             </li>
           )
         })}
@@ -150,29 +174,28 @@ function Group({ bucket, rows, systemId }: { bucket: Bucket; rows: EvaluationRow
 function ForSystem({ rows, systemId }: { rows: EvaluationRow[]; systemId: string }) {
   const [showOther, setShowOther] = useState(false)
   const g = useMemo(() => groupRows(rows), [rows])
-  const order: Bucket[] = ['ready', 'file', 'setup', 'derived', 'other']
-  const total = order.reduce((n, b) => n + g[b].length, 0)
-  if (total === 0) return <EmptyState title="No evaluations available" description="This system has no listed checks or derived results." isCompact />
+  const order = BUCKET_ORDER.filter((b) => (b !== 'view' && b !== 'unavailable') || g[b].length > 0)
   return (
     <VStack gap={4}>
       <section className="fm-ev-card fm-ev-cover" aria-label="Coverage for this system">
-        <div className="fm-ev-cover-bar" aria-hidden>
+        {rows.length > 0 && <div className="fm-ev-cover-bar" aria-hidden>
           {order.map((b) => g[b].length > 0 && <span key={b} className={`b-${b}`} style={{ flex: g[b].length }} />)}
-        </div>
+        </div>}
         <div className="fm-ev-legend">
-          {order.map((b) => g[b].length > 0 && (
+          {order.map((b) => (
             <span key={b} className={b === 'other' ? 'fm-ev-muted' : undefined}>
               <span className={`fm-ev-swatch b-${b}`} aria-hidden />
-              <strong>{g[b].length}</strong> {BUCKET[b].toLowerCase()}{b === 'other' && !showOther ? ', hidden' : ''}
+              <strong>{g[b].length}</strong> {BUCKET_LABEL[b]}{b === 'other' && g[b].length > 0 && !showOther ? ', hidden' : ''}
             </span>
           ))}
           {g.other.length > 0 && (
             <span className="fm-ev-end">
-              <Button label={showOther ? 'Hide them' : 'Show them'} variant="ghost" size="sm" onClick={() => setShowOther((v) => !v)} />
+              <Button label={showOther ? 'Hide other checks' : 'Show other checks'} variant="ghost" size="sm" onClick={() => setShowOther((v) => !v)} />
             </span>
           )}
         </div>
       </section>
+      {rows.length === 0 && <EmptyState title="No matching evaluations" description="Change the search or clear a filter." isCompact />}
       {order.filter((b) => b !== 'other' || showOther).map((b) => (
         <Group key={b} bucket={b} rows={g[b]} systemId={systemId} />
       ))}
@@ -233,34 +256,18 @@ function Catalogue() {
   const setSelectedId = (id: string | null) => updateSelection(forSystem?.id, id)
 
   const rows = useMemo(() => evals.data ?? [], [evals.data])
-  const counts = useMemo(
-    () => ({
-      total: rows.length,
-      runnable: rows.filter((r) => r.runnable).length,
-      derived: rows.filter((r) => r.derivedFrom).length,
-      installed: rows.filter((r) => r.installed).length,
-      withResults: rows.filter((r) => (r.results?.systems.length ?? 0) > 0).length,
-    }),
-    [rows],
-  )
   const pillars = useMemo(() => {
     const found = [...new Set(rows.map((r) => r.pillar))]
     return [...PILLAR_ORDER.filter((p) => found.includes(p)), ...found.filter((p) => !PILLAR_ORDER.includes(p)).sort()]
   }, [rows])
 
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    return rows.filter(
-      (r) =>
-        (pillar === 'all' || r.pillar === pillar) &&
-        (engine === 'all' || (engine === 'runnable' ? r.runnable : !!r.derivedFrom)) &&
-        (pack === 'all' || r.installed) &&
-        (!needle || `${r.id} ${r.name} ${r.measures} ${r.appliesTo}`.toLowerCase().includes(needle)),
-    )
-  }, [rows, q, pillar, engine, pack])
+  const { filtered, counts } = useMemo(
+    () => catalogueView(rows, { systemId: systemId ?? undefined, query: q, pillar, method: engine, installedOnly: pack === 'installed' }),
+    [rows, systemId, q, pillar, engine, pack],
+  )
 
   const groups = pillars.map((p) => ({ pillar: p, rows: filtered.filter((r) => r.pillar === p) })).filter((g) => g.rows.length > 0)
-  const selected = rows.find((r) => r.id === selectedId) ?? null
+  const selected = filtered.find((r) => r.id === selectedId)
   const toggle = (p: string) =>
     setCollapsed((prev) => {
       const n = new Set(prev)
@@ -274,7 +281,7 @@ function Catalogue() {
   if (systemId === null || (systemId && !forSystem) || selectedId === null) return (
     <div className="fm-page"><EmptyState title="Evaluation link unavailable" description="This link needs an accessible system and a single check reference." actions={<Button label="Open evaluation catalogue" href="/evaluations" />} /></div>
   )
-  if (selectedId && !evals.loading && !evals.error && !selected) return (
+  if (selectedId && !evals.loading && !evals.error && !rows.some((r) => r.id === selectedId)) return (
     <div className="fm-page"><EmptyState title="Check unavailable" description="This check is not in the current catalogue." actions={<Button label="Clear selection" onClick={() => setSelectedId(null)} />} /></div>
   )
   return (
@@ -286,21 +293,21 @@ function Catalogue() {
           <Text color="secondary">
             {evals.error ? 'Evaluation counts are unavailable.' : evals.loading && !evals.data
               ? 'Loading the evaluation catalogue.'
-              : `${counts.total} evaluations. ${counts.runnable} with a run engine, ${counts.derived} derived from evidence. ${counts.installed} in installed packs, ${counts.withResults} with results ${forSystem ? 'on this system' : 'on at least one system'}.`}
+              : `${counts.total} evaluation${counts.total === 1 ? '' : 's'}. ${counts.runnable} with a run engine, ${counts.derived} derived from evidence. ${counts.installed} in installed packs, ${counts.withResults} with results ${forSystem ? 'on this system' : 'on at least one system'}.`}
           </Text>
           <Text type="supporting" color="secondary">
-            {forSystem ? 'Open a check to confirm required files, connections and any judge model.' : 'Choose a system to see its inputs and setup requirements.'}
+            {forSystem ? 'Open a check to review its requirements. Evidence links open the record behind each result.' : 'Choose a system to see which checks are ready and what the others need.'}
           </Text>
         </VStack>
           {systems.length > 0 && (
-            <HStack gap={2} vAlign="center">
+            <HStack gap={2} vAlign="center" wrap="wrap">
               <div className="fm-ev-picker">
                 <Selector
                   label="For system"
                   isLabelHidden
                   options={[{ value: ALL, label: 'All systems' }, ...systems.map((s) => ({ value: s.id, label: s.name }))]}
                   value={forSystem ? forSystem.id : ALL}
-                  onChange={(v) => updateSelection(v === ALL ? undefined : v)}
+                  onChange={(v) => updateSelection(v === ALL ? undefined : v, selected?.id)}
                 />
               </div>
               {forSystem && <Token size="sm" color={kind ? 'blue' : 'gray'} label={kind ? KIND_LABEL[kind] ?? kind : 'Kind not set'} />}
@@ -324,9 +331,7 @@ function Catalogue() {
             <Skeleton height={40} />
             <Skeleton height={220} />
           </VStack>
-        ) : evals.data && forSystem ? (
-          <ForSystem rows={evals.data} systemId={forSystem.id} />
-        ) : evals.data ? (
+        ) : evals.data && !evals.error ? (
           <>
             <div className="fm-ev-filters">
               <div className="fm-ev-search">
@@ -349,10 +354,12 @@ function Catalogue() {
               </SegmentedControl>
             </div>
 
-            {groups.length === 0 ? (
-              <EmptyState title="No matching evaluations" description="Change the search or clear a filter." isCompact />
-            ) : (
-              <div className={`fm-ev-split${selected ? ' has-panel' : ''}`}>
+            <div className={`fm-ev-split${selected ? ' has-panel' : ''}`}>
+              {forSystem ? (
+                <ForSystem key={forSystem.id} rows={filtered} systemId={forSystem.id} />
+              ) : groups.length === 0 ? (
+                <EmptyState title="No matching evaluations" description="Change the search or clear a filter." isCompact />
+              ) : (
                 <div className="fm-ev-wrap">
                   <table className="fm-ev-table">
                     <thead>
@@ -361,7 +368,7 @@ function Catalogue() {
                         <th scope="col">Measures</th>
                         <th scope="col">Metric and threshold</th>
                         <th scope="col">Method</th>
-                        <th scope="col">Latest result</th>
+                        <th scope="col">Overall result</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -410,7 +417,7 @@ function Catalogue() {
                                     {r.judgeNotValidated && <Token size="sm" color="gray" label="Judge not validated" />}
                                   </td>
                                   <td>
-                                    <ResultToken row={r} />
+                                    <ResultToken row={r} onOpen={() => setSelectedId(r.id)} />
                                   </td>
                                 </tr>
                               ))}
@@ -420,12 +427,12 @@ function Catalogue() {
                     </tbody>
                   </table>
                 </div>
-                {selected && <Panel row={selected} onClose={() => {
-                  selectedButton.current?.focus()
-                  setSelectedId(null)
-                }} />}
-              </div>
-            )}
+              )}
+              {selected && <Panel row={selected} systemId={forSystem?.id} onClose={() => {
+                selectedButton.current?.focus()
+                setSelectedId(null)
+              }} />}
+            </div>
           </>
         ) : null}
       </VStack>

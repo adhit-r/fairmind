@@ -1,4 +1,4 @@
-import type { EvaluationRow, ResultStatus, RunWay, SystemFit } from '@/lib/api/hooks/usePacks'
+import type { EvaluationReadiness, EvaluationRow, ResultStatus, RunWay, SystemFit } from '@/lib/api/hooks/usePacks'
 
 /** How a stored evaluation result reads on screen. Static labels only. */
 export const RESULT_WORD: Record<ResultStatus, string> = {
@@ -39,25 +39,60 @@ export function presetFor(bounds: Bounds, limit: number | null): number | null {
   return (sorted.find((b) => proves(b.bound, limit)) ?? sorted[sorted.length - 1]).count
 }
 
-export type Bucket = 'ready' | 'file' | 'setup' | 'derived' | 'other'
-type CatalogueFit = SystemFit & Partial<Pick<EvaluationRow, 'derivedFrom' | 'runnable'>>
-/** Where an evaluation sits for one system; null when FairMind cannot run it at all. */
-export function bucketOf(row: CatalogueFit): Bucket | null {
-  const ways = row.ways ?? []
-  if (row.derivedFrom) return 'derived'
-  if (ways.length === 0 && !row.runnable) return null
-  if (row.fit === 'other') return 'other'
-  if (row.fit === 'unknown') return 'setup'
-  if (ways.some((w) => w.way !== 'files' && w.ready)) return 'ready'
-  return ways.some((w) => w.way === 'files') ? 'file' : 'setup'
+export type Bucket = EvaluationReadiness | 'view' | 'unavailable'
+export const BUCKET_LABEL: Record<Bucket, string> = {
+  ready: 'Ready here',
+  input: 'Needs input',
+  connection: 'Needs connection',
+  derived: 'Derived',
+  view: 'View only',
+  other: 'Does not apply',
+  unavailable: 'Readiness unavailable',
+}
+
+type CatalogueFit = SystemFit & Pick<EvaluationRow, 'derivedFrom'>
+/** A source can be available even when the judge, connection or required parameters are missing. */
+export function bucketOf(row: CatalogueFit): Bucket {
+  // The API groups permission restrictions and unrelated system kinds together. Keep applicable results visible to viewers.
+  if (row.readiness === 'other' && row.canRun === false && row.fit !== 'other') return 'view'
+  return row.readiness ?? (row.derivedFrom ? 'derived' : row.fit === 'other' ? 'other' : 'unavailable')
 }
 export function groupRows<T extends CatalogueFit>(rows: T[]): Record<Bucket, T[]> {
-  const out: Record<Bucket, T[]> = { ready: [], file: [], setup: [], derived: [], other: [] }
-  for (const r of rows) {
-    const b = bucketOf(r)
-    if (b) out[b].push(r)
-  }
+  const out: Record<Bucket, T[]> = { ready: [], input: [], connection: [], derived: [], view: [], other: [], unavailable: [] }
+  for (const r of rows) out[bucketOf(r)].push(r)
   return out
+}
+
+export function resultsFor(row: EvaluationRow, systemId?: string) {
+  const results = row.results?.systems ?? []
+  return systemId ? results.filter((result) => result.systemId === systemId) : results
+}
+
+/** Count matching checks, even when several checks refer to the same evidence record. */
+export function catalogueView(rows: EvaluationRow[], filters: {
+  systemId?: string
+  query: string
+  pillar: string
+  method: string
+  installedOnly: boolean
+}) {
+  const needle = filters.query.trim().toLowerCase()
+  const filtered = rows.filter((r) =>
+    (filters.pillar === 'all' || r.pillar === filters.pillar) &&
+    (filters.method === 'all' || (filters.method === 'runnable' ? r.runnable : !!r.derivedFrom)) &&
+    (!filters.installedOnly || r.installed) &&
+    (!needle || `${r.id} ${r.name} ${r.measures} ${r.appliesTo}`.toLowerCase().includes(needle)),
+  )
+  return {
+    filtered,
+    counts: {
+      total: filtered.length,
+      runnable: filtered.filter((r) => r.runnable).length,
+      derived: filtered.filter((r) => r.derivedFrom).length,
+      installed: filtered.filter((r) => r.installed).length,
+      withResults: filtered.filter((r) => resultsFor(r, filters.systemId).length > 0).length,
+    },
+  }
 }
 
 /** How a run by this way is kept (evaluation_runs provenance): calling the system, FairMind's own agent, the platform or replaying live runs on the connection is measured live; files, records FairMind holds and live runs read alone are computed. Records FairMind holds keep the computed class but read as that, since nothing is uploaded. */

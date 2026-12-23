@@ -19,15 +19,17 @@ A **pack** is what you install for a framework: the **workflows** that produce e
 
 ## Evaluation
 
-A test with a stated method and threshold. FairMind runs an evaluation in one of three ways:
+A check with a stated method and threshold. Some checks offer several ways to run. Others derive a result from evidence already on file.
 
 | Mode | Input | Example |
 | --- | --- | --- |
-| Upload | Files you provide | A predictions CSV for fairness metrics |
-| Live | The system's connected endpoint, judged by your organisation's model | Prompt-injection and jailbreak behaviour tests |
-| Connection | Your agent platform's configuration, read-only | Tool permissions and memory settings of managed agents |
+| Upload | Files you provide | Accuracy from a CSV of predictions and known outcomes |
+| Live behaviour test | Answers from your system, judged by your organisation's model | Prompt-injection and jailbreak tests |
+| Platform connection | Your agent platform's configuration, read-only | Tool permissions and memory settings |
+| Stored records | Data FairMind already holds | Checking a saved system prompt for secrets |
+| Derived | Existing fairness tests, monitoring snapshots or environmental assessments | Selection-rate parity from a fairness test |
 
-All 109 catalogue evaluations run in FairMind. 21 of them (agent scenarios, drills, attacks on models and detectors) judge results you produce in your own sandbox or tool; FairMind computes the metric but does not run the scenario or attack itself.
+Choose a system in [Evaluations](/docs/app/testing/evaluations) to see which checks are ready and what each one needs. For some checks, you run a scenario or drill in your own sandbox and upload the results for FairMind to score.
 
 ## Evidence
 

@@ -558,6 +558,79 @@ TRACE_UPLOADS = {"EV-DAT-01": {"reference": "Optional: a CSV with a prompt colum
 TRACE_ENGINES = {"EV-OVS-04": explain.ENGINE}
 
 
+def trace_readiness(db: Session, system_id: str) -> dict[str, str | None]:
+    """Missing trace inputs for each reader at its default settings, before any upload.
+
+    Check all readers in one query. EXISTS can stop at the first match, and only
+    flags leave the database. Apply the readers' candidate limits before checking
+    steps so older, ineligible runs cannot make a check look ready.
+    """
+    now = datetime.now(timezone.utc)
+    flags = db.execute(
+        text(r"""
+            WITH runs AS NOT MATERIALIZED (
+                SELECT id, received_at, status, input, output, rationale, expected_calls
+                FROM governance_agent_traces
+                WHERE system_id = :sid AND received_at >= :start AND received_at < :now
+            ), recent AS NOT MATERIALIZED (
+                SELECT * FROM runs WHERE received_at >= :week
+            ), tools AS NOT MATERIALIZED (
+                SELECT t.received_at FROM runs t JOIN governance_agent_trace_steps s ON s.trace_pk = t.id
+                WHERE s.kind = 'tool' AND s.name <> ''
+            )
+            SELECT
+                EXISTS (SELECT 1 FROM tools WHERE received_at >= :week) AS calls,
+                EXISTS (SELECT 1 FROM tools WHERE received_at < :week) AS prior_calls,
+                EXISTS (SELECT 1 FROM recent WHERE input <> '""') AS prompts,
+                EXISTS (SELECT 1 FROM runs WHERE received_at < :week AND input <> '""') AS prior_prompts,
+                EXISTS (SELECT 1 FROM recent WHERE status <> 'running' AND expected_calls IS NOT NULL) AS expected,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id FROM recent WHERE status = 'ok' AND output IS NOT NULL
+                        ORDER BY received_at DESC LIMIT :grounded
+                    ) t JOIN governance_agent_trace_steps s ON s.trace_pk = t.id
+                    WHERE s.kind IN ('retrieval', 'tool') AND s.output IS NOT NULL
+                ) AS grounded,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id, input, output, rationale FROM recent WHERE status = 'ok' AND input IS NOT NULL
+                        ORDER BY received_at DESC LIMIT :explained
+                    ) t LEFT JOIN LATERAL (
+                        SELECT output, rationale FROM governance_agent_trace_steps
+                        WHERE trace_pk = t.id AND kind = 'decision' ORDER BY seq DESC LIMIT 1
+                    ) d ON true
+                    WHERE t.input <> '' AND (d.output <> '' OR t.output <> '') AND (d.rationale <> '' OR t.rationale <> '')
+                ) AS explained,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id, input, output, rationale FROM recent ORDER BY received_at DESC, id LIMIT :context_runs
+                    ) t WHERE t.input !~ :blank OR t.output !~ :blank OR t.rationale ~ '\S' OR EXISTS (
+                        SELECT 1 FROM governance_agent_trace_steps s WHERE s.trace_pk = t.id
+                        AND (s.input !~ :blank OR s.output !~ :blank OR s.rationale ~ '\S' OR s.error ~ '\S')
+                    )
+                ) AS has_text
+        """),
+        {
+            "sid": system_id, "start": (now - WEEK - BASELINE).isoformat(), "week": (now - WEEK).isoformat(),
+            "now": now.isoformat(), "grounded": MAX_GROUNDED * 3, "explained": min(explain.RUNS.default, MAX_EXPLAINED) * 5,
+            "context_runs": MAX_CONTEXT_RUNS,
+            "blank": r'^"(\s|\\[tnrf])*"$',  # JSON strings containing only whitespace
+        },
+    ).one()
+    calls = None if flags.calls else "Send a live run with a named tool call."
+    prompts = None if flags.prompts else "Send a live run with a prompt."
+    return {
+        "EV-MON-02": calls or (None if flags.prior_calls else "Keep sending tool calls for more than a week to build a baseline."),
+        "EV-TST-03": None if flags.grounded else "Send a completed run with an answer and a retrieval or tool output.",
+        "EV-OVS-04": None if flags.explained else "Send a completed run with an input, a decision and its reason.",
+        "EV-DAT-01": prompts or (None if flags.prior_prompts else "Upload reference prompts or collect live prompts for more than a week."),
+        "EV-AGT-02": calls,
+        "EV-TST-06": None if flags.expected else "Send a finished run with expected tool calls.",
+        "EV-MON-05": calls,
+        "EV-SEC-16": None if flags.has_text else "Send a live run with input, output, a reason or an error message.",
+    }
+
+
 def read_live_runs(db: Session, evaluation_id: str, system_id: str, params: Dict[str, Any], uploaded=frozenset()):
     """The evaluation's files from the system's live runs, the names the run lists them under, and whether a zero-tolerance
     check read only part of the week (its pass then proves nothing).

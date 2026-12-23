@@ -1,13 +1,13 @@
-import { css, text, tour } from '../capture/tour'
+import { role, tour } from '../capture/tour'
 
 export default tour({
   page: 'app/testing/evaluations',
-  title: 'Find a runnable check and read its results',
+  title: 'Trace a fairness result to its evidence',
   steps: [
-    { goto: '/evaluations', say: 'The catalogue lists every evaluation, grouped by pillar. The counts under the title say how many can run today.' },
-    { point: text('Runnable'), say: 'The list starts on runnable evaluations only. Those are the ones with an engine behind them.' },
-    { click: text('Not built yet'), say: 'Switch the engine filter to see the entries that are listed but have no engine yet.' },
-    { click: css('.fm-ev-name button', 0), say: 'Click an evaluation name to open its panel with the metric, threshold and results by system.' },
-    { point: text('Results by system'), say: 'Each system shows its latest result and the evidence it came from.' },
+    { goto: '/evaluations', say: 'Start with all systems to compare results. Choose one system to see which checks are ready and what the others need.' },
+    { point: role('radio', 'Installed'), say: 'Use Installed to show checks from packs your organisation has installed.' },
+    { click: role('radio', 'Derived'), say: 'Derived checks read evidence already on file. To change a result, record a new measurement at its source.' },
+    { click: role('button', /Selection-rate parity/i), say: 'Open selection-rate parity to see how the check compares groups and what threshold it uses.' },
+    { point: role('heading', 'Results by system'), say: 'For each system with a result, follow its dated evidence link to the original fairness test.' },
   ],
 })

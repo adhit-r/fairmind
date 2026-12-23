@@ -493,14 +493,23 @@ def _evaluation_json(ev, installed: set, res: dict) -> dict:
     }
 
 
-def _for_system(db: Session, org_id: str, system_id: Optional[str]):
-    """With ?system=, a function adding fit and ways to an evaluation's json; else one that leaves it as it is."""
-    if not system_id:
-        return lambda ev_id, out: out
+def _evaluation_view(db: Session, m: OrgMembership, system_id: Optional[str], evaluation_id: Optional[str] = None):
+    """Validate the system first, then share one snapshot of prerequisites and results across the catalogue."""
     from api.routes.evaluation_runs import fit_and_ways, system_setup  # evaluation_runs imports this module
 
-    setup = system_setup(db, org_id, system_id)
-    return lambda ev_id, out: {**out, **fit_and_ways(ev_id, setup)}
+    setup = system_setup(db, m, system_id, evaluation_id) if system_id else None
+    installed = set(_installed_ids(db, m.org_id))
+    results = evaluation_results.results(db, m.org_id, system_id)
+    if setup:
+        setup["recorded"] = {ev for ev, res in results.items() if res["systems"]}
+
+    def render(ev):
+        row = _evaluation_json(ev, installed, results)
+        if setup:
+            row.update(fit_and_ways(ev.id, setup))
+        return row
+
+    return render
 
 
 @router.get("/evaluations")
@@ -512,12 +521,10 @@ def list_evaluations(
     m: OrgMembership = Depends(_member),
     db: Session = Depends(get_db),
 ):
-    installed = set(_installed_ids(db, m.org_id))
-    add = _for_system(db, m.org_id, system)
-    res = evaluation_results.results(db, m.org_id, system)
+    render = _evaluation_view(db, m, system)
     needle = q.strip().lower() if q else ""
     return [
-        add(ev.id, _evaluation_json(ev, installed, res))
+        render(ev)
         for ev in EVALUATIONS.values()
         if (not pillar or ev.pillar == pillar.upper())
         and (not engine or ev.engine == engine)
@@ -532,9 +539,8 @@ def get_evaluation(
     ev = EVALUATIONS.get(evaluation_id)
     if not ev:
         raise HTTPException(status_code=404, detail="Evaluation not found")
-    add = _for_system(db, m.org_id, system)
-    out = _evaluation_json(ev, set(_installed_ids(db, m.org_id)), evaluation_results.results(db, m.org_id, system))
-    return add(ev.id, out)
+    render = _evaluation_view(db, m, system, evaluation_id)
+    return render(ev)
 
 
 @router.get("/library/{pack_id}")

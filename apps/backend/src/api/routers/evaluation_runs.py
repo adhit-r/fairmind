@@ -52,7 +52,7 @@ from sqlalchemy.orm import Session
 from api.routes.ai_governance import CLOSED_RISK_STATUSES, _load_json_value, _risk_score, _utc_now_iso
 from api.routes import llm, platform_connections
 from api.routes.agent_traces import (LIVE_RUNS, TRACE_ENGINES, TRACE_READERS, TRACE_UPLOADS, Insufficient, has_runs_this_week,
-                                     read_live_runs, save_explanations)
+                                     read_live_runs, save_explanations, trace_readiness)
 from api.routes.packs import AGENT_SCHEMA, AGENT_SYSTEM, _ai_row, _manager, _member, _require_org_system, _stored_connection
 from api.routes.pack_catalogue import EVALUATIONS, VERSION as CATALOGUE_VERSION
 from api.routes.system_targets import MAX_ANSWER_BYTES, TIMEOUT_S, Target, TargetError, ask, runner_command, stored_target
@@ -65,6 +65,9 @@ from src.application.services.eval_engines.behaviour import GEN_SYSTEM, CallErro
 from src.application.services.eval_engines.platform import load_export
 from src.application.services.eval_engines.stored import READERS as STORED_READERS
 from src.application.services.governance_assurance_service import CATALOGUE_RUN_SCHEMA, GovernanceAssuranceService, OrgMembership
+from src.application.services import evaluation_results
+from src.application.services.eval_engines.suites import SECTORS
+from src.application.services.evaluation_readiness import readiness
 from src.application.services.system_kinds import fit, system_kind
 
 logger = logging.getLogger(__name__)
@@ -197,23 +200,70 @@ _RUN_COLS = (
 )
 
 
-def system_setup(db: Session, org_id: str, system_id: str) -> Dict[str, Any]:
+def _judge_status(db: Session, org_id: str) -> str:
+    row = _ai_row(db, org_id)
+    if not row:
+        return "missing"
+    if not row["enabled"]:
+        return "disabled"
+    # Configuration only. Resolving a custom endpoint belongs to testing and running, never catalogue reads.
+    provider = llm.BY_ID.get(row["provider"])
+    if not provider:
+        return "unreadable"
+    if provider.kind == "cli":  # server-selected provider has no persisted connection test
+        return "server"
+    if not (row["model"] or provider.default_model).strip():
+        return "incomplete"  # a successful model listing does not mean a model answered
+    if (provider.key == "required" or row["api_key_enc"]) and not llm.decrypt(row["api_key_enc"]):
+        return "unreadable"
+    fields = json.loads(row["fields_json"] or "{}")
+    if not all(fields.get(name) for name in provider.needs):
+        return "unreadable"
+    if row["tested_ok"] is None:
+        return "untested"
+    return "tested" if row["tested_ok"] else "failed"
+
+
+def system_setup(db: Session, m: OrgMembership, system_id: str, evaluation_id: Optional[str] = None) -> Dict[str, Any]:
     """The system's kind and which ways of running it are set up; 404 for a system outside the organisation."""
+    org_id = m.org_id
     row = db.execute(text("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": system_id}).fetchone()
     if not row or str(row[0]) != org_id:
         raise HTTPException(status_code=404, detail="AI system not found")
-    target = db.execute(text("SELECT fields_json FROM governance_ai_system_targets WHERE system_id = :id"), {"id": system_id}).first()
+    target = None
+    target_issue = platform_issue = None
+    try:
+        target = stored_target(db, org_id, system_id)
+    except HTTPException as exc:
+        target_issue = f"{exc.detail}."
+    if target and target.via_runner:
+        target_issue = "Use your private runner or connect the system directly."
+    elif target and db.scalar(text("SELECT tested_ok FROM governance_ai_system_targets WHERE system_id = :id"), {"id": system_id}) is False:
+        target_issue = "Retest the failed system connection."
+    try:
+        platform_connections.stored_key(db, org_id, PLATFORM)
+    except HTTPException as exc:
+        platform_issue = f"{exc.detail}."
+    else:
+        if db.scalar(text("SELECT tested_ok FROM org_platform_connections WHERE org_id = :org AND platform = :p"),
+                     {"org": org_id, "p": PLATFORM}) is False:
+            platform_issue = "Retest the failed platform connection."
+    recent = (evaluation_id is None or evaluation_id in TRACE_READERS) and has_runs_this_week(db, system_id)
     return {
         "kind": system_kind(db, system_id),
+        "can_run": GovernanceAssuranceService.may_mutate(m),
+        "judge": _judge_status(db, org_id),
         "calls_system": target is not None,
-        # the runner inside the customer's network calls the system; a run started here cannot (stored_target, Target.via_runner)
-        "via_runner": target is not None and json.loads(target[0] or "{}").get("via") == "runner",
-        "live_runs": has_runs_this_week(db, system_id),
-        "platform": db.execute(
-            text("SELECT 1 FROM org_platform_connections WHERE org_id = :org AND platform = :p"), {"org": org_id, "p": PLATFORM}
-        ).first() is not None,
+        "via_runner": bool(target and target.via_runner),
+        "has_prompt": bool(target and target.system_prompt),
+        "has_purpose": bool(target and target.intended_use),
+        "target_issue": target_issue,
+        "live_runs": recent,
+        "traces": trace_readiness(db, system_id) if recent else {},
+        "platform": platform_issue is None,
+        "platform_issue": platform_issue,
         # the evaluations whose inputs FairMind already holds for this system
-        "fairmind_data": frozenset(ev for ev, r in STORED_READERS.items() if r.exists(db, org_id, system_id)),
+        "fairmind_data": frozenset(ev for ev, r in STORED_READERS.items() if evaluation_id in (None, ev) and r.exists(db, org_id, system_id)),
     }
 
 
@@ -222,16 +272,28 @@ REPLAY_VIA_RUNNER = "This system is called by your runner inside your network, a
 
 def fit_and_ways(evaluation_id: str, setup: Dict[str, Any]) -> Dict[str, Any]:
     """Whether the evaluation fits the system's kind, and each way FairMind can run it with whether that way is ready."""
-    engines = [e for e in (REGISTRY.get(evaluation_id), ALTERNATES.get(evaluation_id)) if e]
-    has = {
-        "calls_system": any(e.live == "target" for e in engines),
-        "live_runs": evaluation_id in TRACE_READERS,
-        "platform": any(e.platform for e in engines),
-        "fairmind_data": evaluation_id in STORED_READERS,
-        "files": any(e.slots and not e.live for e in engines),  # a live engine's slots are optional extra probes
-    }
+    kind_fit = fit(EVALUATIONS[evaluation_id].appliesTo, setup["kind"])
+    engine = REGISTRY.get(evaluation_id)
+    if not engine:
+        out = {"fit": kind_fit, "ways": []}
+        if evaluation_id in evaluation_results.RULES:
+            out.update(readiness(kind_fit, {}, setup))
+        return out
+    # Mirror create_run: a trace may have its own replay engine, and live mode may be an alternate.
+    methods = {}
+    live = ALTERNATES.get(evaluation_id, engine)
+    if live.live == "target":
+        methods["calls_system"] = live
+    if evaluation_id in TRACE_READERS:
+        methods["live_runs"] = TRACE_ENGINES.get(evaluation_id, engine)
+    if engine.platform:
+        methods["platform"] = engine
+    if evaluation_id in STORED_READERS:
+        methods["fairmind_data"] = engine
+    if engine.slots and not engine.live:
+        methods["files"] = engine
     ready = {**setup, "fairmind_data": evaluation_id in setup.get("fairmind_data", ())}
-    ways = [{"way": w, "ready": ready.get(w, True)} for w, ok in has.items() if ok]
+    ways = [{"way": way, "ready": ready.get(way, True)} for way in methods]
     # an engine of its own for live runs replays them on the system's connection, so it needs a connection FairMind calls itself
     for way in ways:
         if way["way"] == "live_runs" and evaluation_id in TRACE_ENGINES:
@@ -239,7 +301,9 @@ def fit_and_ways(evaluation_id: str, setup: Dict[str, Any]) -> Dict[str, Any]:
                 way.update(ready=False, reason=REPLAY_VIA_RUNNER)
             elif not setup["calls_system"]:
                 way["ready"] = False
-    return {"fit": fit(EVALUATIONS[evaluation_id].appliesTo, setup["kind"]), "ways": ways}
+    # Parameter-only and FairMind agent checks use the default form without a source selector.
+    preflight = readiness(kind_fit, methods or {"files": engine}, {**setup, "replay": evaluation_id in TRACE_ENGINES})
+    return {"fit": kind_fit, "ways": ways, **preflight}
 
 
 @router.get("/evaluations/{evaluation_id}/engine")
@@ -251,7 +315,9 @@ def get_engine(evaluation_id: str, system: Optional[str] = Query(default=None, m
            # files a person may add to a run on live runs, with help for the form
            "liveRunsUploads": [{"name": n, "help": h} for n, h in TRACE_UPLOADS.get(evaluation_id, {}).items()]}
     if system:
-        setup = system_setup(db, m.org_id, system)
+        setup = system_setup(db, m, system, evaluation_id)
+        if evaluation_id in SECTORS:
+            setup["recorded"] = {ev for ev, res in evaluation_results.results(db, m.org_id, system).items() if res["systems"]}
         out.update({"kind": setup["kind"], **fit_and_ways(evaluation_id, setup)})
     return out
 
