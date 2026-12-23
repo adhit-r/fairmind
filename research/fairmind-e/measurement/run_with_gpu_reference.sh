@@ -18,7 +18,7 @@ export UV_NO_SYNC=1
 command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found: this needs a GPU machine" >&2; exit 1; }
 nvidia-smi --query-gpu=name,driver_version,power.limit --format=csv,noheader
 
-nvidia-smi --query-gpu=timestamp,power.draw --format=csv,noheader,nounits -lms 200 > "${POWER_LOG}" &
+nvidia-smi --query-gpu=timestamp,index,power.draw --format=csv,noheader,nounits -lms 200 > "${POWER_LOG}" &
 SAMPLER=$!
 trap 'kill "${SAMPLER}" 2>/dev/null || true' EXIT
 sleep 3
