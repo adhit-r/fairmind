@@ -1586,15 +1586,16 @@ test('does not show another request’s history or seals while its own history l
   })
   await page.goto('/decisions')
   await page.getByRole('radio', { name: /Rejected 1/ }).click()
+  // Both requests have the same system name. Wait for the selected filter's row.
   const row = page.getByRole('button', { name: /Claims Review Agent/ })
-  await row.click()
+  await row.filter({ hasText: 'Rejected' }).click()
   const drawer = page.getByRole('dialog', { name: /Decision for/ })
   await expect(drawer).toContainText('Earlier review')
   await expect(drawer).toContainText('abc123')
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
   await page.getByRole('radio', { name: /Pending 1/ }).click()
-  await row.click()
+  await row.filter({ hasText: 'Pending' }).click()
   try {
     await expect(drawer).toContainText('Pending')
     await expect(drawer).not.toContainText('Earlier review')
