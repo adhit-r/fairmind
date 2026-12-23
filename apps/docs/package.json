@@ -14,16 +14,16 @@
   "dependencies": {
     "fumadocs-mdx": "^12.0.3",
     "fumadocs-ui": "^15.8.5",
-    "next": "^15.5.29",
+    "next": "^15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "playwright-core": "^1.65.2",
-    "tsx": "^4.23.15",
+    "playwright-core": "^1.66.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.3"
   },
   "overrides": {
