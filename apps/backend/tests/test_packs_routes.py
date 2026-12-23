@@ -1,5 +1,6 @@
 """Tests for agentic pack routes, on a fresh PostgreSQL database with real organizations and members."""
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -8,9 +9,11 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Boolean, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
@@ -140,7 +143,7 @@ def _start(client, workflow=WORKFLOW, **body):
 
 
 def _submit(client, run, **body):
-    body = {"summary": "Reviewed and recorded", **body}
+    body = {"summary": "Reviewed and recorded", "expected_event_seq": run["events"][-1]["seq"], **body}
     response = client.post(f"{PACKS}/runs/{run['id']}/steps/{run['currentStep']}/output", json=body)
     assert response.status_code == 200, response.text
     return response.json()
@@ -154,7 +157,10 @@ def _to_gate(client, workflow=WORKFLOW):
 
 
 def _decide(client, run, decision, notes=""):
-    response = client.post(f"{PACKS}/runs/{run['id']}/decision", json={"decision": decision, "notes": notes})
+    response = client.post(
+        f"{PACKS}/runs/{run['id']}/decision",
+        json={"decision": decision, "notes": notes, "approval_request_id": run["approvalRequestId"]},
+    )
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -377,6 +383,200 @@ def test_reject_files_evidence_and_completes(tmp_database):
     run = _decide(client, _to_gate(client), "reject", "no")
     assert run["status"] == "done" and run["approval"]["status"] == "rejected"
     assert ("step.completed", "record") not in _kinds(run)
+
+
+def test_run_detail_allows_readers_but_excludes_an_overlapping_claim(tmp_database):
+    from api.routes import packs
+
+    _, client = _installed_org(tmp_database)
+    gate = _to_gate(client)
+    # Try to claim the same row from another connection without blocking the test.
+    statement = text("SELECT id FROM workflow_runs WHERE id = :id FOR UPDATE SKIP LOCKED")
+    params = {"id": gate["id"]}
+    with sessionmaker(bind=tmp_database)() as reader, tmp_database.begin() as writer:
+        assert packs._run_json(reader, gate["id"]) == gate
+        assert client.get(f"{PACKS}/runs/{gate['id']}").json() == gate
+        assert writer.execute(statement, params).first() is None
+        reader.rollback()
+        assert writer.execute(statement, params).scalar() == gate["id"]
+
+
+@pytest.mark.parametrize("action", ["read", "stale_output"])
+def test_run_lock_released_before_session_cleanup(tmp_database, monkeypatch, action):
+    _, client = _installed_org(tmp_database)
+    run = _start(client)
+    url = f"{PACKS}/runs/{run['id']}"
+    with sessionmaker(bind=tmp_database)() as db, tmp_database.begin() as writer:
+        # Keep the request's session open to check the lock before dependency teardown.
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+        if action == "read":
+            assert client.get(url).json() == run
+        else:
+            stale = {"summary": "Obsolete", "expected_event_seq": run["events"][-1]["seq"] - 1}
+            assert client.post(f"{url}/steps/collect/output", json=stale).status_code == 409
+        statement = text("SELECT status FROM workflow_runs WHERE id = :id FOR UPDATE SKIP LOCKED")
+        assert writer.execute(statement, {"id": run["id"]}).scalar() == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_agent_waiting_for_run_detail_does_not_block_the_event_loop(tmp_database, monkeypatch):
+    from api.routes import packs
+
+    _, client = _installed_org(tmp_database)
+    run = _start(client)
+    url = f"{PACKS}/runs/{run['id']}"
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), Event()
+    run_json, claim = packs._run_json, packs._claim
+
+    def hold_reader(db, run_id):
+        snapshot = run_json(db, run_id)
+        if not release.is_set():
+            loop.call_soon_threadsafe(reading.set)
+            assert release.wait(timeout=5)
+        return snapshot
+
+    def claim_while_reading(db, *args, **kwargs):
+        # If the UPDATE blocks this loop, the reader cannot release its shared lock.
+        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        loop.call_soon_threadsafe(release.set)
+        return claim(db, *args, **kwargs)
+
+    monkeypatch.setattr(packs, "_run_json", hold_reader)
+    monkeypatch.setattr(packs, "_claim", claim_while_reading)
+    async with AsyncClient(
+        transport=ASGITransport(app, raise_app_exceptions=False),
+        base_url=str(client.base_url),
+        headers=dict(client.headers),
+        params=dict(client.params),
+    ) as api:
+        reader = asyncio.create_task(api.get(url))
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        response = await api.post(f"{url}/steps/collect/agent")
+        assert (await reader).json() == run
+        assert response.status_code == 200, response.text
+        assert _completed(response.json(), "collect")["source"] == "agent"
+
+
+def test_first_visit_allows_legacy_clients_but_never_an_incorrect_pin(tmp_database):
+    _, client = _installed_org(tmp_database)
+    run = _start(client)
+    url = f"{PACKS}/runs/{run['id']}"
+    wrong = {"expected_event_seq": run["events"][-1]["seq"] - 1}
+    assert client.post(f"{url}/steps/collect/draft", json=wrong).status_code == 409
+    stale = client.post(f"{url}/steps/collect/output", json={"summary": "Stale", **wrong})
+    assert stale.status_code == 409 and client.get(url).json() == run
+    while run["waitingFor"] == "input":
+        run = client.post(f"{url}/steps/{run['currentStep']}/output", json={"summary": "Recorded"}).json()
+    stale = client.post(f"{url}/decision", json={"decision": "reject", "approval_request_id": "different"})
+    assert stale.status_code == 409 and client.get(url).json() == run
+    assert client.post(f"{url}/decision", json={"decision": "approve"}).status_code == 200
+
+
+def test_decision_cannot_approve_a_replacement_gate_at_the_same_step(tmp_database):
+    org_id, author = _installed_org(tmp_database)
+    reviewer = _client(tmp_database, org_id)
+    original = _to_gate(author)
+    changed = _decide(reviewer, original, "request_changes")
+    replacement = _submit(author, changed, summary="Revised scope")
+    assert original["currentStep"] == replacement["currentStep"] == ASK_STEP
+    assert original["approvalRequestId"] != replacement["approvalRequestId"]
+    url = f"{PACKS}/runs/{original['id']}"
+    for pin in ({"approval_request_id": original["approvalRequestId"]}, {}):
+        response = reviewer.post(f"{url}/decision", json={"decision": "approve", **pin})
+        assert response.status_code == 409
+        assert reviewer.get(url).json() == replacement
+    waiting = reviewer.get(f"{PACKS}/runs?status=waiting").json()
+    assert waiting[0]["approvalRequestId"] == replacement["approvalRequestId"]
+    approved = _decide(reviewer, replacement, "approve")
+    assert approved["approval"]["status"] == "approved" and approved["chainValid"]
+    decided = [e["payload"]["approvalRequestId"] for e in approved["events"] if e["kind"] == "gate.decided"]
+    assert decided == [original["approvalRequestId"], replacement["approvalRequestId"]]
+
+
+def test_gate_replaced_between_validation_and_claim_cannot_be_decided(tmp_database, monkeypatch):
+    from api.routes import packs
+
+    org_id, client = _installed_org(tmp_database)
+    other = _client(tmp_database, org_id)
+    original = _to_gate(client)
+    claim = packs._claim
+    replacement = None
+
+    def replace_gate_then_claim(*args, **kwargs):
+        nonlocal replacement
+        monkeypatch.setattr(packs, "_claim", claim)
+        replacement = _submit(other, _decide(other, original, "request_changes"))
+        claim(*args, **kwargs)
+
+    monkeypatch.setattr(packs, "_claim", replace_gate_then_claim)
+    url = f"{PACKS}/runs/{original['id']}"
+    response = client.post(f"{url}/decision", json={"decision": "approve", "approval_request_id": original["approvalRequestId"]})
+    assert response.status_code == 409
+    assert client.get(url).json() == replacement
+
+
+def test_old_step_output_cannot_advance_a_new_revision_of_the_same_step(tmp_database):
+    _, client = _installed_org(tmp_database)
+    first = _decide(client, _to_gate(client), "request_changes")
+    second = _decide(client, _submit(client, first), "request_changes")
+    assert first["currentStep"] == second["currentStep"] == "revise"
+    url = f"{PACKS}/runs/{first['id']}"
+    step = f"{url}/steps/revise"
+    for pin in ({"expected_event_seq": first["events"][-1]["seq"]}, {}):
+        response = client.post(f"{step}/output", json={"summary": "Stale", **pin})
+        assert response.status_code == 409
+        assert client.post(f"{step}/draft", json=pin).status_code == 409
+        assert client.get(url).json() == second
+    draft = client.post(f"{step}/draft", json={"expected_event_seq": second["events"][-1]["seq"]})
+    assert draft.status_code == 200 and draft.json()["summary"]
+    assert client.get(url).json() == second
+    review = _submit(client, second, summary="Current revision")
+    assert review["currentStep"] == ASK_STEP and review["chainValid"]
+    assert _completed(review, "revise")["summary"] == "Current revision"
+
+
+def test_revision_draft_only_uses_the_latest_request_for_changes(tmp_database):
+    _, client = _installed_org(tmp_database)
+    gate = _to_gate(client)
+    url = f"{PACKS}/runs/{gate['id']}/steps/revise/draft"
+    for notes in ("Tighten the retention period", "", "   "):
+        revision = _decide(client, gate, "request_changes", notes)
+        draft = client.post(url, json={"expected_event_seq": revision["events"][-1]["seq"]})
+        assert draft.status_code == 200
+        summary = draft.json()["summary"]
+        if notes.strip():
+            assert f"Changes asked: {notes}" in summary
+        else:
+            assert "Changes asked:" not in summary
+        gate = _submit(client, revision)
+
+
+@pytest.mark.parametrize("endpoint", ["draft", "agent"])
+def test_model_response_cannot_cross_a_revision_while_it_is_generated(tmp_database, monkeypatch, endpoint):
+    from api.routes import llm
+
+    org_id, client = _installed_org(tmp_database)
+    other = _client(tmp_database, org_id)
+    first = _decide(client, _to_gate(client), "request_changes")
+    assert _save_provider(client).status_code == 200
+    replacement = None
+
+    async def answer(conn, system, user, schema):
+        nonlocal replacement
+        # The model runs outside the transaction. Another tab can finish this step
+        # and request more changes before the model answers.
+        replacement = _decide(other, _submit(other, first), "request_changes")
+        return {"summary": "Outdated response", "route": "", "confidence": "high"}, {
+            "model": conn.model, "latencyMs": 12, "usage": {},
+        }
+
+    monkeypatch.setattr(llm, "complete", answer)
+    url = f"{PACKS}/runs/{first['id']}"
+    response = client.post(f"{url}/steps/revise/{endpoint}")
+    assert response.status_code == 409
+    assert replacement["currentStep"] == "revise"
+    assert client.get(url).json() == replacement
 
 
 def test_changes_loop_through_revise_then_escalate_after_three_rounds(tmp_database):
@@ -650,6 +850,11 @@ def test_system_journey_returns_only_its_own_workflow_run(tmp_database):
     assert latest(second) is None
     second_run = _start(client, system_id=second)
     org_run = _start(client)
+    waiting = client.get(f"{PACKS}/runs?status=waiting").json()
+    assert {row["id"]: row["systemId"] for row in waiting} == {
+        first_run["id"]: first, second_run["id"]: second, org_run["id"]: None,
+    }
+    assert latest(first)["systemId"] == first
     assert latest(first)["id"] == first_run["id"]
     assert latest(second)["id"] == second_run["id"]
     assert latest()["id"] == org_run["id"]

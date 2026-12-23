@@ -44,6 +44,8 @@ export type EngineStatus = 'Engine exists' | 'Partial' | 'Not found'
 
 export interface RunSummary {
   id: string
+  systemId: string | null
+  approvalRequestId: string | null
   workflowId: string
   workflowName: string
   status: RunStatus
@@ -296,8 +298,6 @@ export const versionName = (label: string) => (label.startsWith('org-') ? `Versi
 export interface Run extends RunSummary {
   /** The steps of the version this run follows, which may differ from the workflow's current ones. */
   steps: Step[]
-  systemId: string | null
-  approvalRequestId: string | null
   approval: { status: string; decisionNotes: string | null } | null
   /** Who recorded the step output now up for approval; deciding on your own proposal is allowed but recorded. */
   proposalBy: string | null
@@ -770,7 +770,18 @@ export const useEngineRun = (runId: string | undefined, evaluationId: string, sy
     ? `${API_ENDPOINTS.packs.evaluationRun(runId)}?${new URLSearchParams({ system_id: systemId, evaluation_id: evaluationId })}`
     : null)
 
+/** A step may be current again after it was completed in a previous round. */
+export function workflowStepStatus(run: Run) {
+  const completed = new Set(run.events.filter(e => e.kind === 'step.completed').map(e => e.stepId))
+  return (id: string): 'current' | 'done' | 'next' =>
+    run.currentStep === id ? 'current' : completed.has(id) ? 'done' : 'next'
+}
+
+export type WorkflowApproval = { runId: string; requestId: string }
+export type WorkflowInput = { runId: string; stepId: string; eventSeq: number }
+
 export interface MutationResult<T> {
+  status?: number
   data: T | null
   error: string | null
 }
@@ -779,7 +790,7 @@ async function mutate<T>(call: () => Promise<ApiResponse<T>>): Promise<MutationR
   try {
     const res = await call()
     if (res.success && res.data !== undefined) return { data: res.data, error: null }
-    return { data: null, error: res.error || res.message || 'Request failed' }
+    return { data: null, status: res.apiError?.status, error: res.error || res.message || 'Request failed' }
   } catch (e) {
     return { data: null, error: e instanceof Error ? e.message : 'Request failed' }
   }
@@ -799,18 +810,26 @@ export function usePackActions() {
       installFramework: (frameworkKey: string) => send<{ installed: string[] }>(API_ENDPOINTS.packs.installFramework(frameworkKey), (p) => apiClient.post(p)),
       startRun: (workflowId: string, systemId?: string) =>
         send<Run>(API_ENDPOINTS.packs.startRun(workflowId), (p) => apiClient.post(p, systemId ? { system_id: systemId } : {})),
-      decideRun: (runId: string, decision: Decision, notes?: string) =>
-        send<Run>(API_ENDPOINTS.packs.decision(runId), (p) => apiClient.post(p, { decision, ...(notes ? { notes } : {}) })),
+      decideRun: ({ runId, requestId }: WorkflowApproval, decision: Decision, notes?: string) =>
+        send<Run>(API_ENDPOINTS.packs.decision(runId), (p) => apiClient.post(p, { approval_request_id: requestId, decision, ...(notes ? { notes } : {}) }, { enableRetry: false })),
       createDraft: (workflowId: string) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.post(p)),
       saveDraft: (workflowId: string, steps: Step[]) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.put(p, { steps })),
       discardDraft: (workflowId: string) => send<{ discarded: number }>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.delete(p)),
       publishDraft: (workflowId: string) => send<Workflow>(API_ENDPOINTS.packs.publishDraft(workflowId), (p) => apiClient.post(p)),
-      draftStep: (runId: string, stepId: string) =>
+      // A draft 409 can also mean that the provider is unavailable. Allow manual input
+      // only after confirming the same visit to the same step is still waiting.
+      isCurrentInput: async ({ runId, stepId, eventSeq }: WorkflowInput) => {
+        const { data } = await send<Run>(API_ENDPOINTS.packs.run(runId), (p) => apiClient.get(p, { cache: 'no-store' }))
+        const head = data?.events?.at(-1)
+        return data?.id === runId && data.chainValid && data.status === 'waiting' && data.waitingFor === 'input' &&
+          data.currentStep === stepId && head?.kind === 'step.started' && head.stepId === stepId && head.seq === eventSeq
+      },
+      draftStep: ({ runId, stepId, eventSeq }: WorkflowInput) =>
         send<{ summary: string; route: string | null; mode: 'llm' | 'rules'; model?: string }>(
-          API_ENDPOINTS.packs.stepDraft(runId, stepId), (p) => apiClient.post(p, {}, { timeout: 90_000, enableRetry: false }),
+          API_ENDPOINTS.packs.stepDraft(runId, stepId), (p) => apiClient.post(p, { expected_event_seq: eventSeq }, { timeout: 90_000, enableRetry: false }),
         ),
-      submitStepOutput: (runId: string, stepId: string, summary: string, route?: string, details?: { draft_mode?: 'llm' | 'rules'; external_completed?: boolean; external_reference?: string }) =>
-        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { summary, ...(route ? { route } : {}), ...details }, { enableRetry: false })),
+      submitStepOutput: ({ runId, stepId, eventSeq }: WorkflowInput, summary: string, route?: string, details?: { draft_mode?: 'llm' | 'rules'; external_completed?: boolean; external_reference?: string }) =>
+        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { expected_event_seq: eventSeq, summary, ...(route ? { route } : {}), ...details }, { enableRetry: false })),
       runEvaluation: (evaluationId: string, form: FormData) =>
         send<EngineRun | { job: EvaluationJob }>(API_ENDPOINTS.packs.evaluationRuns(evaluationId), (p) => apiClient.post(p, form)),
       getJob: (jobId: string) => send<EvaluationJob>(API_ENDPOINTS.packs.evaluationJob(jobId), (p) => apiClient.get(p)),
@@ -826,7 +845,8 @@ export function usePackActions() {
       // A cold endpoint can take a while; the server waits 60s for it (system_targets.TIMEOUT_S), past the client's 10s default.
       testTarget: (systemId: string) =>
         send<{ ok: boolean; message: string; answer: string; latencyMs: number | null }>(API_ENDPOINTS.packs.systemTargetTest(systemId), (p) => apiClient.post(p, undefined, { timeout: 75_000 })),
-      runAgent: (runId: string, stepId: string) => send<Run>(API_ENDPOINTS.packs.agentStep(runId, stepId), (p) => apiClient.post(p)),
+      runAgent: ({ runId, stepId, eventSeq }: WorkflowInput) =>
+        send<Run>(API_ENDPOINTS.packs.agentStep(runId, stepId), (p) => apiClient.post(p, { expected_event_seq: eventSeq }, { enableRetry: false })),
       // The model can take a while; the server gives it 75s (llm.TIMEOUT_S), the client's 10s default would cut it off.
       ask: (question: string) => send<AskAnswer>(API_ENDPOINTS.packs.ask, (p) => apiClient.post(p, { question }, { timeout: 90_000 })),
       pinBoard: (question: string, board: string) => send<SavedBoard>(API_ENDPOINTS.packs.boards, (p) => apiClient.post(p, { question, board })),

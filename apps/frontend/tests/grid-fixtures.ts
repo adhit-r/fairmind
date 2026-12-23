@@ -1,6 +1,10 @@
 import type { Page, Route } from '@playwright/test'
 
 // Network fixtures for the grid specs: the browser's API calls are answered here, nothing reaches a database.
+export function workflowEvent(seq: number, kind: string, stepId: string | null, payload: Record<string, unknown> = {}) {
+  return { seq, kind, stepId, payload, createdAt: '2026-10-01T08:00:00Z', hash: String(seq).repeat(64), prevHash: seq > 1 ? String(seq - 1).repeat(64) : null }
+}
+
 const FW = 'ISO42001'
 const confirmed = {
   rulesVersion: '1', answers: {}, suggestedTier: 'high', tier: 'high', tierRules: [], suggestedFrameworks: [FW],

@@ -37,13 +37,13 @@ export interface Item {
   who: string
   href?: string
   release?: ReleaseReview
+  workflow?: { runId: string; requestId: string | null }
   /** What the primary button does; absent when the row is a link only. */
   cta?: string
-  /** True when the action needs the side panel (notes and a choice). */
-  panel?: boolean
 }
 
 interface NeedsYou {
+  waiting: ReturnType<typeof useWaitingRuns>
   refreshRegister: () => void
   approvals: ReturnType<typeof useApprovalRequests>
   pendingBySystem: ReadonlyMap<string, string>
@@ -136,7 +136,16 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     }
     for (const run of itemsFrom('Workflow runs', waiting.data, waiting.error, waiting.loading)) {
       const approval = run.waitingFor === 'approval'
-      out.push({ id: `run:${run.id}`, kind: 'run', title: run.workflowName, detail: approval ? `Waiting for a decision at ${run.currentStep ?? 'a gate'}.` : `Waiting for your input at ${run.currentStep ?? 'a step'}.`, who: 'Workflow run', href: `/runs?run=${encodeURIComponent(run.id)}`, cta: approval ? 'Decide' : 'Open run', panel: approval })
+      out.push({
+        id: approval ? `run:${run.id}:${run.approvalRequestId}` : `run:${run.id}`,
+        kind: 'run', title: run.workflowName, who: run.systemId ? names.get(run.systemId) ?? run.systemId : 'Workflow run',
+        detail: approval ? 'Waiting for a decision.' : 'Waiting for your input.',
+        href: approval && run.approvalRequestId
+          ? `/runs?${new URLSearchParams({ run: run.id, approval: run.approvalRequestId })}`
+          : `/runs?run=${encodeURIComponent(run.id)}`,
+        cta: approval ? 'Decide' : 'Open run',
+        workflow: approval ? { runId: run.id, requestId: run.approvalRequestId } : undefined,
+      })
     }
     for (const t of itemsFrom('Tasks', myTasks.data?.tasks, myTasks.error, myTasks.loading)) {
       out.push({ id: `task:${t.id}`, kind: 'task', title: t.title, detail: [t.subject.label, t.dueDate ? `Due ${t.dueDate}` : 'No due date'].filter(Boolean).join(' · '), who: 'Assigned to you', href: `/plan?task=${encodeURIComponent(t.id)}`, cta: 'Open' })
@@ -155,7 +164,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
         out.push({ id: `ack:${p.id}`, kind: 'ack', title: p.name, detail: p.summary || 'Published policy that you have not acknowledged.', who: `${p.acknowledgement.acknowledged} of ${p.acknowledgement.required} have read it`, cta: 'Acknowledge' })
       }
       if (p.status === 'in_review') {
-        out.push({ id: `policy:${p.id}`, kind: 'policy', title: p.name, detail: p.summary || 'Submitted for approval.', who: p.submittedBy ? `Submitted by ${p.submittedBy}` : 'Submitted', cta: 'Review', panel: true })
+        out.push({ id: `policy:${p.id}`, kind: 'policy', title: p.name, detail: p.summary || 'Submitted for approval.', who: p.submittedBy ? `Submitted by ${p.submittedBy}` : 'Submitted', cta: 'Review' })
       }
     }
     for (const al of itemsFrom('Policy alerts', alerts.data, alerts.error, alerts.loading)) {
@@ -174,6 +183,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
     const loading = systemsLoading || [approvals, waiting, policies, alerts, audits, myTasks].some((r) => r.loading) || planLoading
     return {
       approvals,
+      waiting,
       refreshRegister,
       pendingBySystem,
       items: out,
