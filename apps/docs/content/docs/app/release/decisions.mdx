@@ -20,7 +20,7 @@ Use this register to request a first review or inspect an earlier decision. The 
 2. Select **Not requested** to find active systems with no request history. If you have write access, choose **Request release decision** to put a system forward.
 3. Switch between **Pending**, **Approved** and **Rejected** to see requests for the systems you can access. Open a row to see who asked and when.
 4. On a pending request, **Review and decide** opens that request on the system file. Check the request ID and release gate. A conditional approval requires written **Conditions**. A no-go blocks approval and still allows rejection.
-5. Choose **Approve release** or **Reject**. If another reviewer has already decided or replaced the request, return to **Decisions** and open the current row.
+5. Choose **Approve release** or **Reject**. FairMind returns to the pending list when it saves your decision. If another reviewer has already decided or replaced the request, return to **Decisions** and open the current row.
 6. To ask again after a rejection, choose **Open the system file**, then **Request a new decision**. The release stays at no-go until a reviewer approves. The review form shows the verdict for the current evidence.
 7. After a material change, update the evidence for every reopened check before approving a new request. Use **Request release decision** on the system file. Earlier decisions and seals remain in the register.
 
@@ -42,7 +42,7 @@ A **Broken** seal means the stored record no longer matches its hash. Investigat
 
 Approval is refused while the linked system has open critical remediation tasks. See [Findings](./findings.mdx).
 
-Retiring a system preserves its past decisions and seals. A retired system always fails the [CI gate](/docs/app/settings/settings#gate-releases-in-ci), even if its last decision was **Approved**. Your team controls deployment separately.
+Retiring a system preserves its past decisions and seals. **Inactive** lists outstanding requests for retired systems and older or conflicting requests that cannot be reviewed from the register. A retired system always fails the [CI gate](/docs/app/settings/settings#gate-releases-in-ci), even if its last decision was **Approved**. Your team controls deployment separately.
 
 For the full approval flow, read [Reports and approvals](../../journeys/reports-approvals.mdx).
 

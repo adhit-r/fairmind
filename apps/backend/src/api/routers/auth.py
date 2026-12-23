@@ -89,6 +89,8 @@ class LoginResponse(BaseModel):
 class RefreshRequest(BaseModel):
     # Browsers send the fm_refresh cookie instead; the CLI, SDK and MCP send it here.
     refresh_token: Optional[str] = None
+    # Optional for existing clients. Omission keeps the account's default selection.
+    org_id: Optional[str] = None
 
 
 # The browser's refresh token lives in this HttpOnly cookie, out of reach of page
@@ -373,7 +375,7 @@ async def refresh_token(request: Request, response: Response, refresh_data: Refr
         token = refresh_data.refresh_token or request.cookies.get(REFRESH_COOKIE)
         if not token:
             raise TokenMissingException("No refresh token")
-        access_token, next_refresh = await auth_manager.refresh_session(token)
+        access_token, next_refresh = await auth_manager.refresh_session(token, org_id=refresh_data.org_id)
         _set_refresh_cookie(response, next_refresh)
         return RefreshResponse(
             access_token=access_token,

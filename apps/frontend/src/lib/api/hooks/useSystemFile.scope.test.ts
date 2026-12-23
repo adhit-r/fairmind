@@ -3,6 +3,7 @@ import { describe, test } from 'node:test'
 
 import type { ApiResponse } from '../api-client'
 import {
+  createSystemFileReader,
   enterSystemFileScope,
   loadSystemFile,
   systemFileAwaitsOrg,
@@ -72,6 +73,83 @@ function harness(initialKey: string) {
 }
 
 describe('system file scope', () => {
+  test('keeps the review and panel reads within four concurrent requests', async () => {
+    let active = 0
+    let peak = 0
+    const paths = new Set<string>()
+    const get = async <T>(path: string): Promise<ApiResponse<T>> => {
+      paths.add(path)
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      return { success: true, data: { id: 'system-a' } as T }
+    }
+    await loadSystemFile(get, 'system-a', SYSTEM_A, () => {}, 'org-1')
+    assert.equal(paths.size, 15)
+    assert.ok(peak <= 4)
+  })
+
+  test('overlapping invalidations stop obsolete batches and share one fresh, complete file', async () => {
+    const held = deferred<void>()
+    const release = deferred<void>()
+    let active = 0
+    let peak = 0
+    let version = 0
+    const paths: string[] = []
+    const get = async <T>(path: string): Promise<ApiResponse<T>> => {
+      const { pathname } = new URL(path, 'http://localhost')
+      paths.push(pathname)
+      if (pathname.endsWith('/systems/system-a')) version++
+      peak = Math.max(peak, ++active)
+      if (version === 1 && pathname.endsWith('/evidence/system-a/summary')) {
+        held.resolve()
+        await release.promise
+      } else await Promise.resolve()
+      active--
+      if (pathname.endsWith('/remediation')) throw new Error('Panel unavailable')
+      const data = pathname.endsWith('/fairness-runs') ? [{ evidenceId: 'fresh-run' }]
+        : pathname.endsWith('/gate') ? { proven: version }
+        : { id: 'system-a' }
+      return { success: true, data: data as T }
+    }
+    let state = enterSystemFileScope({ scopeKey: '', value: null as never }, SYSTEM_A)
+    const reader = createSystemFileReader(get, 'system-a', 'org-1', next => { state = next(state) })
+    const initial = reader.start()
+    await held.promise
+    const external = reader.refresh()
+    const decision = reader.refresh('decision')
+    assert.equal(version, 1)
+    release.resolve()
+    await Promise.all([initial, external, decision])
+
+    assert.equal(peak, 4)
+    assert.equal(version, 2)
+    assert.equal(paths.filter(path => path.endsWith('/reports')).length, 1)
+    assert.equal(state.value.file.gate?.proven, 2)
+    assert.equal(state.value.file.fairnessRuns[0]?.evidenceId, 'fresh-run')
+    assert.equal(state.value.file.remediation, null)
+    assert.equal(state.value.loading, false)
+  })
+
+  test('leaving the file drops a queued refresh and late callbacks from an earlier visit', async () => {
+    const system = deferred<ApiResponse<unknown>>()
+    const paths: string[] = []
+    const get = <T>(path: string) => {
+      paths.push(path)
+      return system.promise as Promise<ApiResponse<T>>
+    }
+    let writes = 0
+    const reader = createSystemFileReader(get, 'system-a', 'org-1', () => { writes++ })
+    const initial = reader.start()
+    const queued = reader.refresh()
+    reader.stop()
+    system.resolve({ success: true, data: { id: 'system-a' } })
+    await Promise.all([initial, queued])
+    await reader.refresh('decision')
+    assert.equal(paths.length, 1)
+    assert.equal(writes, 1) // Initial loading state only.
+  })
+
   test('masks the previous system in the same render once the organisation or system changes', async () => {
     const h = harness(SYSTEM_A)
     const loading = h.load('system-a', 'org-1', SYSTEM_A)
@@ -171,10 +249,11 @@ describe('system file scope', () => {
         : []
       return { success: true, data: data as T }
     }
-    await loadSystemFile(get, 'system-a', SYSTEM_A, update, 'org-1')
+    const reader = createSystemFileReader(get, 'system-a', 'org-1', update)
+    await reader.start()
     const runs = state.value.file.fairnessRuns
     paths.length = 0
-    await loadSystemFile(get, 'system-a', SYSTEM_A, update, 'org-1', 'decision')
+    await reader.refresh('decision')
     assert.equal(paths.length, 4)
     assert.equal(state.value.file.system?.lifecycleStage, 'operate')
     assert.equal(state.value.file.approval?.request?.status, 'approved')

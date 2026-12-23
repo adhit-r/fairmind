@@ -12,7 +12,12 @@ export const VERDICT_META: Record<Verdict, { label: string; tone: Tone }> = {
 export const RISK_TONE: Record<SystemRecord['riskTier'], Tone> = { low: 'neutral', medium: 'orange', high: 'red', critical: 'red' }
 
 export const KIND_LABEL: Record<string, string> = { ml_model: 'ML model', llm_app: 'LLM app', ai_assisted_dev: 'AI-assisted development' }
-export const SOURCE_LABEL: Record<string, string> = { mlflow: 'MLflow registry', github: 'GitHub', huggingface: 'Hugging Face', manual: 'Registered manually' }
+export function systemSource(metadata?: Record<string, unknown>) {
+  if (typeof metadata?.source === 'string' && metadata.source) return metadata.source
+  return metadata?.created_from === 'csv_import' ? 'csv_import' : 'manual'
+}
+
+export const SOURCE_LABEL: Record<string, string> = { csv_import: 'Imported from CSV', mlflow: 'MLflow registry', github: 'GitHub', huggingface: 'Hugging Face', manual: 'Registered manually' }
 // The system file's stage rail calls the govern stage Decide; the header uses the same word.
 export const STAGE_LABEL: Record<string, string> = { onboard: 'Onboard', assess: 'Assess', govern: 'Decide', remediate: 'Remediate', operate: 'Operate', decision: 'Decide', retired: 'Retired' }
 

@@ -1,59 +1,87 @@
-import { parseCsv } from './csvRows'
+import { z } from 'zod'
+import { csvRecords } from './csvRows'
 
 export const TIERS = ['low', 'medium', 'high', 'critical'] as const
 export const STAGE_KEYS = ['onboard', 'assess', 'govern', 'remediate', 'operate'] as const
 
-export type SystemRow = {
-  line: number
-  name: string
-  owner: string
-  riskTier: (typeof TIERS)[number]
-  stage: (typeof STAGE_KEYS)[number]
-  businessLine?: string
-  version?: string
-}
+export const systemRowSchema = z.object({
+  line: z.number().int().positive(),
+  name: z.string().min(1),
+  owner: z.string(),
+  riskTier: z.enum(TIERS),
+  stage: z.enum(STAGE_KEYS),
+  businessLine: z.string().optional(),
+  version: z.string().optional(),
+})
+export type SystemRow = z.infer<typeof systemRowSchema>
 
 /** The header a systems CSV needs, offered as a template. */
 export const SYSTEMS_CSV_TEMPLATE = 'name,owner,risk_tier,stage,business_line,version\n'
+export const SYSTEMS_CSV_MAX_ROWS = 1000
 
-const pick = (row: Record<string, string | number>, ...keys: string[]) => {
-  for (const k of keys) {
-    const v = row[k]
-    if (v != null && String(v).trim() !== '') return String(v).trim()
-  }
-  return ''
-}
+const aliases = new Map([
+  ['system', 'name'], ['system_name', 'name'], ['system_owner', 'owner'],
+  ['tier', 'risk_tier'], ['risk', 'risk_tier'], ['lifecycle_stage', 'stage'], ['line', 'business_line'],
+])
 
-/**
- * Read a CSV of AI systems: one per row, `name` and `risk_tier` required, `stage` defaulting to onboard.
- * Rows that cannot be registered come back as problems with their line number, so nothing is dropped silently.
- */
+/** File-level problems block the batch. Other errors are reported for each row before registration. */
 export function readSystemsCsv(text: string): { rows: SystemRow[]; problems: { line: number; message: string }[] } {
-  const { header, rows: raw } = parseCsv(text, 1000)
-  const lower = raw.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toLowerCase().replace(/\s+/g, '_'), v])))
+  const invalid = (line: number, message: string) => ({ rows: [], problems: [{ line, message }] })
+  const records = csvRecords(text)
+  const first = records.next()
+  if (first.done) return invalid(1, 'The file is empty.')
+  const header = first.value
+  if (header.error) return invalid(header.line, header.error)
+  const keys = new Set<string>()
+  for (const cell of header.cells) {
+    if (!cell) return invalid(header.line, 'Empty column name. Name each column or remove it.')
+    const key = cell.toLowerCase().replace(/\s+/g, '_')
+    const column = aliases.get(key) ?? key
+    if (keys.has(column)) return invalid(header.line, `The header maps to "${column}" more than once. Keep one column for it.`)
+    keys.add(column)
+  }
+  if (!keys.has('name') || !keys.has('risk_tier')) {
+    return invalid(header.line, 'Include both name and risk_tier in the header. Download the template for an example.')
+  }
+
+  const columns = [...keys]
   const problems: { line: number; message: string }[] = []
-  if (!header.length) return { rows: [], problems: [{ line: 1, message: 'The file is empty.' }] }
   const rows: SystemRow[] = []
   const seen = new Set<string>()
-  lower.forEach((r, i) => {
-    const line = i + 2
-    const name = pick(r, 'name', 'system', 'system_name')
-    const tier = pick(r, 'risk_tier', 'tier', 'risk').toLowerCase()
-    const stage = (pick(r, 'stage', 'lifecycle_stage') || 'onboard').toLowerCase()
-    if (!name) return problems.push({ line, message: 'No name.' })
-    if (seen.has(name.toLowerCase())) return problems.push({ line, message: `"${name}" appears twice in this file.` })
-    if (!TIERS.includes(tier as SystemRow['riskTier'])) return problems.push({ line, message: `Risk tier must be low, medium, high or critical (got "${tier || 'nothing'}").` })
-    if (!STAGE_KEYS.includes(stage as SystemRow['stage'])) return problems.push({ line, message: `Stage must be one of ${STAGE_KEYS.join(', ')} (got "${stage}").` })
-    seen.add(name.toLowerCase())
-    rows.push({
-      line,
-      name,
-      owner: pick(r, 'owner', 'system_owner'),
-      riskTier: tier as SystemRow['riskTier'],
-      stage: stage as SystemRow['stage'],
-      businessLine: pick(r, 'business_line', 'line') || undefined,
-      version: pick(r, 'version') || undefined,
-    })
-  })
+  for (const { line, cells, error } of records) {
+    if (rows.length + problems.length === SYSTEMS_CSV_MAX_ROWS) {
+      const limit = SYSTEMS_CSV_MAX_ROWS.toLocaleString('en-US')
+      return invalid(line, `Split the file into batches of at most ${limit} data rows. No rows will be imported.`)
+    }
+    if (error) {
+      problems.push({ line, message: error })
+      continue
+    }
+    if (cells.length !== columns.length) {
+      problems.push({ line, message: `Expected ${columns.length} columns, found ${cells.length}. Include empty fields and quote values containing commas.` })
+      continue
+    }
+    const row = Object.fromEntries(columns.map((column, i) => [column, cells[i]] as const))
+    const name = row.name
+    const tier = row.risk_tier.toLowerCase()
+    const stage = (row.stage || 'onboard').toLowerCase()
+    if (!name) problems.push({ line, message: 'No name.' })
+    else if (seen.has(name.toLowerCase())) problems.push({ line, message: `"${name}" appears twice in this file.` })
+    else if (!TIERS.includes(tier as SystemRow['riskTier'])) problems.push({ line, message: `Risk tier must be low, medium, high or critical (got "${tier || 'nothing'}").` })
+    else if (!STAGE_KEYS.includes(stage as SystemRow['stage'])) problems.push({ line, message: `Stage must be one of ${STAGE_KEYS.join(', ')} (got "${stage}").` })
+    else {
+      seen.add(name.toLowerCase())
+      rows.push({
+        line,
+        name,
+        owner: row.owner || '',
+        riskTier: tier as SystemRow['riskTier'],
+        stage: stage as SystemRow['stage'],
+        businessLine: row.business_line || undefined,
+        version: row.version || undefined,
+      })
+    }
+  }
+  if (!rows.length && !problems.length) return invalid(header.line, 'The file contains a header but no data rows.')
   return { rows, problems }
 }

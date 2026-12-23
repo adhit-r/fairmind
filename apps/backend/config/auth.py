@@ -188,14 +188,21 @@ class AuthManager:
         )
         return self.create_refresh_token(user, jti=jti)
 
-    async def refresh_session(self, refresh_token: str) -> tuple[str, str]:
+    async def refresh_session(self, refresh_token: str, org_id: Optional[str] = None) -> tuple[str, str]:
         """Rotate: spend this refresh token, return a new access token and refresh token.
 
         A rotating token presented a second time means it was copied; every session
         of the user ends (token_version bump) and the request fails. Tokens issued
         before rotation existed carry no jti; they refresh once into a rotating one.
         """
-        claims = self.jwt_manager.verify_token(refresh_token) or {}
+        # Resolve the requested membership before spending the refresh token.
+        # A stale selection must leave the user able to return to their own org.
+        user = await self._refresh_user(refresh_token, org_id)
+        if org_id is not None and user.org_id != org_id:
+            raise HTTPException(status_code=403, detail="Organization unavailable")
+        claims = self.jwt_manager.verify_token(refresh_token)
+        if not claims:
+            raise InvalidTokenException("Token verification failed")
         jti = claims.get("jti")
         if jti:
             outcome = await _claim_refresh_jti(jti)
@@ -209,9 +216,7 @@ class AuthManager:
                 raise InvalidTokenException("Session has been signed out")
             if outcome not in ("ok", "grace"):
                 raise InvalidTokenException("Refresh token is not recognised")
-        access_token = await self.refresh_access_token(refresh_token)
-        user = await self.get_user_by_id(str(claims.get("user_id")))
-        return access_token, await self.issue_refresh_token(user)
+        return self.create_access_token(user), await self.issue_refresh_token(user)
     
     def create_api_key(self, user: User, name: str) -> str:
         """Create an API key using new JWT infrastructure."""
@@ -348,6 +353,10 @@ class AuthManager:
     
     async def refresh_access_token(self, refresh_token: str) -> str:
         """Create a new access token from a refresh token using new JWT infrastructure."""
+        return self.create_access_token(await self._refresh_user(refresh_token))
+
+    async def _refresh_user(self, refresh_token: str, org_id: Optional[str] = None) -> User:
+        """Validate a human session and resolve its permissions for this rotation."""
         try:
             token_data = await self.verify_token(refresh_token)
             
@@ -356,15 +365,17 @@ class AuthManager:
             if token_data.principal_kind is not PrincipalKind.HUMAN:
                 raise InvalidTokenException("Human refresh token required")
             
-            # Get user data (in production, this would come from database)
-            user = await self.get_user_by_id(token_data.user_id)
+            if org_id is None:
+                user = await self.get_user_by_id(token_data.user_id)
+            else:
+                user = await _user_for_organization(token_data.user_id, org_id)
             if not user or not user.is_active:
                 raise InvalidTokenException("User not found or inactive")
             # verify_token checks the same version on every access token (_session_is_live).
             if token_data.token_version != user.token_version:
                 raise InvalidTokenException("Session has been signed out")
             
-            return self.create_access_token(user)
+            return user
             
         except (TokenExpiredException, InvalidTokenException):
             raise
@@ -446,9 +457,12 @@ _ORG_PICK = (
     "ORDER BY COALESCE(m.org_id = u.org_id, FALSE) DESC, "
     "COALESCE(m.org_id = u.primary_org_id, FALSE) DESC, m.joined_at LIMIT 1"
 )
-_USER_COLUMNS = (
+_USER_FIELDS = (
     "u.id, u.email, u.username, u.role, u.is_active, u.created_at, u.last_login, "
-    "u.permissions, u.password_hash, u.token_version, "
+    "u.permissions, u.password_hash, u.token_version"
+)
+_USER_COLUMNS = (
+    f"{_USER_FIELDS}, "
     f"(SELECT m.org_id {_ORG_PICK}) AS resolved_org_id, "
     f"(SELECT m.role {_ORG_PICK}) AS resolved_org_role"
 )
@@ -458,6 +472,26 @@ async def _fetch_user_row(where: str, key: str):
     from .database import get_db_connection
     async with get_db_connection() as db:
         return await db.fetch_one(f"SELECT {_USER_COLUMNS} FROM users u WHERE {where}", {"key": key})
+
+
+async def _user_for_organization(user_id: str, org_id: str) -> Optional[User]:
+    """Keep account checks independent of whether the selected membership is available.
+
+    Load the account's base permissions and only the requested role in one read.
+    Reusing the default user's permissions could carry write rights into a viewer org.
+    """
+    from .database import get_db_connection
+
+    async with get_db_connection() as db:
+        row = await db.fetch_one(
+            f"SELECT {_USER_FIELDS}, m.org_id AS resolved_org_id, m.role AS resolved_org_role "
+            "FROM users u LEFT JOIN org_members m ON m.user_id = u.id AND m.status = 'active' "
+            "AND CAST(m.org_id AS TEXT) = :org "
+            "AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = m.org_id AND o.is_active) "
+            "WHERE u.id = :user",
+            {"org": org_id, "user": user_id},
+        )
+    return _user_from_row(row) if row else None
 
 
 def api_key_hash(api_key: str) -> str:
