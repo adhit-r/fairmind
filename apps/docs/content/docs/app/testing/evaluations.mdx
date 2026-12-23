@@ -1,47 +1,64 @@
 ---
 title: Evaluations
-description: Browse the evaluation catalogue, see which checks can run, and read the latest result for each system.
+description: Choose a system, check what you need to run an evaluation and follow a result to its evidence.
 ---
 
-<Status state="partial">Run engine identifies a supported method. Check the system's inputs, connection and judge before launch. Derived checks read existing evidence.</Status>
+<Access status="partial" where="Testing › Evaluations" address="/evaluations" change="Owners, admins, editors and members with model:write can run checks." />
 
-<Access status="partial" where="Testing › Evaluations" address="/evaluations" />
+## Find a check for one system
+
+1. Open **Evaluations** and choose your system from **All systems**. If FairMind asks for the system kind, choose the one that describes it and save.
+2. Set **Packs** to **Installed** to limit the list to your organisation's installed packs. The counts reflect your filters. Results and requirements stay specific to the selected system.
+3. Open a check to see its method, inputs and threshold. If it offers several ways to run, choose the one that matches the data you have.
+
+| Group | What to do |
+| --- | --- |
+| **Ready here** | At least one method has the required inputs and connections. Review the settings before starting. A run can still fail or return too little data for a verdict. |
+| **Needs input** | Supply the requested file, records or values. Check the file format and required columns. |
+| **Needs connection** | Open the check to see which system, platform or judge connection needs attention. |
+| **Derived** | Follow the evidence link to inspect the measurement. To update the result, record a new measurement at its source. |
+| **Does not apply** | Choose **Show other checks** to see checks for other kinds of systems. Review the registered kind if a check you expected appears here. |
+
+If your role cannot start evaluations, **View only** keeps the applicable checks and their evidence visible. An editor can start a new run.
+
+![Installed pack checks for an ML model, including fairness results derived from stored evidence.](/media/app/testing/evaluations/readiness.png)
+
+## Complete missing inputs
+
+A recent trace might lack the answer, source or tool calls a check needs. Open the check to see the missing data. If another method is available, choose it under **Run by**. For data drift, upload a reference CSV with a `prompt` column when FairMind has current prompts but no baseline.
+
+## Set up a judge for live checks
+
+Live behaviour checks need a judge model. For checks that call your system, also configure its connection in the [system file](../inventory/system-file.mdx).
+
+In [Settings › AI provider](../settings/settings.mdx#ai-provider), enable the provider, choose a model and save. If the saved configuration is **untested**, choose **Test connection**. If the **last test failed**, correct the settings, save and test again. A saved judge needs a successful connection test before a method that depends on it can appear under **Ready here**. Testing unsaved changes leaves the saved connection status unchanged. A server-managed Grok CLI has no saved connection test.
+
+If another editor changes the saved provider during a test, reload the settings and test the new configuration. A successful test confirms the provider responded. **Judge not validated** means agreement with human reviewers is still unverified.
+
+If the check offers a method that scores an upload without a judge, you can use it while setting up the provider. For example, **EV-TST-01** can calculate accuracy from a CSV of predictions and known outcomes.
+
+## Read a result
+
+Opening a past run shows its own evidence link and date, even when a later run changed the current result.
+
+Choose the dated **Evidence** link next to a result to open its source record. For **Selection-rate parity (impact ratio)**, this takes you to the underlying fairness test. If you see **No evidence yet**, open the check and choose **Open fairness tests** to record a measurement. Other derived checks use monitoring snapshots or environmental assessments.
+
+To compare systems, choose **All systems**. Search by ID or name and narrow the list by pillar, method or pack. **Run engine** means FairMind supports a method for that check. Select a system to see whether it's ready.
+
+If several systems have results, open the check and look under **Results by system** for each system's latest result, date and evidence link. See [Evidence review](../../journeys/evidence-review.mdx) for the full record.
+
+<details>
+<summary>Watch a tour of the earlier catalogue</summary>
+
+The recording uses older filters. Choose a system in the current catalogue to check readiness.
 
 <Tabs items={['Watch', 'Try it']}>
   <Tab value="Watch"><Watch page="app/testing/evaluations" /></Tab>
   <Tab value="Try it"><TryIt page="app/testing/evaluations" /></Tab>
 </Tabs>
 
-## What it is for
-
-The catalogue is the list of every check FairMind knows about, grouped by pillar: Govern, Evaluate, Secure and Comply. Each entry states what it measures, the metric, the threshold, and what it applies to. Use this page to find the check you need and to see where results already exist.
-
-The line under the title gives live counts: how many evaluations there are, how many have an engine or derive a result from evidence, how many sit in installed packs, and how many have results on at least one system. For the current split, see [Status and limits](../../get-started/status-and-limits.mdx).
-
-## How to use it
-
-1. Open **Evaluations**. Start with **All systems** to browse all methods, or select a system to group checks by their input requirements.
-2. Type in **Search** to match an ID, name, what it measures, or what it applies to.
-3. Narrow with the **Pillar** control. Filter **Method** by **Run engine** or **Derived**. Switch **Packs** to **Installed** to limit the list to installed packs.
-4. Click a pillar heading to collapse or expand its rows.
-5. Click an evaluation name to open the detail panel on the right. Use **Close** to dismiss it.
-6. In the panel, read **Results by system**. Each system name links to its file. Press **Check run requirements** or **Open details** to go to the evaluation page.
-
-If a request fails, a banner offers **Try again**.
-
-## Step by step
-
-The recording above, one screen at a time.
-
 <TourSteps page="app/testing/evaluations" />
-
-## What's on the page
-
-The table has five columns: Evaluation, Measures, Metric and threshold, Method, and Latest result. An empty field reads "Not stated". The latest result shows a status word, plus the number of systems it covers. "Not recorded" means FairMind does not record results for that evaluation.
-
-The detail panel adds the pillar, the pack and whether it is installed, and one result per system with its detail text and an evidence ID with a date.
-
-Results here are the latest per system. Full history sits with the evidence; see [Evidence review](../../journeys/evidence-review.mdx).
+</details>
 
 ## Advanced bias API
 

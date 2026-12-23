@@ -493,14 +493,23 @@ def _evaluation_json(ev, installed: set, res: dict) -> dict:
     }
 
 
-def _for_system(db: Session, org_id: str, system_id: Optional[str]):
-    """With ?system=, a function adding fit and ways to an evaluation's json; else one that leaves it as it is."""
-    if not system_id:
-        return lambda ev_id, out: out
+def _evaluation_view(db: Session, m: OrgMembership, system_id: Optional[str], evaluation_id: Optional[str] = None):
+    """Validate the system first, then share one snapshot of prerequisites and results across the catalogue."""
     from api.routes.evaluation_runs import fit_and_ways, system_setup  # evaluation_runs imports this module
 
-    setup = system_setup(db, org_id, system_id)
-    return lambda ev_id, out: {**out, **fit_and_ways(ev_id, setup)}
+    setup = system_setup(db, m, system_id, evaluation_id) if system_id else None
+    installed = set(_installed_ids(db, m.org_id))
+    results = evaluation_results.results(db, m.org_id, system_id)
+    if setup:
+        setup["recorded"] = evaluation_results.recorded_ids(results)
+
+    def render(ev):
+        row = _evaluation_json(ev, installed, results)
+        if setup:
+            row.update(fit_and_ways(ev.id, setup))
+        return row
+
+    return render
 
 
 @router.get("/evaluations")
@@ -512,12 +521,10 @@ def list_evaluations(
     m: OrgMembership = Depends(_member),
     db: Session = Depends(get_db),
 ):
-    installed = set(_installed_ids(db, m.org_id))
-    add = _for_system(db, m.org_id, system)
-    res = evaluation_results.results(db, m.org_id, system)
+    render = _evaluation_view(db, m, system)
     needle = q.strip().lower() if q else ""
     return [
-        add(ev.id, _evaluation_json(ev, installed, res))
+        render(ev)
         for ev in EVALUATIONS.values()
         if (not pillar or ev.pillar == pillar.upper())
         and (not engine or ev.engine == engine)
@@ -532,9 +539,8 @@ def get_evaluation(
     ev = EVALUATIONS.get(evaluation_id)
     if not ev:
         raise HTTPException(status_code=404, detail="Evaluation not found")
-    add = _for_system(db, m.org_id, system)
-    out = _evaluation_json(ev, set(_installed_ids(db, m.org_id)), evaluation_results.results(db, m.org_id, system))
-    return add(ev.id, out)
+    render = _evaluation_view(db, m, system, evaluation_id)
+    return render(ev)
 
 
 @router.get("/library/{pack_id}")
@@ -1829,21 +1835,27 @@ def delete_ai_provider(m: OrgMembership = Depends(_manager), db: Session = Depen
 async def test_ai_provider(body: AIProviderBody, m: OrgMembership = Depends(_manager), db: Session = Depends(get_db)):
     stored = _ai_row(db, m.org_id)
     conn, fields = _body_connection(body, stored)
-    db.rollback()  # hold no transaction open while the provider answers
-    result = await llm.test(conn)
-    stored = _ai_row(db, m.org_id)
-    if (
+    # Only a test of the original saved configuration can certify it. The network call may
+    # outlive another editor's save, including a key rotation with unchanged provider and model.
+    testing_saved = (
         stored
         and stored is not _CLI_ROW
         and stored["provider"] == body.provider
         and stored["model"] == conn.model
         and json.loads(stored["fields_json"] or "{}") == fields
         and not (body.apiKey or "").strip()
-    ):
-        db.execute(
-            text("UPDATE org_ai_providers SET tested_ok = :ok, tested_at = :now, test_message = :msg WHERE org_id = :org"),
-            {"ok": result["ok"], "now": _utc_now_iso(), "msg": result["message"][:300], "org": m.org_id},
+    )
+    db.rollback()  # hold no transaction open while the provider answers
+    result = await llm.test(conn)
+    if testing_saved:
+        updated = db.execute(
+            text("UPDATE org_ai_providers SET tested_ok = :ok, tested_at = :now, test_message = :msg "
+                 "WHERE org_id = :org AND updated_at = :revision AND api_key_enc IS NOT DISTINCT FROM :key"),
+            {"ok": result["ok"], "now": _utc_now_iso(), "msg": result["message"][:300], "org": m.org_id,
+             "revision": stored["updated_at"], "key": stored["api_key_enc"]},
         )
+        if updated.rowcount != 1:
+            raise HTTPException(status_code=409, detail="The saved provider changed during the test. Reload and test the new settings.")
         db.commit()
     return result
 

@@ -19,7 +19,7 @@ In **Inventory › AI systems**, press **Register systems** and register the age
 <Step>
 ### Set up the judge
 
-Behaviour tests need a model to judge the agent's answers. Under **Settings › AI provider**, choose one of the supported providers and enter its key. The key is encrypted at rest and never shown again.
+Live behaviour tests need a model to judge the agent's answers. Under **Settings › AI provider**, choose a provider and model, enter the key if required, enable the provider and save. Choose **Test connection** on the saved configuration. If the test fails, correct the settings, save and test again. Compare the judge's verdicts with human reviews before relying on them.
 </Step>
 
 <Step>
@@ -37,9 +37,9 @@ For configuration audits, open **Testing › Agent audits**, paste a **Claude Ma
 <Step>
 ### Run the evaluations
 
-Open [Testing › Evaluations](/docs/app/testing/evaluations), search for the behaviour tests you want (for example *prompt injection* or *system prompt leakage*) and press **Open to run** on each, choosing the agent as the system. For the configuration audits, open [Testing › Agent audits](/docs/app/testing/agent-audits) and press **Run** on a check, such as data exfiltration through agent tools.
+Open [Testing › Evaluations](/docs/app/testing/evaluations) and select the agent from **All systems**. Search for *prompt injection* or *system prompt leakage*. Open a check, review its requirements and choose **Run evaluation** when ready. For configuration audits, open [Testing › Agent audits](/docs/app/testing/agent-audits) and press **Run** on a check, such as data exfiltration through agent tools.
 
-Each run is stored as **measured** evidence on the system with its method, inputs and the judge used. Passed, failed and insufficient results are all kept; an insufficient run says what was missing.
+FairMind records the method, inputs and any judge used with the result. Follow the dated **Evidence** link to review what passed, failed or lacked enough data for a verdict.
 </Step>
 
 <Step>
@@ -63,7 +63,7 @@ Open the system's page, review the evidence and findings, and request a release 
 
 ## Find more evaluations
 
-There are 10 configuration audits and over 20 behaviour tests. In [Evaluations](/docs/app/testing/evaluations), search for *agent* and switch **Engine** to **All** to see every one.
+In [Evaluations](/docs/app/testing/evaluations), search for *agent*. Set **Packs** to **Installed** to focus on checks from your organisation's installed packs.
 
 ## Next
 

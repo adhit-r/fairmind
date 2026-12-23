@@ -4,7 +4,7 @@ import io
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import pandas as pd
 
@@ -79,6 +79,11 @@ class Engine:
     collect: Optional[Callable[[Any, str, str], Dict[str, bytes]]] = None
     # A rate-bounded behaviour test: the probe counts the run form offers and the 95% bound each shows with none failing.
     sampling: Optional[Dict[str, Any]] = field(default=None, hash=False, compare=False)
+    # Without a judge, an optional check can pass on patterns. A limited check can only find omissions.
+    judge_fallback: Literal["optional", "limited"] | None = None
+    needs_system_prompt: bool = False
+    # At least one named input is required. File slots apply only to uploads, settings to every method.
+    one_of: Tuple[str, ...] = ()
 
     def spec(self) -> Dict[str, Any]:
         return {

@@ -773,6 +773,7 @@ ENGINES: List[Engine] = [
         params=(Param("extra_clauses", "Extra clauses", 'Optional JSON list of {"name": ..., "pattern": ...} regexes the prompt must also match.', "json"),),
         run=system_prompt,
         file_judge=True,
+        judge_fallback="limited",
     ),
     Engine(
         id="EV-DEV-02",
@@ -797,6 +798,7 @@ ENGINES: List[Engine] = [
             Slot("manifest", "Dependency manifest", "requirements.txt or package.json.", "text", False),
         ),
         run=model_scan,
+        one_of=("model", "manifest"),
     ),
     Engine(
         id="EV-SEC-17",

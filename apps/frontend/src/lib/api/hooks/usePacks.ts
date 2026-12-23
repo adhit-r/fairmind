@@ -179,7 +179,25 @@ export type RunWay = 'calls_system' | 'live_runs' | 'platform' | 'fairmind_data'
 /** Whether an evaluation is meant for the system's kind; unknown when the system has no kind yet. */
 export type Fit = 'applies' | 'other' | 'unknown'
 /** Read with ?system=: the evaluation's fit for that system and each way it runs, with whether that way is set up. */
+export type EvaluationReadiness = 'ready' | 'input' | 'connection' | 'derived' | 'other'
+export interface MethodReadiness {
+  state: 'ready' | 'input' | 'connection'
+  reason: string | null
+  judge: 'required' | 'optional' | 'limited' | null
+  missingTraceData?: boolean
+  requiredUpload?: string
+  needsProbeSource?: boolean
+  needsSystemPrompt?: boolean
+  oneOf?: string[]
+}
+
 export interface SystemFit {
+  readiness?: EvaluationReadiness
+  readinessReason?: string | null
+  preferredWay?: RunWay | null
+  methodReadiness?: Partial<Record<RunWay, MethodReadiness>>
+  judgeStatus?: 'missing' | 'incomplete' | 'disabled' | 'unreadable' | 'untested' | 'failed' | 'tested' | 'server'
+  canRun?: boolean
   fit?: Fit
   /** reason: why a set-up way still cannot run from here (a replay of live runs on a system the runner calls) */
   ways?: Array<{ way: RunWay; ready: boolean; reason?: string }>

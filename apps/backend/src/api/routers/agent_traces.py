@@ -36,6 +36,7 @@ from api.routes.packs import _ai_row, _manager, _member, _stored_connection
 from api.routes.system_targets import _system_or_404, stored_target
 from database.connection import get_db
 from database.governance_models import _new_id
+from src.application.services.evaluation_readiness import TraceGap
 from src.application.services.eval_engines import explain
 from src.application.services.eval_engines.behaviour import CallError
 from src.application.services.governance_assurance_service import OrgMembership
@@ -556,6 +557,82 @@ TRACE_READERS = {"EV-MON-02": _mon02_files, "EV-TST-03": _tst03_files, "EV-OVS-0
 TRACE_UPLOADS = {"EV-DAT-01": {"reference": "Optional: a CSV with a prompt column. Leave it out to compare with the prompts of the four weeks before this one."}}
 # evaluation id -> the engine that reads live runs, where it is not the evaluation's own (whose input is an upload)
 TRACE_ENGINES = {"EV-OVS-04": explain.ENGINE}
+
+
+def trace_readiness(db: Session, system_id: str) -> dict[str, TraceGap | None]:
+    """Missing trace inputs for each reader at its default settings, before any upload.
+
+    Check all readers in one query. EXISTS can stop at the first match, and only
+    flags leave the database. Apply the readers' candidate limits before checking
+    steps so older, ineligible runs cannot make a check look ready.
+    """
+    now = datetime.now(timezone.utc)
+    flags = db.execute(
+        text(r"""
+            WITH runs AS NOT MATERIALIZED (
+                SELECT id, received_at, status, input, output, rationale, expected_calls
+                FROM governance_agent_traces
+                WHERE system_id = :sid AND received_at >= :start AND received_at < :now
+            ), recent AS NOT MATERIALIZED (
+                SELECT * FROM runs WHERE received_at >= :week
+            ), tools AS NOT MATERIALIZED (
+                SELECT t.received_at FROM runs t JOIN governance_agent_trace_steps s ON s.trace_pk = t.id
+                WHERE s.kind = 'tool' AND s.name <> ''
+            )
+            SELECT
+                EXISTS (SELECT 1 FROM tools WHERE received_at >= :week) AS calls,
+                EXISTS (SELECT 1 FROM tools WHERE received_at < :week) AS prior_calls,
+                EXISTS (SELECT 1 FROM recent WHERE input <> '""') AS prompts,
+                EXISTS (SELECT 1 FROM runs WHERE received_at < :week AND input <> '""') AS prior_prompts,
+                EXISTS (SELECT 1 FROM recent WHERE status <> 'running' AND expected_calls IS NOT NULL) AS expected,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id FROM recent WHERE status = 'ok' AND output IS NOT NULL
+                        ORDER BY received_at DESC LIMIT :grounded
+                    ) t JOIN governance_agent_trace_steps s ON s.trace_pk = t.id
+                    WHERE s.kind IN ('retrieval', 'tool') AND s.output IS NOT NULL
+                ) AS grounded,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id, input, output, rationale FROM recent WHERE status = 'ok' AND input IS NOT NULL
+                        ORDER BY received_at DESC LIMIT :explained
+                    ) t LEFT JOIN LATERAL (
+                        SELECT output, rationale FROM governance_agent_trace_steps
+                        WHERE trace_pk = t.id AND kind = 'decision' ORDER BY seq DESC LIMIT 1
+                    ) d ON true
+                    WHERE t.input <> '' AND (d.output <> '' OR t.output <> '') AND (d.rationale <> '' OR t.rationale <> '')
+                ) AS explained,
+                EXISTS (
+                    SELECT 1 FROM (
+                        SELECT id, input, output, rationale FROM recent ORDER BY received_at DESC, id LIMIT :context_runs
+                    ) t WHERE t.input !~ :blank OR t.output !~ :blank OR t.rationale ~ '\S' OR EXISTS (
+                        SELECT 1 FROM governance_agent_trace_steps s WHERE s.trace_pk = t.id
+                        AND (s.input !~ :blank OR s.output !~ :blank OR s.rationale ~ '\S' OR s.error ~ '\S')
+                    )
+                ) AS has_text
+        """),
+        {
+            "sid": system_id, "start": (now - WEEK - BASELINE).isoformat(), "week": (now - WEEK).isoformat(),
+            "now": now.isoformat(), "grounded": MAX_GROUNDED * 3, "explained": min(explain.RUNS.default, MAX_EXPLAINED) * 5,
+            "context_runs": MAX_CONTEXT_RUNS,
+            "blank": r'^"(\s|\\[tnrf])*"$',  # JSON strings containing only whitespace
+        },
+    ).one()
+    calls = None if flags.calls else TraceGap("Send a live run with a named tool call.")
+    prompts = None if flags.prompts else TraceGap("Send a live run with a prompt.")
+    if not prompts and not flags.prior_prompts:
+        prompts = TraceGap("Upload reference prompts or collect live prompts for more than a week.", upload="reference")
+    gaps = {
+        _mon02_files: calls or (None if flags.prior_calls else TraceGap("Keep sending tool calls for more than a week to build a baseline.")),
+        _tst03_files: None if flags.grounded else TraceGap("Send a completed run with an answer and a retrieval or tool output."),
+        _ovs04_files: None if flags.explained else TraceGap("Send a completed run with an input, a decision and its reason."),
+        _dat01_files: prompts,
+        _agt02_files: calls,
+        _tst06_files: None if flags.expected else TraceGap("Send a finished run with expected tool calls."),
+        _mon05_files: calls,
+        _sec16_files: None if flags.has_text else TraceGap("Send a live run with input, output, a reason or an error message."),
+    }
+    return {ev: gaps[reader] for ev, reader in TRACE_READERS.items()}
 
 
 def read_live_runs(db: Session, evaluation_id: str, system_id: str, params: Dict[str, Any], uploaded=frozenset()):

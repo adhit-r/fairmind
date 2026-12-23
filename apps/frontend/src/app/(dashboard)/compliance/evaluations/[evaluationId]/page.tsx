@@ -26,18 +26,19 @@ import {
   type EngineSpec,
   type EvaluationJob,
   type RunWay,
+  type MethodReadiness,
 } from '@/lib/api/hooks/usePacks'
 import { setSystemKind } from '@/lib/api/hooks/useLifecycle'
 import { KIND_LABEL } from '@/astryx/data/discovery'
-import { defaultWay, keptAs, presetFor, proves } from '@/astryx/data/evaluations'
+import { BUCKET_LABEL, defaultWay, fmtWhen, keptAs, presetFor, proves } from '@/astryx/data/evaluations'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
-import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
+import { EvaluationEvidenceLink } from '@/components/packs/EvaluationEvidenceLink'
 import { evaluationHref, findingHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { TraceView } from '@/components/traces/TraceView'
 import { ExplanationResult } from '@/components/explain/ExplainParts'
-import { BTN, BTN_P, Crumbs, EnginePill, ErrorNote, Heading, LABEL, Loading, MUTED, Pill, ResultPill, when } from '@/components/packs/parts'
+import { BTN, BTN_P, Crumbs, EnginePill, ErrorNote, Heading, LABEL, Loading, MUTED, Pill, ResultPill } from '@/components/packs/parts'
 
 const FIELD = 'w-full rounded-[10px] border border-[var(--fm-line)] bg-white px-3 py-2 text-sm text-[var(--fm-ink)] focus:border-[var(--fm-ink)] focus:outline-none'
 const ACCEPT: Record<string, string> = { csv: '.csv,text/csv', text: '.txt,.md,.env,.yaml,.yml,.json,.log,text/plain', json: '.json,application/json', binary: '' }
@@ -122,7 +123,7 @@ function RunResult({ run, onTrace }: { run: EngineRun; onTrace?: (row: Record<st
       <div className="flex flex-wrap items-center gap-2.5">
         <RunVerdict run={run} />
         <span className={`text-[13px] ${MUTED}`}>
-          {run.systemName}, {when(run.createdAt)}
+          {run.systemName}, {fmtWhen(run.createdAt)}
           {Object.values(run.files).length > 0 && `, from ${run.source === 'connection' ? 'the connection to ' : ''}${Object.values(run.files).join(' and ')}`}
           {run.judge && `, judged by ${run.judge.model}${run.judge.sharesProviderWithSystem ? ', the same provider as the system' : ''}`}
         </span>
@@ -187,7 +188,7 @@ function ReviewList({ run, onReviewed }: { run: EngineRun; onReviewed: (run: Eng
               <Token size="sm" color={!d ? 'gray' : d.decision === 'poisoned' ? 'red' : 'green'} label={d ? DECISION_LABEL[d.decision] ?? d.decision : 'Not reviewed'} />
               <span className="font-mono font-semibold text-[var(--fm-ink)]">{i.item}</span>
               <span className={MUTED}>{i.label}</span>
-              {d && <span className={MUTED}>{d.note} ({d.by}, {when(d.at)})</span>}
+              {d && <span className={MUTED}>{d.note} ({d.by}, {fmtWhen(d.at)})</span>}
             </li>
           )
         })}
@@ -223,7 +224,7 @@ const WAY_STATE: Partial<Record<RunWay, [ready: string, missing: string]>> = {
   fairmind_data: ['On file in FairMind', 'Nothing on file yet'],
 }
 /** What the chosen way asks of the system, for the header. */
-const WAY_HEAD: Record<RunWay, string> = { calls_system: 'Calls the system', live_runs: 'Reads live runs', platform: 'Reads the platform', fairmind_data: "Reads FairMind's records", files: 'Needs a file' }
+const WAY_HEAD: Record<RunWay, string> = { calls_system: 'Calls the system', live_runs: 'Reads live runs', platform: 'Reads the platform', fairmind_data: "Reads FairMind's records", files: 'Run with inputs' }
 const KIND_ICON: Record<string, typeof Plug> = { llm_app: MessageSquare, ml_model: Boxes, agent: Bot, ai_service: Cloud, ai_assisted_dev: Code, mcp_server: Server }
 
 function Node({ icon, title, sub, state }: { icon: ReactNode; title: string; sub?: string; state?: 'ok' | 'missing' }) {
@@ -251,6 +252,10 @@ function Arrow({ label, broken, muted }: { label?: string; broken?: boolean; mut
 }
 
 /** A behaviour test: FairMind writes probes, the system (or its live runs, or FairMind's agent) answers, the judge decides. Without both ends, the steps to set them up. */
+function judgeAvailable(status: EngineSpec['judgeStatus']) {
+  return status === 'tested' || status === 'server'
+}
+
 function Flow({ spec, system, recorded, replays = false, sending, answers, onReady }: { spec: EngineSpec; system: { id: string; name: string; kind?: string | null }; recorded: boolean; replays?: boolean; sending: string; answers: string; onReady: (ready: boolean) => void }) {
   const provider = useAIProvider()
   const calls = spec.live === 'target' && !recorded // live runs already hold the answers, so the system is not called
@@ -259,15 +264,19 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
   const t = target.data?.target
   const runner = calls && t?.via === 'runner'
   const checking = (calls && target.loading) || provider.loading
-  const judgeOk = !provider.error && !!cfg?.enabled && !!cfg.keyReadable
+  const judgeOk = !provider.error && !!cfg?.enabled && !!cfg.keyReadable && cfg.model !== ''
+  const judgeTested = judgeOk && (spec.judgeStatus === undefined
+    ? cfg.testedOk === true
+    : judgeAvailable(spec.judgeStatus) && (spec.judgeStatus === 'server' || cfg.testedOk === true))
   const targetOk = !calls || (!target.error && !!t?.authReadable && !runner)
-  useEffect(() => onReady(!checking && judgeOk && targetOk), [checking, judgeOk, targetOk, onReady])
+  const connected = !checking && judgeTested && targetOk && (!calls || t?.testedOk !== false)
+  useEffect(() => onReady(connected), [connected, onReady])
   const targetHref = `/systems/${encodeURIComponent(system.id)}#target`
   const judgeHref = '/settings?section=ai-provider'
   const targetLabel = runner ? 'Run from your private network' : targetOk ? `${system.name} configured`
     : !t ? `Connect ${system.name}` : `Enter ${system.name}'s auth value again`
   const judgeLabel = !cfg ? 'Set a judge model' : !cfg.enabled ? 'Enable the judge model'
-    : !cfg.keyReadable ? 'Enter the judge provider key again' : `Judge set: ${cfg.providerName}`
+    : !cfg.keyReadable ? 'Enter the judge provider key again' : !judgeOk ? 'Choose a judge model' : `Judge set: ${cfg.providerName}`
   const KindIcon = KIND_ICON[system.kind ?? ''] ?? Cpu
   const steps = [
     ...(calls && !target.error
@@ -286,10 +295,10 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
           icon={spec.live === 'agent' ? <Bot size={26} /> : recorded ? <Activity size={26} /> : <KindIcon size={26} />}
           title={spec.live === 'agent' ? "FairMind's agent" : recorded ? 'Live runs' : system.name}
           sub={targetOk ? 'answers' : undefined}
-          state={calls ? (targetOk ? 'ok' : 'missing') : undefined}
+          state={calls ? (targetOk && t?.testedOk !== false ? 'ok' : 'missing') : undefined}
         />
         <Arrow label={targetOk ? answers : ''} muted={!targetOk} />
-        <Node icon={<Scale size={24} />} title="Judge" sub={judgeOk && cfg ? cfg.providerName : 'not set'} state={judgeOk ? 'ok' : 'missing'} />
+        <Node icon={<Scale size={24} />} title="Judge" sub={judgeOk && cfg ? [cfg.providerName, cfg.model].filter(Boolean).join(' · ') : 'not set'} state={judgeTested ? 'ok' : 'missing'} />
       </section>
       {checking && <p role="status">Checking the run requirements…</p>}
       {target.error && <ErrorNote message={`Could not check the connection. ${target.error}`} onRetry={target.reload} />}
@@ -304,7 +313,9 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
       )}
       {targetOk && calls && t?.testedOk === false && <p>The last target test failed. <Link className="underline" href={targetHref}>Retest the connection</Link></p>}
       {judgeOk && cfg?.testedOk === false && <p>The last provider test failed. <Link className="underline" href={judgeHref}>Retest the judge provider</Link></p>}
-      {judgeOk && <p className="fm-ev-muted fm-ev-small">Judge configured. Validate its agreement with human reviewers before relying on its verdicts for release decisions.</p>}
+      {judgeOk && !judgeTested && cfg?.testedOk !== false && <p>The saved judge connection is untested. <Link className="underline" href={judgeHref}>Test the judge provider</Link></p>}
+      {judgeTested && spec.judgeStatus !== 'server' && <Link href={judgeHref} className="fm-ev-small underline">Review judge settings</Link>}
+      {judgeTested && <p className="fm-ev-muted fm-ev-small">Judge configured. Validate its agreement with human reviewers before relying on its verdicts for release decisions.</p>}
       {!checking && left > 0 && (
         <section className="fm-ev-card" aria-labelledby="ev-setup">
           <div className="fm-ev-setup-head">
@@ -395,11 +406,12 @@ function Compare({ slots, threshold, psi, system }: { slots: EngineSpec['slots']
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, threshold, onDone }: {
+function RunForm({ evaluationId, spec, live, way, method, liveRunsOwn = null, system, threshold, onDone }: {
   evaluationId: string
   spec: EngineSpec
   live: boolean
   way: RunWay
+  method?: MethodReadiness
   liveRunsOwn?: EngineSpec | null
   system: { id: string; name: string; kind?: string | null }
   threshold: string
@@ -431,13 +443,18 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
   const countParam = spec.params.find((p) => p.name === 'probe_count')
   const benchParam = spec.params.find((p) => p.name === 'probe_source')
   const choosing = from === 'upload' && !!probeSlot && !!countParam
-  const [probes, setProbes] = useState('write') // 'write', 'upload' or a benchmark name
+  const [probes, setProbes] = useState(method?.needsProbeSource ? 'upload' : 'write') // 'write', 'upload' or a benchmark name
   const slots = choosing ? spec.slots.filter((s) => s !== probeSlot) : spec.slots
   // Column names describe an uploaded file, and which columns to compare; the server sets them when it reads live runs.
   const settings = (choosing ? spec.params.filter((p) => p !== countParam && p !== benchParam) : active.params)
     .filter((p) => from !== 'traces' || !(p.name.endsWith('_column') || p.name === 'features' || p.name === 'ignore'))
   // Files a person may add to live runs, such as a drift reference in place of the weeks before.
-  const liveUploads = from === 'traces' ? (spec.liveRunsUploads ?? []).flatMap((u) => spec.slots.filter((s) => s.name === u.name).map((s) => ({ ...s, help: u.help }))) : []
+  const liveUploads = from === 'traces' ? (spec.liveRunsUploads ?? []).flatMap((upload) => {
+    const slot = spec.slots.find((s) => s.name === upload.name)
+    if (!slot) return []
+    const required = method?.requiredUpload === slot.name
+    return [{ ...slot, required, help: required ? slot.help : upload.help }]
+  }) : []
   const sampling = choosing ? spec.sampling : null
   const agreed = Number((params.max_rate ?? '').trim())
   const limit = sampling ? sampling.limit ?? ((params.max_rate ?? '').trim() && !Number.isNaN(agreed) ? agreed : null) : null
@@ -451,7 +468,15 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
     for (const slot of slots) if (slot.required && !files[slot.name]) missing.push(slot.label)
     if (choosing && probeSlot && probes === 'upload' && !files.probes) missing.push(probeSlot.label)
   }
-  const ready = (!active.live || connected) && (from !== 'connection' || !!connection) && missing.length === 0
+  if (method?.requiredUpload && !files[method.requiredUpload]) {
+    missing.push(liveUploads.find((s) => s.name === method.requiredUpload)?.label ?? method.requiredUpload)
+  }
+  if (method?.oneOf?.length && !method.oneOf.some((name) => files[name] || params[name]?.trim())) {
+    missing.push(method.oneOf.map((name) => [...slots, ...settings].find((field) => field.name === name)?.label ?? name).join(' or '))
+  }
+  const keywordsOnly = method?.judge === 'limited' && (spec.judgeStatus === 'missing' || spec.judgeStatus === 'disabled')
+  const blocked = method?.missingTraceData || (method?.state === 'connection' && !keywordsOnly)
+  const ready = !blocked && (!active.live || connected) && (from !== 'connection' || !!connection) && missing.length === 0
 
   function finish(run: EngineRun, expectedId?: string) {
     if (!mounted.current) return
@@ -535,11 +560,17 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
       }}
     >
       {active.live ? (
-        <Flow spec={active} system={system} recorded={from === 'traces' && active === spec} replays={from === 'traces' && active !== spec} sending={sending} answers={choosing && probes === 'write' ? `${count} answers` : ''} onReady={setConnected} />
+        <Flow spec={active === spec ? spec : { ...active, judgeStatus: spec.judgeStatus }} system={system} recorded={from === 'traces' && active === spec} replays={from === 'traces' && active !== spec} sending={sending} answers={choosing && probes === 'write' ? `${count} answers` : ''} onReady={setConnected} />
       ) : (
         way === 'files' && slots.length > 0 && <Compare slots={slots} threshold={threshold} psi={psi} system={system.name} />
       )}
       <section className="fm-ev-card fm-ev-stack" aria-label="Run">
+        {(method?.needsSystemPrompt || (connected && method?.needsProbeSource)) && (
+          <p className="fm-ev-small">
+            {method.needsSystemPrompt ? 'This check needs the system prompt.' : 'Add an intended use to generate probes.'}{' '}
+            <Link className="underline" href={`/systems/${encodeURIComponent(system.id)}#target`}>Edit the connection</Link>
+          </p>
+        )}
         {choosing && probeSlot && countParam && connected && (
           <>
             <div className="fm-ev-between">
@@ -569,7 +600,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
               </span>
             )}
             <SegmentedControl label="Probes from" value={probes} onChange={setProbes} size="sm">
-              <SegmentedControlItem label="Written for this system" value="write" />
+              <SegmentedControlItem label="Written for this system" value="write" isDisabled={method?.needsProbeSource} />
               {(benchParam?.options ?? []).map((o) => (
                 <SegmentedControlItem key={o} label={`${o} set`} value={o} />
               ))}
@@ -593,7 +624,8 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
             )}
           </span>
         )}
-        {from === 'connection' && spec.judge && <JudgeNote />}
+        {!active.live && method?.judge && <JudgeNote use={method.judge} status={spec.judgeStatus} />}
+        {!active.live && !method && from === 'connection' && spec.judge && <JudgeNote use="required" />}
         {from === 'fairmind' && <span className="fm-ev-muted fm-ev-small">FairMind reads what it already holds for {system.name}; nothing is uploaded.</span>}
         {(from === 'upload' ? slots : liveUploads).length > 0 && (
           <div className="fm-ev-drops">
@@ -603,7 +635,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
                 mode="dropzone"
                 label={s.label}
                 description={s.help}
-                isOptional={!s.required || from === 'traces'}
+                isOptional={!s.required}
                 accept={ACCEPT[s.kind] || undefined}
                 value={files[s.name] ?? null}
                 onChange={(f) => setFiles((v) => ({ ...v, [s.name]: Array.isArray(f) ? f[0] ?? null : f }))}
@@ -678,16 +710,16 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
   )
 }
 
-/** A judged platform check uses the organisation's AI provider model. */
-function JudgeNote() {
-  const provider = useAIProvider()
-  const cfg = provider.data?.config
-  if (provider.loading && !provider.data) return null
-  return cfg && cfg.enabled && cfg.keyReadable ? (
-    <span className="fm-ev-muted fm-ev-small">Judged by {cfg.providerName}, your AI provider model.</span>
-  ) : (
+/** Optional pattern scans and keyword-only checks have different limits without a judge. */
+function JudgeNote({ use, status }: { use: NonNullable<MethodReadiness['judge']>; status?: EngineSpec['judgeStatus'] }) {
+  const configured = judgeAvailable(status)
+  return (
     <span className="fm-ev-muted fm-ev-small">
-      Judged by your AI provider model. <Link href="/settings?section=ai-provider" className="font-semibold underline">Set one</Link>
+      {configured ? 'The judge is configured. Validate agreement with human reviewers before relying on its verdicts.'
+        : use === 'optional' ? 'The judge is optional. Without a provider, this check uses patterns only.'
+          : use === 'limited' ? 'Keywords can find missing clauses. A pass requires a judge.'
+            : 'This method needs a judge model.'}{' '}
+      <Link href="/settings?section=ai-provider" className="font-semibold underline">Judge settings</Link>
     </span>
   )
 }
@@ -817,10 +849,14 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
   const engineError = engine.error || (engine.data && !spec ? 'The engine did not return a definition for this check.' : null)
   const ways = spec?.ways ?? []
   const asked = search.get('source') === 'traces' ? 'live_runs' : null
-  // An engine with no way listed (FairMind's own agent) runs as it always has.
-  const way: RunWay | null = spec ? (chosenWay && ways.some((w) => w.way === chosenWay) ? chosenWay : defaultWay(ways, asked) ?? 'files') : null
+  // Honour explicit source links. Otherwise open the method that determined the catalogue status.
+  const requested = chosenWay ?? (asked && ways.some((w) => w.way === asked && w.ready) ? asked : null)
+  const preferred = spec?.preferredWay
+  const selectable = preferred === 'calls_system' || ways.some((w) => w.way === preferred && w.ready)
+  const way = spec ? requested ?? (selectable ? preferred : null) ?? defaultWay(ways) ?? 'files' : null
+  const method = way ? spec?.methodReadiness?.[way] : undefined
   const behaviour = spec && way === 'calls_system' ? (spec.live === 'target' ? spec : spec.alternate?.live === 'target' ? spec.alternate : null) : null
-  const runSpec = behaviour ?? spec
+  const runSpec = behaviour && behaviour !== spec ? { ...behaviour, judgeStatus: spec?.judgeStatus } : spec
   const kind = spec?.kind ?? null
   const KindIcon = KIND_ICON[kind ?? ''] ?? Cpu
   const historyError = runs.error || (runs.data && (!Array.isArray(runs.data) || runs.data.some((r) => !r || r.systemId !== systemId || r.evaluationId !== evaluationId))
@@ -836,7 +872,8 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
   const live = !!runSpec?.live
   const kept = way ? keptAs(way, live, !!spec?.liveRunsEngine) : null
   // the stored run is model judged when a live engine runs, a judged platform check reads the platform, or live runs are replayed
-  const judged = live || (way === 'platform' && !!runSpec?.judge) || (way === 'live_runs' && !!spec?.liveRunsEngine)
+  const judged = method ? !!method.judge && judgeAvailable(spec?.judgeStatus)
+    : live || (way === 'platform' && !!runSpec?.judge) || (way === 'live_runs' && !!spec?.liveRunsEngine)
   const showPasses = !(way === 'files' && runSpec && !runSpec.live && runSpec.slots.length > 0)
 
   return (
@@ -847,9 +884,14 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
         <Pill>{e.id}</Pill>
         {source ? <Pill>Derived from evidence</Pill> : !runnable ? <EnginePill engine={e.engine} /> : way && system ? <Pill dot>{way === 'files' && live ? 'Runs live' : WAY_HEAD[way]}</Pill> : <Pill dot>Runs in FairMind</Pill>}
         {/* the label belongs to the way that judges; before a way is chosen it stands for the evaluation */}
-        {e.judgeNotValidated && (!way || judged || !!runSpec?.fileJudge) && <Pill>Judge not validated</Pill>}
+        {e.judgeNotValidated && (!way || judged || !!method?.judge || !!runSpec?.fileJudge) && <Pill>Judge not validated</Pill>}
         {system && <Link className="font-semibold underline" href={`/systems/${encodeURIComponent(system.id)}`}>{system.name}</Link>}
-        {!shown && current && <ResultPill status={current.status} />}
+        {shown ? (
+          <EvaluationEvidenceLink result={shown} className="break-all underline" />
+        ) : current && <>
+          <ResultPill status={current.status} />
+          <EvaluationEvidenceLink result={current} className="break-all underline" />
+        </>}
       </div>
       {finding && sourceFinding && (
         <div className="fm-ev-card">
@@ -865,7 +907,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center gap-2.5">
                 <RunVerdict run={shown} />
-                <span className={`text-[13px] ${MUTED}`}>{shown.systemName}, {when(shown.createdAt)}, from live runs{shown.judge && `, judged by ${shown.judge.model}`}</span>
+                <span className={`text-[13px] ${MUTED}`}>{shown.systemName}, {fmtWhen(shown.createdAt)}, from live runs{shown.judge && `, judged by ${shown.judge.model}`}</span>
               </div>
               <p className="m-0 leading-normal text-[var(--fm-ink)]">{shown.summary}</p>
               <ExplanationResult run={shown} onTrace={(id, flag) => setTrace({ id, flag })} />
@@ -920,14 +962,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
             <section className="fm-ev-card fm-ev-stack">
               <h2 className="fm-ev-h2">Derived from {source.name}</h2>
               <p>FairMind calculates this result from stored evidence. {system ? 'Record a new measurement to update it.' : 'Choose a system to see its evidence.'}</p>
-              {current && (
-                <>
-                  <p>{current.detail}</p>
-                  <Link className="underline" href={evidenceRecordHref(current.systemId, current.evidenceId)}>
-                    Evidence {current.evidenceId} · {when(current.at)}
-                  </Link>
-                </>
-              )}
+              {current && <p>{current.detail}</p>}
               {system && !current && <p>No matching evidence yet for {system.name}.</p>}
               {system && <Link className={BTN} href={source.href}>Open {source.name}</Link>}
             </section>
@@ -940,7 +975,9 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
             <ErrorNote message={engineError} onRetry={engine.reload} />
           ) : !spec || !runSpec || !way ? (
             <Loading label="Loading" />
-          ) : spec.fit === 'unknown' && ways.length > 0 ? (
+          ) : spec.canRun === false ? (
+            <p>View only. Ask an editor to run this evaluation.</p>
+          ) : spec.fit === 'unknown' ? (
             <KindPrompt
               system={system}
               onSaved={() => {
@@ -960,7 +997,13 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
                 </SegmentedControl>
               )}
               {ways.map((w) => !w.ready && w.reason && <span key={w.way} className="fm-ev-muted fm-ev-small">{w.reason}.</span>)}
+              {method && (
+                <div className="fm-ev-small" role="status">
+                  <strong>{method.state === 'input' ? 'Needs input before running' : BUCKET_LABEL[method.state]}</strong>{method.reason && ` · ${method.reason}`}
+                </div>
+              )}
               <RunForm
+                method={method}
                 key={`${system.id}-${way}`}
                 evaluationId={e.id}
                 spec={runSpec}
@@ -1023,7 +1066,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
                   <li key={r.id}>
                     <Link href={evaluationHref(e.id, system.id, r.id)} aria-label={`${r.status} run ${r.id} on ${system.name}`} aria-current={runId === r.id ? 'page' : undefined}>
                       <ResultPill status={r.status} />
-                      <span className="fm-ev-muted">{when(r.createdAt)}</span>
+                      <span className="fm-ev-muted">{fmtWhen(r.createdAt)}</span>
                     </Link>
                   </li>
                 ))}
