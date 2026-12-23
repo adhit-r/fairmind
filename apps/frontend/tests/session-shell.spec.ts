@@ -123,3 +123,28 @@ test('sign out clears sibling tabs before slow revocation settles', async ({ con
   await expect(page).toHaveURL(/\/login$/)
   await sibling.close()
 })
+
+test('signup explains domain routing and separates a pilot from an app request', async ({ page }) => {
+  await page.route('**/api/v1/register', route => route.fulfill({ status: 201, json: { status: 'pending' } }))
+  await page.goto('/register')
+  await expect(page.getByText(/An existing team that owns your email domain/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'contact FairMind' })).toHaveAttribute('href', 'https://fairmind.xyz/request-access/')
+  await page.getByLabel('Full name').fill('First Reviewer')
+  await page.getByLabel('Work email').fill('reviewer@grid.test')
+  await page.getByLabel('Organization name').fill('Grid team')
+  await page.getByRole('button', { name: 'Request access' }).click()
+  await expect(page.getByRole('heading', { name: 'Request saved for review' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'support@fairmind.xyz' })).toBeVisible()
+})
+
+test('invited signups keep the email locked and preserve the invitation on sign-in', async ({ page }) => {
+  await page.route('**/api/v1/organizations/invitations/grid-invite', route => route.fulfill({ json: {
+    email: 'invited@grid.test', org_id: 'org-1', org_name: 'Grid team',
+  } }))
+  await page.goto('/register?invite=grid-invite')
+  await expect(page.getByRole('heading', { name: 'Join Grid team' })).toBeVisible()
+  await expect(page.getByLabel('Work email')).toHaveValue('invited@grid.test')
+  await expect(page.getByLabel('Work email')).not.toBeEditable()
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/login?next=%2Finvitations%2Fgrid-invite')
+  await expect(page.getByRole('button', { name: 'Request access' })).toHaveCount(0)
+})

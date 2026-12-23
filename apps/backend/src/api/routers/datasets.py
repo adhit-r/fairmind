@@ -4,6 +4,8 @@ Handles dataset uploads and cleanup
 """
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends
+from fastapi.responses import FileResponse
+from uuid import UUID
 from typing import Dict, Any, Optional
 import logging
 from pydantic import BaseModel
@@ -33,13 +35,10 @@ async def upload_dataset(
     m: OrgMembership = Depends(org_mutator),
 ):
     """
-    Upload a new dataset (CSV/Parquet file)
-    
-    This endpoint:
-    - Validates file type and size
-    - Extracts schema information
-    - Stores file metadata
-    - Returns dataset information
+    Store CSV or Parquet bytes on the API host and return metadata and inferred schema.
+
+    The uploader can download these bytes in the same workspace while they remain
+    on this host. Keep the source and SHA-256 for future evaluations.
     """
     try:
         logger.info(f"Dataset upload started: {file.filename}")
@@ -50,13 +49,16 @@ async def upload_dataset(
             name=name,
             description=description,
             owner_id=m.user_id,
+            org_id=m.org_id,
         )
         
         if result["success"]:
             logger.info(f"Dataset uploaded successfully: {result['dataset']['id']}")
+            dataset = result["dataset"]
+            dataset["download_url"] = f"{router.prefix}/{dataset['id']}/download"
             return DatasetResponse(
                 success=True,
-                dataset=result["dataset"],
+                dataset=dataset,
                 message="Dataset uploaded successfully"
             )
         else:
@@ -67,6 +69,21 @@ async def upload_dataset(
     except Exception as e:
         logger.error(f"Dataset upload failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{dataset_id}/download", response_class=FileResponse)
+def download_dataset(dataset_id: UUID, m: OrgMembership = Depends(org_mutator)):
+    """Return a new upload to its original writer in the same organisation, until cleanup."""
+    path = dataset_service.download_path(dataset_id, m.org_id, m.user_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Dataset unavailable. Upload the original file again.")
+    return FileResponse(
+        path,
+        filename=f"{dataset_id}{path.suffix}",
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
 
 # Cleanup walks the one shared upload directory, so it is a platform-admin job.
 @router.post("/cleanup", dependencies=[Depends(require_admin)])

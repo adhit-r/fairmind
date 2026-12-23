@@ -17,15 +17,16 @@ export function useCanDecide() {
     || selectedOrg?.permissions?.includes('model:write') === true
 }
 
-export const reviewHref = (systemId: string, requestId: string) =>
-  `/systems/${encodeURIComponent(systemId)}?decide=${encodeURIComponent(requestId)}`
+export const approvalRegisterPath = `${API_ENDPOINTS.aiGovernance.approvalRequests}?entity_type=ai_system`
+
+const validId = (id: unknown) => typeof id === 'string' && id.length > 0 && id === id.trim()
 
 /** Only a complete register can establish that a system has never had a request. */
 export function useApprovalRequests() {
-  const requests = useOrgResource<ApprovalRequest[]>(`${API_ENDPOINTS.aiGovernance.approvalRequests}?entity_type=ai_system`)
+  const requests = useOrgResource<ApprovalRequest[]>(approvalRegisterPath)
   if (requests.loading || requests.error) return { ...requests, data: null }
   if (!Array.isArray(requests.data) || !requests.data.every((row) =>
-    row?.id && row.entity_id && typeof row.updatedAt === 'string' && ['pending', 'approved', 'rejected'].includes(row.status)
+    validId(row?.id) && validId(row.entity_id) && typeof row.updatedAt === 'string' && ['pending', 'approved', 'rejected'].includes(row.status)
   )) {
     return { ...requests, data: null, error: 'Incomplete approval register. Please try again.' }
   }

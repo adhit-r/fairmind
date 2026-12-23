@@ -19,6 +19,7 @@ import json
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
@@ -169,11 +170,31 @@ def receive_report(body: LaptopReport, http: Request, db: Session = Depends(get_
     return {"received": True, "apps": len(record["apps"]), "accounts": len(record["accounts"]), "mcpServers": len(record["mcp"])}
 
 
-def reports_as_facts(db: Session, org: str, max_age_days: int = 30) -> List[tuple]:
+@dataclass
+class ReportTimes:
+    """Dates from retained reports, including reports too old to contribute findings."""
+
+    contact: Optional[str] = None
+    observed: Optional[str] = None
+
+    def record(self, contact: str, observed: Optional[str]) -> None:
+        self.contact = max(self.contact or "", contact)
+        if observed:
+            self.observed = max(self.observed or "", observed)
+
+
+def reports_as_facts(db: Session, org: str, max_age_days: int = 30, *, times: Optional[Dict[str, ReportTimes]] = None) -> List[tuple]:
     """Every laptop's latest report as one facts row, as the other laptop sources store theirs."""
-    rows = db.execute(text("SELECT report_json, received_at FROM governance_laptop_reports WHERE org_id = :org"), {"org": org}).fetchall()
+    rows = db.execute(text("SELECT integration_id, report_json, received_at FROM governance_laptop_reports WHERE org_id = :org"), {"org": org})
     cutoff = datetime.now(timezone.utc).timestamp() - max_age_days * 86400
-    devices = [json.loads(r[0]) for r in rows if datetime.fromisoformat(r[1]).timestamp() >= cutoff]
+    devices = []
+    for iid, raw, received in rows:
+        device = json.loads(raw)
+        if times is not None:
+            seen = any(device.get(field) for field in ("apps", "accounts", "mcp", "models"))
+            times.setdefault(iid, ReportTimes()).record(received, received if seen else None)
+        if datetime.fromisoformat(received).timestamp() >= cutoff:
+            devices.append({**device, "observedAt": received})
     return [(KIND, json.dumps({"devices": devices}))] if devices else []
 
 

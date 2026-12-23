@@ -4,7 +4,8 @@ import { useParams } from 'next/navigation'
 import { useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { withPackSystem } from '@/lib/assurance/packScope'
-import { GATE_KINDS, decisionsFor, useAIProvider, usePackActions, useRun, useWaitingRuns, useWorkflow, versionName, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
+import { GATE_KINDS, decisionsFor, usePackActions, useRun, useWaitingRuns, useWorkflow, versionName, type Decision, type RunEvent } from '@/lib/api/hooks/usePacks'
+import { StepEditor } from '@/components/packs/StepEditor'
 import { IsoFigure } from '@/components/packs/IsoFigure'
 import { runFigure } from '@/components/packs/figures'
 import { BTN, BTN_P, Crumbs, ErrorNote, Heading, LABEL, LINE, Loading, MUTED, Num, Pill, StatusPill, lifecycleStage, cap, when } from '@/components/packs/parts'
@@ -19,7 +20,7 @@ const DECISION_LABEL: Record<Decision, [string, string]> = {
   reject: ['Reject', 'Rejecting'],
 }
 
-/** One line on what an event recorded: a step's submitted output, a decision, or the evidence seal. */
+/** What an event recorded: a step's submitted output, a decision, or the evidence seal. */
 function detailOf(e: RunEvent): string {
   const p = e.payload ?? {}
   if (typeof p.summary === 'string') {
@@ -41,6 +42,23 @@ function detailOf(e: RunEvent): string {
   return ''
 }
 
+function LedgerRecord({ event }: { event: RunEvent }) {
+  const detail = detailOf(event)
+  const { reportedDraftMode, externalReference } = event.payload ?? {}
+  return (
+    <div className="grid gap-1 [overflow-wrap:anywhere]">
+      {!!reportedDraftMode && <p>Draft reviewed by a person</p>}
+      {typeof externalReference === 'string' && <p>External record supplied by reviewer · {externalReference}</p>}
+      {detail.length > 120 ? (
+        <details>
+          <summary className="cursor-pointer font-medium underline">Full record for event {event.seq}</summary>
+          <p className="mt-1 whitespace-pre-wrap">{detail}</p>
+        </details>
+      ) : <span className="whitespace-pre-wrap">{detail}</span>}
+    </div>
+  )
+}
+
 /** Remounts per organisation and run, so drafted output, notes and errors never carry over to another run. */
 export default function RunPage() {
   const { runId } = useParams<{ runId: string }>()
@@ -51,17 +69,11 @@ export default function RunPage() {
 function RunView({ runId }: { runId: string }) {
   const me = useSession().user?.id ?? null
   const run = useRun(runId)
-  const { decideRun, submitStepOutput, runAgent } = usePackActions()
-  const provider = useAIProvider()
-  const [agentBusy, setAgentBusy] = useState<'step' | 'all' | null>(null)
-  const [agentFailure, setAgentFailure] = useState<string | null>(null)
+  const { decideRun } = usePackActions()
   const workflow = useWorkflow(run.data?.workflowId, run.data?.systemId ?? undefined)
   const waiting = useWaitingRuns()
   const [notes, setNotes] = useState('')
   const [deciding, setDeciding] = useState<Decision | null>(null)
-  const [output, setOutput] = useState('')
-  const [route, setRoute] = useState('')
-  const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
   const view = useMemo(() => {
@@ -90,42 +102,7 @@ function RunView({ runId }: { runId: string }) {
       current: steps.find((s) => s.id === r.currentStep) ?? null,
       titleOf: (id: string | null) => (id ? steps.find((s) => s.id === id)?.title ?? id : ''),
     }
-  }, [run.data, workflow.data, waiting.data])
-
-  async function submit() {
-    if (!run.data?.currentStep) return
-    setSubmitting(true)
-    setFailure(null)
-    const res = await submitStepOutput(runId, run.data.currentStep, output.trim(), route || undefined)
-    setSubmitting(false)
-    if (res.error) setFailure(res.error)
-    else {
-      setOutput('')
-      setRoute('')
-    }
-    run.reload()
-    waiting.reload()
-  }
-
-  /** The agent does the waiting step; with `all` it carries on until the run needs a decision or ends. */
-  async function agent(all: boolean) {
-    if (!run.data?.currentStep) return
-    setAgentBusy(all ? 'all' : 'step')
-    setAgentFailure(null)
-    let current = run.data
-    for (let i = 0; i < 20 && current.waitingFor === 'input' && current.currentStep; i++) {
-      const res = await runAgent(runId, current.currentStep)
-      if (res.error || !res.data) {
-        setAgentFailure(res.error)
-        break
-      }
-      current = res.data
-      if (!all) break
-    }
-    setAgentBusy(null)
-    run.reload()
-    waiting.reload()
-  }
+  }, [run.data, waiting.data])
 
   async function decide(decision: Decision) {
     setDeciding(decision)
@@ -150,11 +127,8 @@ function RunView({ runId }: { runId: string }) {
 
   const r = run.data
   const isWaiting = r.status === 'waiting'
-  const branches = view.current && view.current.next.length > 1 ? view.current.next : []
   const decisions = view.current ? decisionsFor(view.current) : []
   const stage = workflow.data ? lifecycleStage(workflow.data.stage) : null
-  const cfg = provider.data?.config ?? null
-  const aiOn = !!cfg && cfg.enabled && cfg.keyReadable
   const stepsTotal = r.steps.length
 
   return (
@@ -188,16 +162,8 @@ function RunView({ runId }: { runId: string }) {
             <h2 className="m-0 text-base font-semibold text-[var(--fm-ink)]">{r.waitingFor === 'approval' ? 'Your decision' : r.waitingFor === 'input' ? 'This step' : 'Where it stands'}</h2>
           </div>
           {r.waitingFor === 'input' && view.current ? (
-            <form
-              className="flex flex-col gap-3.5"
-              onSubmit={(e) => {
-                e.preventDefault()
-                submit()
-              }}
-            >
-              <p className="m-0 leading-normal text-[var(--fm-ink)]">
-                The run is at <b className="font-semibold">{view.current.title}</b>. The agent can do this step, or you can record it yourself. Either way it goes on the ledger with who or what did it, and every decision still waits for a person.
-              </p>
+            <div className="flex flex-col gap-3.5">
+              <b className="font-semibold">{view.current.title}</b>
               {view.current.detail && <p className={`m-0 text-[13px] leading-normal ${MUTED}`}>{view.current.detail}</p>}
               <dl className="m-0 flex flex-col gap-2.5 text-[13px]">
                 {([
@@ -213,63 +179,12 @@ function RunView({ runId }: { runId: string }) {
                     </div>
                   ))}
               </dl>
-              <div className="flex flex-col gap-2 rounded-[10px] border border-[var(--fm-line)] p-3">
-                <p className={`m-0 text-[13px] leading-normal ${MUTED}`}>
-                  {aiOn ? (
-                    <>
-                      The agent uses your organisation&apos;s model: <b className="font-semibold text-[var(--fm-ink)]">{cfg!.providerName}, {cfg!.model}</b>.
-                    </>
-                  ) : (
-                    <>
-                      No AI provider is switched on, so the agent works by rules: it lists what is on file and what is missing, and leaves the judgement to the reviewer.{' '}
-                      <Link href="/settings?section=ai-provider" className="font-semibold text-[var(--fm-ink)] underline">Set up a provider</Link>
-                    </>
-                  )}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={BTN_P} disabled={agentBusy !== null || submitting} onClick={() => agent(false)}>
-                    {agentBusy === 'step' ? 'Doing this step' : 'Let the agent do this step'}
-                  </button>
-                  <button type="button" className={BTN} disabled={agentBusy !== null || submitting} onClick={() => agent(true)}>
-                    {agentBusy === 'all' ? 'Working to the next decision' : 'Run to the next decision'}
-                  </button>
-                </div>
-                {agentFailure && <ErrorNote message={agentFailure} />}
-              </div>
-              <p className="m-0 text-[13px] font-semibold text-[var(--fm-ink)]">Or record it yourself</p>
-              {branches.length > 0 && (
-                <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
-                  <legend className="mb-1.5 text-[13px] font-semibold text-[var(--fm-ink)]">Where next</legend>
-                  {branches.map((b) => (
-                    <label key={b.to} className="flex items-center gap-2 text-sm text-[var(--fm-ink)]">
-                      <input type="radio" name="route" value={b.label ?? ''} checked={route === b.label} onChange={() => setRoute(b.label ?? '')} required />
-                      {cap(b.label ?? view.titleOf(b.to))}
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="output" className="text-[13px] font-semibold text-[var(--fm-ink)]">What you did and found</label>
-                <textarea
-                  id="output"
-                  value={output}
-                  onChange={(e) => setOutput(e.target.value)}
-                  rows={4}
-                  required
-                  className="resize-y rounded-[10px] border border-[var(--fm-line)] bg-white p-2.5 text-sm text-[var(--fm-ink)] focus:border-[var(--fm-ink)] focus:outline-none"
-                />
-              </div>
-              {failure && <ErrorNote message={failure} />}
-              <div>
-                <button type="submit" className={BTN} disabled={submitting || agentBusy !== null || !output.trim() || (branches.length > 0 && !route)}>
-                  {submitting ? 'Recording' : 'Record and continue'}
-                </button>
-              </div>
-            </form>
+              <StepEditor key={view.current.id} runId={r.id} step={view.current} onAccepted={() => { run.reload(); waiting.reload() }} />
+            </div>
           ) : r.waitingFor === 'approval' ? (
             <>
               <p className="m-0 leading-normal text-[var(--fm-ink)]">
-                The agent is holding at {view.titleOf(r.currentStep) ? <b className="font-semibold">{view.titleOf(r.currentStep)}</b> : 'the gate'}. Nothing in your systems changes until you decide.
+                The agent is holding at {view.titleOf(r.currentStep) ? <b className="font-semibold">{view.titleOf(r.currentStep)}</b> : 'the gate'}. Your decision controls which branch the workflow follows.
               </p>
               {view.current?.detail && <p className={`m-0 text-[13px] leading-normal ${MUTED}`}>{view.current.detail}</p>}
               {workflow.data && (workflow.data.approver || workflow.data.gateConditions || workflow.data.separationOfDuties) && (
@@ -298,6 +213,9 @@ function RunView({ runId }: { runId: string }) {
                   className="resize-y rounded-[10px] border border-[var(--fm-line)] bg-white p-2.5 text-sm text-[var(--fm-ink)] focus:border-[var(--fm-ink)] focus:outline-none"
                 />
               </div>
+              {r.proposalBy && r.proposalBy !== me && (
+                <p className={cn('m-0 text-[13px]', MUTED)}>Proposal recorded by {r.proposalBy === 'agent' ? 'the agent' : 'a person'}. Approval is pending.</p>
+              )}
               {me && r.proposalBy === me && (
                 <p role="note" className="m-0 rounded-[10px] border border-[#f3d38a] bg-[#fff8e6] px-3 py-2.5 text-[13px] leading-snug text-[#7a5200]">
                   You recorded the proposal this decision is about.
@@ -370,8 +288,8 @@ function RunView({ runId }: { runId: string }) {
                     <td className={`py-[9px] pr-3 tabular-nums ${MUTED}`}>{e.seq}</td>
                     <td className="py-[9px] pr-3 font-mono text-xs">{e.kind}</td>
                     <td className="py-[9px] pr-3">{view.titleOf(e.stepId) || <span className="text-[var(--fm-ink3)]">Run</span>}</td>
-                    <td className="max-w-[280px] py-[9px] pr-3 leading-snug" title={detailOf(e) || undefined}>
-                      <span className="line-clamp-2">{detailOf(e)}</span>
+                    <td className="max-w-[280px] py-[9px] pr-3 leading-snug">
+                      <LedgerRecord event={e} />
                     </td>
                     <td className={`whitespace-nowrap py-[9px] pr-3 ${MUTED}`}>{when(e.createdAt)}</td>
                     <td className="py-[9px] pr-3 font-mono text-xs text-[var(--fm-ink3)]" title={e.prevHash ?? undefined}>{e.prevHash ? e.prevHash.slice(0, 10) : 'Genesis'}</td>

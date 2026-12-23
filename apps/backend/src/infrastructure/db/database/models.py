@@ -3,6 +3,7 @@ Database models for AI BOM system
 """
 
 from sqlalchemy import BigInteger, Column, String, Integer, Float, DateTime, Text, JSON, ForeignKey, Enum, Boolean, UUID, UniqueConstraint
+from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.orm import relationship
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.sql import func
@@ -193,6 +194,9 @@ class ComplianceReport(Base):
     org_id = Column(String, nullable=False)
     framework = Column(String, nullable=False)
     schedule_id = Column(String, nullable=True)
+    # Keep the identity shown on the PDF even if the system is renamed or removed.
+    system_id = Column(String, nullable=True)
+    system_name = Column(String, nullable=True)
     overall_score = Column(Float, nullable=False)
     status = Column(String, nullable=False)
     report_type = Column(String, nullable=False)
@@ -301,7 +305,8 @@ class AuditLog(Base):
 
     # Additional context
     details = Column(JSON, default=dict)
-    ip_address = Column(String, nullable=True)
+    # Match 001_initial_schema. Psycopg binds even a missing address as a typed parameter.
+    ip_address = Column(String().with_variant(INET(), "postgresql"), nullable=True)
     user_agent = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 

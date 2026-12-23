@@ -3,12 +3,13 @@ Advanced Bias Detection API Routes
 Provides endpoints for sophisticated bias detection methods
 """
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from typing import Dict, List, Optional, Any
 from pydantic import BaseModel, Field
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -106,8 +107,41 @@ class AnalysisResponse(BaseModel):
     metadata: Dict[str, Any]
     stored_id: Optional[str] = None  # set when stored against a system
     finding_id: Optional[str] = None
+    stored_url: Optional[str] = Field(None, description="Authenticated GET path for the saved analysis")
 
-def _respond(result: Any, kind: str, http: Request, user: TokenData, db: Session, system_id: Optional[str], inputs: Dict[str, Any]) -> AnalysisResponse:
+
+# Preserve the short names consumed by existing readers. Only these method
+# settings and the three below are copied into the reproducible input summary.
+_SUMMARY_KEYS = {
+    "treatment_variable": "treatment",
+    "outcome_variable": "outcome",
+    "protected_attributes": "attributes",
+    "intersection_groups": "groups",
+    "attack_vectors": "attack_vectors",
+    "context_features": "contexts",
+}
+_OPTION_KEYS = (*_SUMMARY_KEYS, "confounders", "intervention_strategy", "time_column")
+
+
+def _stored_inputs(rows: List[Dict[str, Any]], metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Hash only the validated row array, keeping row order and sorting all object keys.
+
+    Use Python's compact JSON with native Unicode, UTF-8 and finite numbers.
+    Options come from the method's effective settings, including its defaults.
+    """
+    try:
+        encoded = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Analysis rows must be valid UTF-8 JSON with finite numbers") from exc
+    return {
+        "rows": len(rows),
+        **{label: metadata[name] for name, label in _SUMMARY_KEYS.items() if name in metadata},
+        "options": {name: metadata[name] for name in _OPTION_KEYS if name in metadata},
+        "rows_sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+
+
+def _respond(result: Any, kind: str, http: Request, user: TokenData, db: Session, system_id: Optional[str], rows: List[Dict[str, Any]]) -> AnalysisResponse:
     """The response; stored against the system, with a finding on high risk, when a system was given."""
     response = AnalysisResponse(
         success=True, analysis_id=result.analysis_id, timestamp=result.timestamp, bias_type=result.bias_type.value,
@@ -118,11 +152,16 @@ def _respond(result: Any, kind: str, http: Request, user: TokenData, db: Session
     if system_id:
         severity = str(result.risk_assessment.get("risk_level") or "").lower() or None
         out = store.record(
-            db, org_id=_caller_org(http), system_id=system_id, kind=kind, inputs=inputs,
+            db, org_id=_caller_org(http), system_id=system_id, kind=kind,
+            inputs=_stored_inputs(rows, result.metadata),
             result=json.loads(response.model_dump_json()), verdict=store.verdict_for(severity), severity=severity,
             actor=_authenticated_actor(user), closed_statuses=list(CLOSED_RISK_STATUSES), risk_score=_risk_score("high", "likely"),
         )
-        response = response.model_copy(update={"stored_id": out["id"], "finding_id": out["findingId"]})
+        response = response.model_copy(update={
+            "stored_id": out["id"],
+            "stored_url": http.url_for("stored_advanced_bias_analysis", stored_id=out["id"]).path,
+            "finding_id": out["findingId"],
+        })
     return response
 
 
@@ -137,7 +176,7 @@ def list_analyses(system_id: str, http: Request, current_user: TokenData = Depen
     return store.list_for_system(db, _caller_org(http), system_id, sorted(KINDS))
 
 
-@router.get("/analyses/{stored_id}", summary="One stored analysis with its full result")
+@router.get("/analyses/{stored_id}", name="stored_advanced_bias_analysis", summary="One stored analysis with its full result")
 def get_analysis(stored_id: str, http: Request, current_user: TokenData = Depends(get_current_active_user), db: Session = Depends(get_db)):
     row = store.get_one(db, _caller_org(http), stored_id, sorted(KINDS))
     if not row:
@@ -179,7 +218,7 @@ async def analyze_causal_bias(request: CausalAnalysisRequest, http: Request, cur
             confounders=request.confounders
         )
         
-        return _respond(result, "causal", http, current_user, db, request.system_id, {"rows": len(request.data), "treatment": request.treatment_variable, "outcome": request.outcome_variable, "attributes": request.protected_attributes})
+        return _respond(result, "causal", http, current_user, db, request.system_id, request.data)
         
     except HTTPException:
         raise
@@ -205,7 +244,7 @@ async def analyze_counterfactual_bias(request: CounterfactualAnalysisRequest, ht
             intervention_strategy=request.intervention_strategy
         )
         
-        return _respond(result, "counterfactual", http, current_user, db, request.system_id, {"rows": len(request.model_predictions), "attributes": request.protected_attributes})
+        return _respond(result, "counterfactual", http, current_user, db, request.system_id, request.model_predictions)
         
     except HTTPException:
         raise
@@ -231,7 +270,7 @@ async def analyze_intersectional_bias(request: IntersectionalAnalysisRequest, ht
             outcome_variable=request.outcome_variable
         )
         
-        return _respond(result, "intersectional", http, current_user, db, request.system_id, {"rows": len(request.data), "groups": request.intersection_groups, "outcome": request.outcome_variable})
+        return _respond(result, "intersectional", http, current_user, db, request.system_id, request.data)
         
     except HTTPException:
         raise
@@ -257,7 +296,7 @@ async def analyze_adversarial_bias(request: AdversarialTestingRequest, http: Req
             protected_attributes=request.protected_attributes
         )
         
-        return _respond(result, "adversarial", http, current_user, db, request.system_id, {"rows": len(request.model_predictions), "attack_vectors": request.attack_vectors, "attributes": request.protected_attributes})
+        return _respond(result, "adversarial", http, current_user, db, request.system_id, request.model_predictions)
         
     except HTTPException:
         raise
@@ -284,7 +323,7 @@ async def analyze_temporal_bias(request: TemporalAnalysisRequest, http: Request,
             protected_attributes=request.protected_attributes
         )
         
-        return _respond(result, "temporal", http, current_user, db, request.system_id, {"rows": len(request.time_series_data), "outcome": request.outcome_variable, "attributes": request.protected_attributes})
+        return _respond(result, "temporal", http, current_user, db, request.system_id, request.time_series_data)
         
     except HTTPException:
         raise
@@ -311,7 +350,7 @@ async def analyze_contextual_bias(request: ContextualAnalysisRequest, http: Requ
             outcome_variable=request.outcome_variable
         )
         
-        return _respond(result, "contextual", http, current_user, db, request.system_id, {"rows": len(request.data), "contexts": request.context_features, "outcome": request.outcome_variable, "attributes": request.protected_attributes})
+        return _respond(result, "contextual", http, current_user, db, request.system_id, request.data)
         
     except HTTPException:
         raise

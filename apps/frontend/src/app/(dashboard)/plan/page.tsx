@@ -261,7 +261,7 @@ export default function PlanPage() {
     return (
       <div className="fm-page">
         {board.error ? (
-          <EmptyState title="The plan could not load" description={board.error} actions={<Button label="Try again" onClick={() => void board.reload()} />} />
+          <EmptyState title="Team tasks could not load" description={board.error} actions={<Button label="Try again" onClick={() => void board.reload()} />} />
         ) : (
           <VStack gap={3} aria-busy="true">
             <Skeleton height={36} />
@@ -277,8 +277,8 @@ export default function PlanPage() {
       <div className="fm-page">
         <VStack gap={5} className="pl-narrow">
           <VStack gap={1}>
-            <Heading level={1}>Governance plan</Heading>
-            <Text color="secondary">Answer a few questions and FairMind builds the plan: which controls apply, who owns them, and what proves each one.</Text>
+            <Heading level={1}>Team tasks</Heading>
+            <Text color="secondary">Answer a few questions to identify your organisation’s controls, their owners and the evidence each needs.</Text>
           </VStack>
           <Card padding={5}>
             <Discovery d={d.discovery} onAnswer={board.answer} onGenerate={board.generate} />
@@ -301,9 +301,8 @@ export default function PlanPage() {
         <HStack gap={4} hAlign="between" vAlign="end" wrap="wrap">
           <VStack gap={2}>
             {frameworks.length > 0 && <Text type="supporting">Governance plan · {frameworks.map((f) => shortName(f.name)).join(', ')}</Text>}
-            <Heading level={1}>
-              {proven} of {all.length} controls proven
-            </Heading>
+            <Heading level={1}>Team tasks</Heading>
+            <Text>{proven} of {all.length} controls proven</Text>
             <div style={{ width: 320, maxWidth: '100%' }}>
               <ProgressBar label="Controls proven" isLabelHidden value={proven} max={Math.max(all.length, 1)} />
             </div>

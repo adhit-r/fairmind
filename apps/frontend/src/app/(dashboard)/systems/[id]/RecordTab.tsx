@@ -50,6 +50,21 @@ export function RecordTab({ seals, approval }: { seals: DecisionSeal[]; approval
                       Broken
                     </span>
                   )}
+                  <div className="col-span-2 min-w-0 break-words pt-1 text-[12px] text-[var(--fm-ink2)]">
+                    <p>{s.evidenceCount} sealed · {v.addedSince} added later{broken ? ` · ${broken}` : ''}</p>
+                    <details>
+                      <summary className="cursor-pointer">Decision identifiers and evidence hash</summary>
+                      <div className="break-all">
+                        <p>Request {s.requestId || 'unavailable'}{s.decisionId && ` · Decision ${s.decisionId}`}</p>
+                        {s.gate?.verdict && <p>Gate at decision · {word(s.gate.verdict)}</p>}
+                        <p>System version · {s.gate?.systemVersion || 'Not recorded'}</p>
+                        {!!s.evidenceIds?.length && <p>Sealed evidence · {s.evidenceIds.join(', ')}</p>}
+                        <code>{s.chainHead}</code>
+                        {v.changed.length > 0 && <p>Changed records · {v.changed.join(', ')}</p>}
+                        {v.missing.length > 0 && <p>Missing records · {v.missing.join(', ')}</p>}
+                      </div>
+                    </details>
+                  </div>
                 </li>
               )
             })}

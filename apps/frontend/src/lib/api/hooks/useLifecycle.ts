@@ -102,8 +102,14 @@ export function useRetirement(systemId: string | undefined, reason?: RetireReaso
   const q = useGet<RetirementPayload>(systemId ? `${GOV}/systems/${systemId}/retirement${qs ? `?${qs}` : ''}` : null)
   const retire = async (body: { reason: RetireReason; replacedBy?: string; lastDay: string; retainYears: number; confirmed: string[]; note?: string }) => {
     const res = await apiClient.post<{ retired: Retirement }>(`${GOV}/systems/${systemId}/retire`, body, { enableRetry: false })
-    if (!res.success || !res.data) throw new Error(res.error || 'Could not retire the system')
-    return res.data.retired
+    if (res.success && res.data?.retired) return res.data.retired
+    // A proxy failure can follow a successful commit. Read the sealed result without replaying the POST.
+    const status = res.apiError?.status
+    if (!status || status >= 500 || status === 409) {
+      const saved = await apiClient.get<RetirementPayload>(`${GOV}/systems/${systemId}/retirement`)
+      if (saved.success && saved.data?.retired) return saved.data.retired
+    }
+    throw new Error(res.error || 'Could not retire the system')
   }
   return { ...q, retire }
 }

@@ -67,8 +67,21 @@ const planSchema = z.object({
   suites: z.array(z.object({ suiteVersionId: z.string() })).optional(),
 })
 
+const planPreflightSchema = z.strictObject({
+  planId: z.string().min(1),
+  lifecyclePhase,
+  canCreateRun: z.boolean(),
+  blockers: z.array(z.strictObject({
+    code: z.string().trim().min(1),
+    message: z.string().trim().min(1),
+    suiteVersionId: z.string().trim().min(1).nullable(),
+    suiteOrdinal: z.number().int().nonnegative().nullable(),
+  }).refine((blocker) => (blocker.suiteVersionId === null) === (blocker.suiteOrdinal === null))),
+}).refine((result) => result.canCreateRun === (result.blockers.length === 0))
+
 const suiteVersionSchema = z.object({
   id: z.string(),
+  workerType: z.enum(['fairmind_worker', 'external_provider', 'imported_report']),
   requiredInputRoles: z.array(z.string()),
 })
 
@@ -93,7 +106,9 @@ const artifactStateSchema = z.strictObject({
 export type RunJobs = z.infer<typeof runJobsSchema>
 export type SuiteAttempt = z.infer<typeof attemptSchema>
 export type TargetVersion = z.infer<typeof targetVersionSchema>
+export type SuiteInputs = z.infer<typeof suiteVersionSchema>
 export type EvaluationPlanSummary = z.infer<typeof planSchema>
+export type PlanPreflight = z.infer<typeof planPreflightSchema>
 export type LifecyclePhase = z.infer<typeof lifecyclePhase>
 export type EvaluationRunSummary = z.infer<typeof runSummarySchema>
 export type ArtifactState = z.infer<typeof artifactStateSchema>
@@ -108,8 +123,8 @@ export class AssuredRequestError extends Error {
   get reasonCode() { return this.apiError?.reasonCode }
 }
 
-async function read<T>(endpoint: string, schema: z.ZodType<T>, fallback: string): Promise<T> {
-  const response = await apiClient.get<unknown>(endpoint)
+async function read<T>(endpoint: string, schema: z.ZodType<T>, fallback: string, options?: { enableRetry: boolean }): Promise<T> {
+  const response = await apiClient.get<unknown>(endpoint, options)
   if (!response.success) throw new AssuredRequestError(response.apiError, fallback)
   return schema.parse(response.data)
 }
@@ -129,22 +144,43 @@ export function fetchPlans(orgId: string, systemId: string) {
     'Unable to load the evaluation plans.')
 }
 
-/** Each suite version's required input roles, by id. */
-export async function fetchSuiteInputRoles(orgId: string) {
+/** A plan's delivery mode alone does not identify which suites use the sandbox. */
+export async function fetchSuiteInputs(orgId: string) {
   const suites = await read(API_ENDPOINTS.aiGovernance.evaluationV2SuiteVersions(orgId), z.array(suiteVersionSchema),
     'Unable to load the evaluation suites.')
-  return new Map(suites.map((suite) => [suite.id, suite.requiredInputRoles]))
+  return new Map(suites.map((suite) => [suite.id, suite]))
+}
+
+/** Check the same plan and phase the server will revalidate when starting the run. */
+export async function fetchPlanPreflight(orgId: string, systemId: string, planId: string, phase: LifecyclePhase): Promise<PlanPreflight> {
+  const endpoint = API_ENDPOINTS.aiGovernance.evaluationV2PlanPreflight(orgId, systemId, planId)
+  const response = await apiClient.get<unknown>(`${endpoint}?lifecyclePhase=${phase}`, { enableRetry: false })
+  if (!response.success) throw new AssuredRequestError(response.apiError, 'Unable to check the evaluation plan.')
+  const result = planPreflightSchema.safeParse(response.data)
+  if (!result.success || result.data.planId !== planId || result.data.lifecyclePhase !== phase) {
+    throw new AssuredRequestError(undefined, 'Could not verify the preflight result for this plan and phase.')
+  }
+  return result.data
 }
 
 /** Start a manual run of one plan; the server's preflight decides whether it may start. */
-export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase) {
+export async function startPlanRun(orgId: string, systemId: string, planId: string, phase: LifecyclePhase, idempotencyKey: string) {
   const response = await apiClient.post<unknown>(
     API_ENDPOINTS.aiGovernance.evaluationV2PlanRuns(orgId, systemId, planId),
     { trigger: 'manual', lifecyclePhase: phase },
-    { headers: { 'Idempotency-Key': crypto.randomUUID() } },
+    { headers: { 'Idempotency-Key': idempotencyKey } },
   )
   if (!response.success) throw new AssuredRequestError(response.apiError, 'The run did not start.')
-  return z.object({ id: z.string() }).parse(response.data)
+  // The same checks apply to a 201 and an idempotent replay. Do not link
+  // to a different run if the response cannot confirm this submission.
+  return z.object({
+    id: z.string().trim().min(1),
+    organizationId: z.literal(orgId),
+    systemId: z.literal(systemId),
+    planId: z.literal(planId),
+    lifecyclePhase: z.literal(phase),
+    trigger: z.literal('manual'),
+  }).parse(response.data)
 }
 
 export function fetchRunSummaries(orgId: string, systemId: string) {
@@ -153,9 +189,10 @@ export function fetchRunSummaries(orgId: string, systemId: string) {
 }
 
 export function lookupArtifacts(orgId: string, digests: string[]) {
+  // The panel offers an explicit retry. Report scan failures immediately while plans load independently.
   const query = digests.map((digest) => `sha256=${encodeURIComponent(digest)}`).join('&')
   return read(`${API_ENDPOINTS.aiGovernance.evaluationV2Artifacts(orgId)}?${query}`, z.array(artifactStateSchema),
-    'Unable to read the input scan state.')
+    'Unable to read the input scan state.', { enableRetry: false })
 }
 
 export async function cancelEvaluation(
@@ -175,9 +212,18 @@ const uploadSchema = z.object({
   state: z.enum(['quarantined', 'available']),
 })
 
-/** Upload one CSV or JSON input; the server scans it and admits or rejects it in the same request. */
-export async function uploadArtifact(orgId: string, file: File) {
-  const mediaType = file.name.toLowerCase().endsWith('.json') ? 'application/json' : 'text/csv'
+export function isUploadMediaType(value: string) {
+  return value === 'text/csv' || value === 'application/json'
+}
+
+/** Each digest is stored once per organization. A retry cannot change its media type. */
+export async function uploadArtifact(orgId: string, file: File, declaredType: string | null) {
+  const name = file.name.toLowerCase()
+  const mediaType = name.endsWith('.json') ? 'application/json' : name.endsWith('.csv') ? 'text/csv' : file.type
+  if (!isUploadMediaType(mediaType)) throw new Error('Choose a CSV or JSON file.')
+  if (declaredType !== null && mediaType !== declaredType) {
+    throw new Error(`This input requires ${declaredType}. Check the file format before uploading.`)
+  }
   const response = await apiClient.post<unknown>(
     API_ENDPOINTS.aiGovernance.evaluationV2Artifacts(orgId),
     file,

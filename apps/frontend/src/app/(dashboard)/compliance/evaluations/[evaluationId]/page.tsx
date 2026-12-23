@@ -32,6 +32,7 @@ import { KIND_LABEL } from '@/astryx/data/discovery'
 import { defaultWay, keptAs, presetFor, proves } from '@/astryx/data/evaluations'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
+import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { evaluationHref, findingHref, recordParam } from '@/lib/assurance/evaluationLinks'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { TraceView } from '@/components/traces/TraceView'
@@ -216,7 +217,7 @@ const WAY_LABEL: Record<RunWay, string> = { calls_system: 'Call the system', liv
 const WAY_ICON: Record<RunWay, typeof Plug> = { calls_system: Plug, live_runs: Activity, platform: Network, fairmind_data: Database, files: Upload }
 /** What a ready or missing way reads as beside the system. */
 const WAY_STATE: Partial<Record<RunWay, [ready: string, missing: string]>> = {
-  calls_system: ['Connected', 'Not connected'],
+  calls_system: ['Connection saved', 'Not connected'],
   live_runs: ['Live runs this week', 'No live runs'],
   platform: ['Platform connected', 'Platform not connected'],
   fairmind_data: ['On file in FairMind', 'Nothing on file yet'],
@@ -255,17 +256,24 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
   const calls = spec.live === 'target' && !recorded // live runs already hold the answers, so the system is not called
   const target = useSystemTarget(calls ? system.id : undefined)
   const cfg = provider.data?.config
-  const judgeOk = !!cfg && cfg.enabled && cfg.keyReadable
   const t = target.data?.target
-  const targetOk = !calls || (!!t && t.authReadable)
-  const checking = (calls && target.loading && !target.data) || (provider.loading && !provider.data)
-  useEffect(() => onReady(judgeOk && targetOk), [judgeOk, targetOk, onReady])
+  const runner = calls && t?.via === 'runner'
+  const checking = (calls && target.loading) || provider.loading
+  const judgeOk = !provider.error && !!cfg?.enabled && !!cfg.keyReadable
+  const targetOk = !calls || (!target.error && !!t?.authReadable && !runner)
+  useEffect(() => onReady(!checking && judgeOk && targetOk), [checking, judgeOk, targetOk, onReady])
+  const targetHref = `/systems/${encodeURIComponent(system.id)}#target`
+  const judgeHref = '/settings?section=ai-provider'
+  const targetLabel = runner ? 'Run from your private network' : targetOk ? `${system.name} configured`
+    : !t ? `Connect ${system.name}` : `Enter ${system.name}'s auth value again`
+  const judgeLabel = !cfg ? 'Set a judge model' : !cfg.enabled ? 'Enable the judge model'
+    : !cfg.keyReadable ? 'Enter the judge provider key again' : `Judge set: ${cfg.providerName}`
   const KindIcon = KIND_ICON[system.kind ?? ''] ?? Cpu
   const steps = [
-    ...(calls
-      ? [{ done: targetOk, label: targetOk ? `${system.name} connected` : t ? `Enter ${system.name}'s auth value again` : `Connect ${system.name}`, href: `/systems/${encodeURIComponent(system.id)}#target`, action: 'Connect' }]
+    ...(calls && !target.error
+      ? [{ done: targetOk, label: targetLabel, href: targetHref, action: runner ? 'Runner setup' : 'Connect' }]
       : []),
-    { done: judgeOk, label: judgeOk && cfg ? `Judge set: ${cfg.providerName}` : 'Set a judge model', href: '/settings?section=ai-provider', action: 'Set up' },
+    ...(!provider.error ? [{ done: judgeOk, label: judgeLabel, href: judgeHref, action: 'Set up' }] : []),
   ]
   const left = steps.filter((s) => !s.done).length
   const ring = 2 * Math.PI * 16
@@ -273,7 +281,7 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
     <>
       <section className="fm-ev-card fm-ev-flow" aria-label="How it runs">
         <Node icon={<img src="/logo.png" alt="" width={30} height={30} />} title="FairMind" sub={recorded ? 'reads runs' : replays ? 'replays decisions' : 'writes probes'} />
-        <Arrow label={calls && !targetOk ? 'no connection' : sending} broken={calls && !targetOk} />
+        <Arrow label={runner ? 'local runner' : calls && !targetOk ? 'no connection' : sending} broken={calls && !targetOk} />
         <Node
           icon={spec.live === 'agent' ? <Bot size={26} /> : recorded ? <Activity size={26} /> : <KindIcon size={26} />}
           title={spec.live === 'agent' ? "FairMind's agent" : recorded ? 'Live runs' : system.name}
@@ -283,8 +291,20 @@ function Flow({ spec, system, recorded, replays = false, sending, answers, onRea
         <Arrow label={targetOk ? answers : ''} muted={!targetOk} />
         <Node icon={<Scale size={24} />} title="Judge" sub={judgeOk && cfg ? cfg.providerName : 'not set'} state={judgeOk ? 'ok' : 'missing'} />
       </section>
+      {checking && <p role="status">Checking the run requirements…</p>}
       {target.error && <ErrorNote message={`Could not check the connection. ${target.error}`} onRetry={target.reload} />}
       {provider.error && <ErrorNote message={`Could not check the AI provider. ${provider.error}`} onRetry={provider.reload} />}
+      {runner && (
+        <div className="fm-ev-card fm-ev-stack">
+          <p>This target requires a local runner. A browser cannot start this check.</p>
+          {!replays && judgeOk && /^[a-zA-Z0-9_.-]+$/.test(system.id) && /^[a-zA-Z0-9_.-]+$/.test(spec.id) && (
+            <code className="break-all">fairmind eval run {spec.id} --system {system.id} --live --local</code>
+          )}
+        </div>
+      )}
+      {targetOk && calls && t?.testedOk === false && <p>The last target test failed. <Link className="underline" href={targetHref}>Retest the connection</Link></p>}
+      {judgeOk && cfg?.testedOk === false && <p>The last provider test failed. <Link className="underline" href={judgeHref}>Retest the judge provider</Link></p>}
+      {judgeOk && <p className="fm-ev-muted fm-ev-small">Judge configured. Validate its agreement with human reviewers before relying on its verdicts for release decisions.</p>}
       {!checking && left > 0 && (
         <section className="fm-ev-card" aria-labelledby="ev-setup">
           <div className="fm-ev-setup-head">
@@ -391,7 +411,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [job, setJob] = useState<EvaluationJob | null>(null)
-  const [connected, setConnected] = useState(!spec.live)
+  const [connected, setConnected] = useState(false)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -426,8 +446,12 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
   const psiParam = spec.params.find((p) => p.name === 'psi_limit' && typeof p.default === 'number')
   const psi = psiParam ? Number((params.psi_limit ?? '').trim() || psiParam.default) : null
 
-  const filesReady = from === 'traces' || from === 'fairmind' ? true : from === 'connection' ? !!connection : slots.every((s) => !s.required || files[s.name]) && (!choosing || probes !== 'upload' || !!files.probes)
-  const ready = (!active.live || connected) && filesReady && settings.every((p) => !p.required || (params[p.name] ?? '').trim())
+  const missing = settings.filter((p) => p.required && !(params[p.name] ?? '').trim()).map((p) => p.label)
+  if (from === 'upload') {
+    for (const slot of slots) if (slot.required && !files[slot.name]) missing.push(slot.label)
+    if (choosing && probeSlot && probes === 'upload' && !files.probes) missing.push(probeSlot.label)
+  }
+  const ready = (!active.live || connected) && (from !== 'connection' || !!connection) && missing.length === 0
 
   function finish(run: EngineRun, expectedId?: string) {
     if (!mounted.current) return
@@ -461,6 +485,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
   }
 
   async function submit() {
+    if (!ready || busy) return
     setBusy(true)
     setFailure(null)
     const values: Record<string, unknown> = {}
@@ -632,6 +657,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
             </div>
           </details>
         )}
+        {missing.length > 0 && <p className="fm-ev-small" role="status">Still required · {missing.join(', ')}</p>}
         {failure && <ErrorNote message={failure} />}
         {job && (
           <div className="flex flex-col gap-1.5" role="status">
@@ -644,7 +670,7 @@ function RunForm({ evaluationId, spec, live, way, liveRunsOwn = null, system, th
           </div>
         )}
         <div className="fm-ev-between">
-          <span className="fm-ev-muted fm-ev-small">{active.live ? 'Runs in the background; the result also shows under Runs.' : from === 'connection' ? spec.platformMethod : active.method}</span>
+          <span className="fm-ev-muted fm-ev-small">{active.live ? 'Runs in the background. Results appear in this check’s history.' : from === 'connection' ? spec.platformMethod : active.method}</span>
           <Button type="submit" label={busy ? 'Running' : 'Run evaluation'} variant="primary" icon={<Play size={14} aria-hidden />} isDisabled={!ready || busy} isLoading={busy} />
         </div>
       </section>
@@ -801,6 +827,11 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
     ? 'The run history did not match this system and check.' : null)
   const mine = historyError ? [] : runs.data ?? []
   const current = e.results?.systems?.find((r) => r && r.systemId === systemId)
+  const source = e.derivedFrom && {
+    fairness_test: { name: 'fairness tests', href: `/systems/${encodeURIComponent(systemId ?? '')}?stage=assess` },
+    monitoring: { name: 'monitoring snapshots', href: `/systems/${encodeURIComponent(systemId ?? '')}?stage=operate` },
+    environmental_impact: { name: 'environmental assessments', href: `/evaluations?category=environment&system=${encodeURIComponent(systemId ?? '')}` },
+  }[e.derivedFrom]
   const mayRetest = !finding || (isOpenRisk(finding) && system?.stage !== 'retired')
   const live = !!runSpec?.live
   const kept = way ? keptAs(way, live, !!spec?.liveRunsEngine) : null
@@ -814,7 +845,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
       <Heading title={e.name} lead={e.measures} />
       <div className="flex flex-wrap gap-2">
         <Pill>{e.id}</Pill>
-        {!runnable ? <EnginePill engine={e.engine} /> : way && system ? <Pill dot>{way === 'files' && live ? 'Runs live' : WAY_HEAD[way]}</Pill> : <Pill dot>Runs in FairMind</Pill>}
+        {source ? <Pill>Derived from evidence</Pill> : !runnable ? <EnginePill engine={e.engine} /> : way && system ? <Pill dot>{way === 'files' && live ? 'Runs live' : WAY_HEAD[way]}</Pill> : <Pill dot>Runs in FairMind</Pill>}
         {/* the label belongs to the way that judges; before a way is chosen it stands for the evaluation */}
         {e.judgeNotValidated && (!way || judged || !!runSpec?.fileJudge) && <Pill>Judge not validated</Pill>}
         {system && <Link className="font-semibold underline" href={`/systems/${encodeURIComponent(system.id)}`}>{system.name}</Link>}
@@ -870,7 +901,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
             {system && spec && <Token size="sm" color={kind ? 'blue' : 'gray'} label={kind ? KIND_LABEL[kind] ?? kind : 'Kind not set'} />}
             {spec?.fit === 'other' && ways.length > 0 && <Token size="sm" color="orange" label={`Meant for ${e.appliesTo || 'another kind'}`} />}
             {ways.map((w) => WAY_STATE[w.way] && (
-              <Token key={w.way} size="sm" color={w.ready ? 'green' : w.way === 'calls_system' ? 'orange' : 'gray'} label={w.reason ? 'Runner only' : WAY_STATE[w.way]![w.ready ? 0 : 1]} />
+              <Token key={w.way} size="sm" color={w.way === 'calls_system' ? w.ready ? 'blue' : 'orange' : w.ready ? 'green' : 'gray'} label={w.reason ? 'Runner only' : WAY_STATE[w.way]![w.ready ? 0 : 1]} />
             ))}
           </div>
         </div>
@@ -885,6 +916,21 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
         <div className="fm-ev-stack fm-ev-run-main">
           {runId ? null : !mayRetest ? (
             <p>{system?.stage === 'retired' ? 'This system is retired.' : 'This finding has been settled.'} Open its recorded results from the finding.</p>
+          ) : source ? (
+            <section className="fm-ev-card fm-ev-stack">
+              <h2 className="fm-ev-h2">Derived from {source.name}</h2>
+              <p>FairMind calculates this result from stored evidence. {system ? 'Record a new measurement to update it.' : 'Choose a system to see its evidence.'}</p>
+              {current && (
+                <>
+                  <p>{current.detail}</p>
+                  <Link className="underline" href={evidenceRecordHref(current.systemId, current.evidenceId)}>
+                    Evidence {current.evidenceId} · {when(current.at)}
+                  </Link>
+                </>
+              )}
+              {system && !current && <p>No matching evidence yet for {system.name}.</p>}
+              {system && <Link className={BTN} href={source.href}>Open {source.name}</Link>}
+            </section>
           ) : !runnable ? (
             <section className="fm-ev-card">
               <h2 className="fm-ev-h2">Not runnable in FairMind yet</h2>

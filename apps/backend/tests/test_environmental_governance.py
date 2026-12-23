@@ -343,3 +343,49 @@ def test_a_rejection_stands_until_a_reviewer_approves_a_new_request(environmenta
     assert decide("approved").status_code == 200
     approved = gate()
     assert approved["approvalStatus"] == "approved" and approved["verdict"] == evidence_verdict
+
+
+def test_live_condition_requires_a_reduction_or_unexpired_exception(environmental_governance_client, monkeypatch):
+    from datetime import date, timedelta
+    from src.application.services import environmental_service
+
+    client, org_id = environmental_governance_client
+    base = _environmental_base(org_id, _create_system(client, org_id))
+    raw = _assessment(mitigations_json=[], exception=None)
+    first = client.post(f"{base}/assess", json={"assessment": raw}).json()
+    response = client.put(
+        f"{base}/{first['assessment_id']}/mitigation",
+        json={"mitigation": {"owner": "Operations", "description": "Use fewer accelerators", "status": "proposed"}},
+    )
+    assert response.status_code == 200, response.text
+    documented = client.get(base).json()["data"]
+    assert documented["gate"]["code"] == "environmental_mitigation_required"
+    assert documented["gate"]["blocked"] is True
+    assert documented["latest"]["version"] == 2
+
+    exception = {"owner": "Operations", "expiry": date.today().isoformat(), "rationale": "Temporary capacity limit"}
+    proposed = {**documented["latest"]["assessment"], "exception": exception, "reviewer_state": "draft"}
+    saved = client.post(f"{base}/assess", json={"assessment": proposed})
+    assert saved.status_code == 200, saved.text
+    current = client.get(base).json()["data"]
+    assert current["gate"]["blocked"] is False
+
+    class Tomorrow(date):
+        @classmethod
+        def today(cls):
+            return date.today() + timedelta(days=1)
+
+    monkeypatch.setattr(environmental_service, "date", Tomorrow)
+    reopened = client.get(base).json()["data"]
+    assert reopened["gate"]["assessmentId"] == current["latest"]["assessmentId"]
+    assert reopened["gate"]["blocked"] is True
+    assert client.post(f"{base}/{reopened['gate']['assessmentId']}/approve", json={}).status_code == 409
+
+    completed = {"description": "Use fewer accelerators", "status": "completed",
+                 "baseline_assessment_id": reopened["gate"]["assessmentId"]}
+    reduced = {**raw, "metrics": {"total_kg_co2e_location": 9000.0}, "mitigations_json": [completed]}
+    measured = client.post(f"{base}/assess", json={"assessment": reduced})
+    assert measured.status_code == 200, measured.text
+    result = client.get(base).json()["data"]
+    assert result["latest"]["result"]["has_remeasured_mitigation"] is True
+    assert result["gate"]["blocked"] is False

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useOrgId } from '@/lib/api/hooks/useOrgId'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -40,19 +41,20 @@ import { saveFile, size } from './shared'
 
 /** The read-only laptop script: company domains, a one-time ingest token and the script per system. */
 function LaptopScriptCard() {
+  const orgId = useOrgId()
   const [st, setSt] = useState<ScriptStatus | null>(null)
   const [domains, setDomains] = useState('')
   const [token, setToken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    getScriptStatus()
+    getScriptStatus(orgId)
       .then((s) => {
         setSt(s)
         setDomains(s.domains.join(', '))
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the laptop script'))
-  }, [])
+  }, [orgId])
   async function act(fn: () => Promise<void>) {
     setBusy(true)
     setError(null)
@@ -65,7 +67,7 @@ function LaptopScriptCard() {
     }
   }
   async function download(os: 'macos' | 'windows') {
-    const d = await downloadScript(os)
+    const d = await downloadScript(os, orgId)
     saveFile(d.filename, d.script)
   }
   if (!st) return error ? <Banner status="error" title="Laptop script" description={error} /> : null
@@ -86,7 +88,7 @@ function LaptopScriptCard() {
         {error && <Banner status="error" title="Not saved" description={error} />}
         <HStack gap={2} vAlign="end" wrap="wrap">
           <TextInput label="Company email domains" description="An account on these domains counts as a work account." value={domains} onChange={setDomains} placeholder="acme.com, acme.in" />
-          <Button variant="secondary" label="Save domains" isDisabled={busy || !domains.trim()} onClick={() => void act(async () => setSt(await setScriptDomains(domains)))} />
+          <Button variant="secondary" label="Save domains" isDisabled={busy || !domains.trim()} onClick={() => void act(async () => setSt(await setScriptDomains(domains, orgId)))} />
         </HStack>
         {st.connected && (
           <>
@@ -99,7 +101,7 @@ function LaptopScriptCard() {
               />
             )}
             <HStack gap={2} wrap="wrap">
-              <Button variant="secondary" label={st.hasToken ? 'Create a new token' : 'Create the token'} isDisabled={busy} onClick={() => void act(async () => setToken((await newScriptToken()).token))} />
+              <Button variant="secondary" label={st.hasToken ? 'Create a new token' : 'Create the token'} isDisabled={busy} onClick={() => void act(async () => setToken((await newScriptToken(orgId)).token))} />
               <Button variant="ghost" label="Download for macOS" isDisabled={busy} onClick={() => void act(() => download('macos'))} />
               <Button variant="ghost" label="Download for Windows" isDisabled={busy} onClick={() => void act(() => download('windows'))} />
             </HStack>
@@ -172,16 +174,17 @@ function eventText(e: AgentEvent): string {
 
 /** The FairMind agent: osquery reporting to FairMind. Setup, health and what it saw today. */
 function AgentCard() {
+  const orgId = useOrgId()
   const [st, setSt] = useState<AgentStatus | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
   const [notifier, setNotifier] = useState<{ secret: string; config: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    getAgent()
+    getAgent(orgId)
       .then(setSt)
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the agent'))
-  }, [])
+  }, [orgId])
   async function act(fn: () => Promise<void>) {
     setBusy(true)
     setError(null)
@@ -194,7 +197,7 @@ function AgentCard() {
     }
   }
   async function flags(os: 'macos' | 'windows') {
-    const d = await agentSettings(os)
+    const d = await agentSettings(os, orgId)
     saveFile(d.filename, d.flags)
   }
   if (!st) return error ? <Banner status="error" title="FairMind agent" description={error} /> : null
@@ -215,7 +218,7 @@ function AgentCard() {
         {error && <Banner status="error" title="Not done" description={error} />}
         {!st.connected ? (
           <HStack>
-            <Button variant="secondary" label="Set up the agent" isDisabled={busy} onClick={() => void act(async () => setSt(await createAgent()))} />
+            <Button variant="secondary" label="Set up the agent" isDisabled={busy} onClick={() => void act(async () => setSt(await createAgent(orgId)))} />
           </HStack>
         ) : (
           <>
@@ -231,7 +234,7 @@ function AgentCard() {
               Install osquery with your device management, put the flags file in osquery&apos;s folder and the secret beside it. On macOS, grant osqueryd Full Disk Access with a privacy profile, or it checks every minute instead of as it happens.
             </Text>
             <HStack gap={2} wrap="wrap">
-              <Button variant="secondary" label={st.hasSecret ? 'Create a new enrol secret' : 'Create the enrol secret'} isDisabled={busy} onClick={() => void act(async () => setSecret((await newAgentSecret()).secret))} />
+              <Button variant="secondary" label={st.hasSecret ? 'Create a new enrol secret' : 'Create the enrol secret'} isDisabled={busy} onClick={() => void act(async () => setSecret((await newAgentSecret(orgId)).secret))} />
               <Button variant="ghost" label="osquery settings for macOS" isDisabled={busy} onClick={() => void act(() => flags('macos'))} />
               <Button variant="ghost" label="osquery settings for Windows" isDisabled={busy} onClick={() => void act(() => flags('windows'))} />
             </HStack>
@@ -265,7 +268,7 @@ function AgentCard() {
                     size="sm"
                     value={st.rules[r]}
                     options={(Object.keys(ACTION_LABEL) as AgentAction[]).map((a) => ({ value: a, label: ACTION_LABEL[a] }))}
-                    onChange={(v: string) => void act(async () => setSt(await setAgentRules({ [r]: v as AgentAction })))}
+                    onChange={(v: string) => void act(async () => setSt(await setAgentRules({ [r]: v as AgentAction }, orgId)))}
                   />
                 </HStack>
               ))}
@@ -295,7 +298,7 @@ function AgentCard() {
                 />
               )}
               <HStack>
-                <Button variant="secondary" label={st.hasNotifierSecret ? 'Create new notifier settings' : 'Create notifier settings'} isDisabled={busy} onClick={() => void act(async () => setNotifier(await newNotifierSecret()))} />
+                <Button variant="secondary" label={st.hasNotifierSecret ? 'Create new notifier settings' : 'Create notifier settings'} isDisabled={busy} onClick={() => void act(async () => setNotifier(await newNotifierSecret(orgId)))} />
               </HStack>
             </VStack>
             {st.events.length > 0 && (
@@ -329,15 +332,16 @@ function AgentCard() {
 
 /** The browser extension: which account AI sites in Chrome and Edge are signed in with, compared in the browser. */
 function BrowserCard() {
+  const orgId = useOrgId()
   const [st, setSt] = useState<BrowserStatus | null>(null)
   const [made, setMade] = useState<BrowserSettings | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    getBrowserStatus()
+    getBrowserStatus(orgId)
       .then(setSt)
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the browser extension'))
-  }, [])
+  }, [orgId])
   async function act(fn: () => Promise<void>) {
     setBusy(true)
     setError(null)
@@ -393,7 +397,7 @@ function BrowserCard() {
                   { value: 'off', label: 'Off' },
                   { value: 'on', label: 'On, once a day' },
                 ]}
-                onChange={(v: string) => void act(async () => setSt(await setBrowserBanner(v === 'on')))}
+                onChange={(v: string) => void act(async () => setSt(await setBrowserBanner(v === 'on', orgId)))}
               />
             </HStack>
             {made && (
@@ -416,8 +420,8 @@ function BrowserCard() {
                 isDisabled={busy}
                 onClick={() =>
                   void act(async () => {
-                    setMade(await newBrowserSettings())
-                    setSt(await getBrowserStatus())
+                    setMade(await newBrowserSettings(orgId))
+                    setSt(await getBrowserStatus(orgId))
                   })
                 }
               />

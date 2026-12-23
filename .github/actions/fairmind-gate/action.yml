@@ -1,5 +1,5 @@
 name: FairMind release gate
-description: Fail the job when an AI system's FairMind release gate is not green; optionally run a fairness test on a predictions CSV first.
+description: Check the current gate or upload a predictions CSV first. By default, only a go passes, even if approval is pending. Retired systems always fail.
 author: Axonome
 
 inputs:
@@ -13,11 +13,11 @@ inputs:
     description: FairMind API key (POST /api/v1/auth/api-keys)
     required: true
   allow-conditional:
-    description: Pass the job on a conditional go
+    description: Allow a conditional go without approval unless require-approval is set
     required: false
     default: "false"
   require-approval:
-    description: Fail the job unless the system's release decision is approved (with or without conditions)
+    description: Pass only an approved go or approved conditional go
     required: false
     default: "false"
   predictions:
@@ -50,7 +50,7 @@ outputs:
     description: go, conditional_go or no_go
     value: ${{ steps.gate.outputs.verdict }}
   approval:
-    description: The release decision, not_requested, pending, approved or rejected
+    description: The recorded decision (not_requested, pending, approved or rejected). A previous approval can remain on a retired system.
     value: ${{ steps.gate.outputs.approval }}
 
 runs:

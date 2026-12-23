@@ -4,7 +4,7 @@ import { pollWhileVisible } from '@/lib/poll'
 import './board.css'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ChevronDown } from 'lucide-react'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
@@ -22,6 +22,8 @@ import { useOrg } from '@/context/OrgContext'
 import { HomeCheckMatrix } from '@/astryx/HomeCheckMatrix'
 import { HomeLifecycleChart } from '@/astryx/HomeLifecycleChart'
 import { useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
+import { reviewHref } from '@/lib/assurance/reviewLinks'
+import { useReviewUpdates } from '@/astryx/data/reviewUpdates'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import type { GateCheck } from '@/lib/api/hooks/useSystemFile'
 import { checkCell, classLabel, KIND_TITLE, type CellState } from '@/components/ui/matrix'
@@ -103,13 +105,19 @@ function EstateBoard() {
   const params = useSearchParams()
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
 
-  // The board is live: it re-reads the gates every minute and says when it last did.
+  // A gate says a review is pending. The register identifies which request to open.
+  const { reload: reloadGates } = gates
+  const { pendingBySystem } = inbox
+  const { reload: reloadRequests } = inbox.approvals
+  useReviewUpdates(reloadGates)
+  const refreshBoard = useCallback(() => {
+    reloadGates()
+    reloadRequests()
+  }, [reloadGates, reloadRequests])
   useEffect(() => {
     if (gates.data) setCheckedAt(new Date())
   }, [gates.data])
-  useEffect(() => {
-    return pollWhileVisible(() => gates.reload(), 60_000)
-  }, [gates])
+  useEffect(() => pollWhileVisible(refreshBoard, 60_000), [refreshBoard])
 
   const active = useMemo(() => systems.filter((s) => s.stage !== 'retired'), [systems])
   const rows = useMemo(() => {
@@ -117,9 +125,10 @@ function EstateBoard() {
     const byId = new Map(gateList.filter((g) => Array.isArray(g?.checks)).map((g) => [g.systemId, g]))
     return active.flatMap((s) => {
       const gate = byId.get(s.id)
-      return gate ? [{ system: s, gate }] : []
+      const requestId = !gates.loading && gate?.approvalStatus === 'pending' ? pendingBySystem.get(s.id) : null
+      return gate ? [{ system: s, gate, requestId }] : []
     })
-  }, [active, gates.data])
+  }, [active, gates.data, gates.loading, pendingBySystem])
   // An organisation that keeps energy use out of its release gate gets no Environment column.
   const COLS = rows.some(({ gate }) => gate.checks.some((c) => c.key === 'environmental')) ? ALL_COLS : ALL_COLS.filter((c) => c.key !== 'environmental')
 
@@ -159,7 +168,7 @@ function EstateBoard() {
       <section className="fm-board">
         <EmptyState
           title={systems.length ? 'No active AI systems' : 'No registered AI systems yet'}
-          description="Register systems by hand or from a CSV, or connect a source and let discovery find them. Each registered system gets a row here."
+          description="Start with one system. Register it manually, import a CSV or review a discovery. Confirm the tier and rules, then attach a test result to the first open release check."
           actions={
             <>
               <Button variant="primary" label="Register systems" href="/onboard" />
@@ -180,7 +189,7 @@ function EstateBoard() {
         <ul className="fm-board-names">
           {unavailable.map((s) => <li key={s.id}><Link href={`/systems/${encodeURIComponent(s.id)}`}>{s.name}</Link></li>)}
         </ul>
-        <Button label="Retry release checks" variant="secondary" onClick={gates.reload} />
+        <Button label="Retry release checks" variant="secondary" onClick={refreshBoard} />
       </VStack>
     </section>
   )
@@ -191,14 +200,20 @@ function EstateBoard() {
   const blank = (gate: EstateGate) => COLS.every((c) => ['open', 'planned'].includes(stateOf(gate, c)))
   const empty = rows.filter((r) => blank(r.gate))
   const shown = rows.filter((r) => !blank(r.gate))
+  const unfinished = active.find((s) => !s.metadata?.applicability && (s.stage === 'onboard' || s.metadata?.created_from === 'csv_import'))
   const pending = rows.filter((r) => r.gate.approvalStatus === 'pending')
+  const checkingRequests = gates.loading || inbox.approvals.loading
+  // Only requests matched to the inbox overlap with its count.
+  const others = checkingRequests || inbox.total === undefined ? undefined : inbox.total - pending.filter(r => r.requestId).length
+  const retryRequests = checkingRequests ? <Text>Checking release requests…</Text> : (
+    <Button label="Refresh release requests" variant="secondary" onClick={refreshBoard} />
+  )
   const noEvidence = (gate: EstateGate) => COLS.filter((c) => c.key !== 'decision').every((c) => stateOf(gate, c) === 'open')
 
   const selectedRow = params?.getAll('system').length === 1 && rows.find((r) => r.system.id === params.get('system'))
   const selectedCol = params?.getAll('check').length === 1 && COLS.find((c) => c.key === params.get('check'))
   const open = selectedRow && selectedCol ? { ...selectedRow, col: selectedCol } : null
   const sel = open ? stateOf(open.gate, open.col) : null
-  const others = inbox.total === undefined ? undefined : Math.max(0, inbox.items.length - pending.length) + (inbox.reportAssignments.data?.length ?? 0)
   const selCheck = open && open.col.key !== 'decision' ? open.gate.checks.find((c) => c.key === open.col.key) : undefined
   const failureCount = `${failures.length} failed release ${failures.length === 1 ? 'check' : 'checks'}`
   const checkName = (key: string, fallback: string) => CHECKS.find((col) => col.key === key)?.name ?? fallback
@@ -258,11 +273,18 @@ function EstateBoard() {
             <h1>{active.length} AI {active.length === 1 ? 'system' : 'systems'} under governance</h1>
             <p className="fm-home-intro">{pending.length ? 'A human release decision is pending.' : !shown.length ? 'These systems are waiting for their first release evidence.' : outOfDate ? 'Release evidence needs refreshing.' : 'Review the recorded checks for each active system.'}</p>
             {partial && <p className="fm-home-note">Some release checks could not be read.</p>}
+            {!pending.length && unfinished && (
+              <p className="fm-home-note">
+                <Link href={`/systems/${encodeURIComponent(unfinished.id)}`} className="underline">
+                  Finish registering {unfinished.name}
+                </Link> · Confirm the tier and rules on the system file.
+              </p>
+            )}
             <Link className="fm-home-secondary" href={pending.length ? '#bd-needs' : '/systems'}>{pending.length ? 'Review release requests' : 'View system register'} <ArrowRight size={16} aria-hidden /></Link>
           </section>
         )}
         <HomeCheckMatrix shown={shown} empty={empty} columns={COLS} stateOf={stateOf} wordFor={wordFor}
-          partial={partial} checkedAt={checkedAt} onRefresh={gates.reload} onSelect={selectBoardCell} />
+          partial={partial} checkedAt={checkedAt} onRefresh={refreshBoard} onSelect={selectBoardCell} />
       </Card>
 
       {missingResults}
@@ -270,9 +292,12 @@ function EstateBoard() {
         <section className="fm-card fm-board-act" aria-labelledby="bd-needs">
           <Heading level={2} id="bd-needs">{pending.length === 1 ? `${pending[0].system.name} is waiting for a release decision` : `${pending.length} systems are waiting for a release decision`}</Heading>
           {pending.some((r) => noEvidence(r.gate)) && <p>Some release requests have no check evidence yet. Run a first evaluation before deciding.</p>}
-          <ul>{pending.map((r) => <li key={r.system.id}>
-            <Link href={`/systems/${encodeURIComponent(r.system.id)}?decide`}>Review release for {r.system.name}</Link>
+          <ul>{pending.map(({ system, requestId }) => <li key={system.id}>
+            {requestId
+              ? <Link href={reviewHref({ systemId: system.id, requestId }, 'home')}>Review release for {system.name}</Link>
+              : <p>{system.name}{!checkingRequests && ' · Could not verify a single pending request.'}</p>}
           </li>)}</ul>
+          {pending.some(row => !row.requestId) && retryRequests}
           {others !== undefined && others > 0 && <Link href="/needs-you">{others} more {others === 1 ? 'item needs' : 'items need'} review</Link>}
         </section>
       )}
@@ -345,8 +370,12 @@ function EstateBoard() {
               ) : <MetadataListItem label="Evidence">Check result unavailable</MetadataListItem>}
             </MetadataList>
             <VStack gap={2}>
-              {open.col.key === 'decision' && sel === 'needs' && <Button variant="primary" label="Decide now" href={`/systems/${encodeURIComponent(open.system.id)}?decide`} />}
-              <Button variant={sel === 'needs' || sel === 'fails' ? 'secondary' : 'primary'} label="Open the system file" href={`/systems/${encodeURIComponent(open.system.id)}`} />
+              {open.col.key === 'decision' && sel === 'needs' && (open.requestId
+                ? <Button variant="primary" label="Decide now" href={reviewHref({ systemId: open.system.id, requestId: open.requestId }, 'home')} />
+                : <>{!checkingRequests && <Text>Could not verify a single pending request.</Text>}{retryRequests}</>)}
+              <Button variant={sel === 'needs' || sel === 'fails' ? 'secondary' : 'primary'} label="Open the system file" href={open.col.key === 'decision' && sel === 'needs' && open.requestId
+                ? reviewHref({ systemId: open.system.id, requestId: open.requestId }, 'home', { view: 'file' })
+                : `/systems/${encodeURIComponent(open.system.id)}`} />
             </VStack>
           </VStack>
         )}

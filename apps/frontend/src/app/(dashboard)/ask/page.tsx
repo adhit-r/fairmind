@@ -37,6 +37,22 @@ interface Turn {
   error: string | null
 }
 
+function AnswerScope({ answer }: { answer: AskAnswer }) {
+  const { scope, systemsRead, runsRead, provider, model } = answer
+  if (scope?.exactCounts) {
+    return <Text color="secondary" size="sm">Exact database counts for this organisation, including all registered systems and waiting workflow runs.</Text>
+  }
+  if (!scope) {
+    return <Text color="secondary" size="sm">{provider} {model} read {systemsRead} systems and {runsRead} waiting runs. Full totals unavailable.</Text>
+  }
+  const systems = `${scope.systemsTruncated ? 'the first ' : ''}${systemsRead} of ${scope.systemsTotal} registered system${scope.systemsTotal === 1 ? '' : 's'}${scope.systemsTruncated ? ' by name' : ''}`
+  const runs = `${scope.waitingRunsTruncated ? 'the newest ' : ''}${runsRead} of ${scope.waitingRunsTotal} waiting workflow run${scope.waitingRunsTotal === 1 ? '' : 's'}`
+  const detail = `${provider} ${model} received details for ${systems} and ${runs}.${answer.board ? ' Board widgets load data separately.' : ''}`
+  return scope.systemsTruncated || scope.waitingRunsTruncated
+    ? <Banner status="info" title="Partial coverage" description={detail} />
+    : <Text color="secondary" size="sm">{detail}</Text>
+}
+
 export default function AskPage() {
   return (
     <Suspense fallback={<div className="fm-ask"><Skeleton height={120} /></div>}>
@@ -137,6 +153,7 @@ function Ask() {
                     <Banner status="error" title="No answer" description={t.error} />
                   ) : t.answer ? (
                     <>
+                      <AnswerScope answer={t.answer} />
                       <div className="fm-ask-answer"><Text>{t.answer.answer}</Text></div>
                       <AskBoard
                         board={t.answer.board}
@@ -166,9 +183,6 @@ function Ask() {
                           </ul>
                         </VStack>
                       )}
-                      <Text color="secondary" size="sm">
-                        Read {t.answer.systemsRead} system{t.answer.systemsRead === 1 ? '' : 's'}, {t.answer.runsRead} run{t.answer.runsRead === 1 ? '' : 's'}, by {t.answer.provider} {t.answer.model}
-                      </Text>
                     </>
                   ) : (
                     <Skeleton height={64} />

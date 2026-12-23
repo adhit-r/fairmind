@@ -2,17 +2,24 @@
  * Compliance Automation Dashboard
  *
  * Main interface for managing automated compliance checks, viewing violations,
- * and tracking remediation plans across multiple compliance frameworks.
+ * and downloading compliance reports.
  */
 
 "use client";
 
+import Link from "next/link";
 import { pollWhileVisible } from '@/lib/poll'
 import { Suspense, useState, useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useOrgResource, withOrg } from "@/lib/api/hooks/usePacks";
+import { FramedIcon } from "@/components/ui/FramedIcon";
+import { scheduleAttempt } from "./scheduleAttempt";
+import { Button } from "@/components/ui/button";
+import { useSession } from "@/context/SessionContext";
 import { useOrg } from "@/context/OrgContext";
-import type { AutomationStatus, ComplianceSchedule, ComplianceViolation, ComplianceReport } from "@/lib/api/compliance-automation-service";
+import { recordParam } from "@/lib/assurance/evaluationLinks";
+import type { ScheduleCreateRequest, AutomationStatus, ComplianceSchedule, ComplianceViolation, ComplianceReport } from "@/lib/api/compliance-automation-service";
+import { ViolationCard } from "./ViolationCard";
 import { apiClient } from "@/lib/api/api-client";
 import { useToast } from "@/hooks/use-toast";
 import { IconPlus, IconRefresh, IconCircleCheck, IconCircleX, IconDownload } from "@tabler/icons-react";
@@ -21,17 +28,18 @@ function ReadError({ message, retry }: { message: string; retry: () => void }) {
   return (
     <div role="alert" className="my-4 rounded-lg border border-[var(--fm-line)] p-4">
       <p>{message}</p>
-      <button className="mt-2 font-semibold underline" onClick={retry}>Try again</button>
+      <Button variant="outline" size="sm" className="mt-2" onClick={retry}>Try again</Button>
     </div>
   );
 }
 
-function useComplianceList<T>(field: string, query: string) {
-  const resource = useOrgResource<{ [key: string]: unknown }>(`/api/v1/compliance/${field}${query}`);
+function useComplianceList<T>(field: string, query: string, enabled = true) {
+  const resource = useOrgResource<{ [key: string]: unknown }>(enabled ? `/api/v1/compliance/${field}${query}` : null);
   const rows = resource.data?.[field];
   const total = resource.data?.total;
   const completePage = Array.isArray(rows) && typeof total === "number" && Number.isInteger(total) && total >= rows.length && (rows.length > 0 || total === 0);
   return {
+    data: resource.data,
     rows: completePage ? rows as T[] : [],
     total: completePage ? total : null,
     loading: resource.loading,
@@ -40,22 +48,67 @@ function useComplianceList<T>(field: string, query: string) {
   };
 }
 
+type PagedList = "schedules" | "reports";
+const pageHref = (field: PagedList, offset = 0) =>
+  `/compliance-automation?tab=${field}${offset ? `&offset=${offset}` : ""}`;
+
+function usePagedList<T>(field: PagedList, enabled: boolean, reportId?: string | null) {
+  const limit = field === "schedules" ? 25 : 20;
+  const start = Number(useSearchParams().get("offset"));
+  const offset = !reportId && Number.isSafeInteger(start) && start > 0 && start % limit === 0 ? start : 0;
+  const query = reportId ? `?report_id=${encodeURIComponent(reportId)}` : `?limit=${limit}&offset=${offset}`;
+  const list = useComplianceList<T>(field, query, enabled);
+  // Switching organisations preserves the URL. The new register may have fewer pages.
+  const total = list.data?.total;
+  const rows = list.data?.[field];
+  const pastEnd = enabled && !list.loading && offset > 0 && Array.isArray(rows) && rows.length === 0 &&
+    typeof total === "number" && Number.isInteger(total) && total >= 0 && total <= offset;
+  useEffect(() => {
+    if (pastEnd) window.history.replaceState(null, "", pageHref(field));
+  }, [field, pastEnd]);
+  return {
+    ...list, loading: list.loading || pastEnd, error: pastEnd ? null : list.error,
+    pagination: { field, limit, offset, total: list.total, count: list.rows.length },
+  };
+}
+
+function ListPages({ field, limit, offset, total, count }: ReturnType<typeof usePagedList>["pagination"]) {
+  if (total === null || total <= limit) return null;
+  return (
+    <nav aria-label={field === "reports" ? "Report pages" : "Schedule pages"} className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+      <span>Showing {offset + 1}–{offset + count} of {total} {field}</span>
+      {offset > 0 && <Button asChild variant="outline" size="sm"><Link href={pageHref(field, offset - limit)}>Previous</Link></Button>}
+      {offset + count < total && <Button asChild variant="outline" size="sm"><Link href={pageHref(field, offset + limit)}>Next</Link></Button>}
+    </nav>
+  );
+}
+
 export default function ComplianceAutomationPage() {
   return <Suspense fallback={null}><AutomationContent /></Suspense>;
 }
 
 function AutomationContent() {
-  const reportId = useSearchParams().get("report");
-  return <AutomationDashboard key={reportId} reportId={reportId} />;
+  const { selectedOrg } = useOrg();
+  return <AutomationDashboard key={selectedOrg?.id} />;
 }
 
-function AutomationDashboard({ reportId }: { reportId: string | null }) {
+function AutomationDashboard() {
+  const params = useSearchParams();
+  const reportId = params.get("report");
+  const violationId = recordParam(params, "violation");
+  const tab = params.get("tab");
+  const activeTab = violationId !== undefined || tab === "violations" ? "violations" : reportId || tab === "reports" ? "reports" : "schedules";
+  function setActiveTab(tab: "schedules" | "violations" | "reports") {
+    if (tab === activeTab) return;
+    window.history.replaceState(null, "", `/compliance-automation?tab=${tab}`);
+  }
   const summary = useOrgResource<AutomationStatus>("/api/v1/compliance/status");
+  const scheduleList = usePagedList<ComplianceSchedule>("schedules", activeTab === "schedules");
   const status = summary.data;
   const valid = status && typeof status.scheduler_running === "boolean" &&
     [status.active_schedules, status.pending_jobs, status.total_violations, status.critical_violations, status.reports_generated_today].every((count) => Number.isInteger(count) && count >= 0);
   const error = summary.error || (!summary.loading && !valid ? "The automation summary was incomplete." : null);
-  const [activeTab, setActiveTab] = useState<"schedules" | "violations" | "remediation" | "reports">(reportId ? "reports" : "schedules");
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => pollWhileVisible(summary.reload, 30000), [summary.reload]);
 
   return (
@@ -63,21 +116,25 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
       <div className="mx-auto max-w-7xl">
         {/* Header */}
         <div className="mb-8 border-b border-[var(--fm-line)] pb-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-[30px] font-semibold tracking-[-.03em] text-black">Compliance Automation</h1>
+              <h1 className="text-[30px] font-semibold tracking-[-.03em] text-[var(--fm-ink)]">Compliance Automation</h1>
               <p className="mt-2 text-[var(--fm-ink2)]">
-                Automated compliance checking, violation tracking, and remediation planning
+                Schedule compliance checks, review violations and download reports.
               </p>
             </div>
-            <button
-              onClick={summary.reload}
+            <FramedIcon
+              icon={IconRefresh}
+              label="Refresh"
+              text={summary.loading ? "Refreshing..." : "Refresh"}
+              className="w-auto disabled:opacity-60"
+              onClick={() => {
+                summary.reload();
+                if (activeTab === "schedules") scheduleList.reload();
+                else setRefresh((n) => n + 1);
+              }}
               disabled={summary.loading}
-              className="flex items-center gap-2 rounded-lg border border-[var(--fm-line)] bg-white px-4 py-2 font-bold text-black disabled:opacity-50"
-            >
-              <IconRefresh size={20} />
-              {summary.loading ? "Refreshing..." : "Refresh"}
-            </button>
+            />
           </div>
         </div>
 
@@ -87,7 +144,7 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
           {!summary.loading && !error && valid && (
             <>
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.active_schedules}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.active_schedules}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Active Schedules</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.scheduler_running ? (
@@ -99,7 +156,7 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.total_violations}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.total_violations}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Unresolved Violations</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">
                   {status.critical_violations > 0 && (
@@ -109,14 +166,14 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.pending_jobs}</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.pending_jobs}</div>
                 <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Scheduler Jobs</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">Across the scheduler</div>
               </div>
 
               <div className="p-6 fm-card">
-                <div className="text-[24px] font-semibold tracking-tight text-black">{status.reports_generated_today}</div>
-                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Schedules Run Today</div>
+                <div className="text-[24px] font-semibold tracking-tight text-[var(--fm-ink)]">{status.reports_generated_today}</div>
+                <div className="mt-2 text-sm font-semibold text-[var(--fm-ink2)]">Reports Generated Today</div>
                 <div className="mt-1 text-xs text-[var(--fm-ink3)]">Since 00:00 UTC</div>
               </div>
             </>
@@ -158,16 +215,6 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
             )}
           </button>
           <button
-            onClick={() => setActiveTab("remediation")}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              activeTab === "remediation"
-                ? "bg-[var(--fm-ink)] text-white"
-                : "text-[var(--fm-ink2)] hover:bg-[var(--fm-bg)] hover:text-[var(--fm-ink)]"
-            }`}
-          >
-            Remediation
-          </button>
-          <button
             onClick={() => setActiveTab("reports")}
             className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
               activeTab === "reports"
@@ -180,20 +227,22 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
         </div>
 
         {/* Tab Content */}
-        <div className="p-8 fm-card">
-          {activeTab === "schedules" && <SchedulesSection />}
-          {activeTab === "violations" && <ViolationsSection />}
-          {activeTab === "remediation" && <RemediationSection />}
-          {activeTab === "reports" && <ReportsSection reportId={reportId} />}
+        <div className="p-4 sm:p-8 fm-card">
+          {activeTab === "schedules" && <SchedulesSection list={scheduleList} onChanged={summary.reload} />}
+          {activeTab === "violations" && (
+            <ViolationsSection key={refresh} target={violationId} onSaved={summary.reload} />
+          )}
+          {activeTab === "reports" && <ReportsSection key={`${reportId}:${refresh}`} reportId={reportId} />}
         </div>
 
         {/* Info Box */}
         <div className="mt-8 rounded-lg border border-[var(--fm-line)] bg-white p-6">
-          <h3 className="mb-2 font-bold text-black">About Compliance Automation</h3>
+          <h3 className="mb-2 font-semibold text-[var(--fm-ink)]">About Compliance Automation</h3>
           <p className="text-[var(--fm-ink2)]">
             Scheduled reports review the evidence for each registered AI system. Coverage counts
             applicable clauses supported by passing measurements. Frameworks without a clause map
-            appear as “Not assessed”.
+            appear as “Not assessed”. Assign remediation to link a violation to a finding and a task.
+            The violation stays open until someone verifies the fix.
           </p>
         </div>
       </div>
@@ -201,7 +250,7 @@ function AutomationDashboard({ reportId }: { reportId: string | null }) {
   );
 }
 
-// Mirrors the backend FrameworkEnum values.
+// Display labels only. The scheduler supplies the mapped choices for this organisation.
 const FRAMEWORKS: Array<[string, string]> = [
   ["DPDP_ACT_2023", "DPDP Act 2023"],
   ["NITI_AAYOG_PRINCIPLES", "NITI Aayog Principles"],
@@ -210,37 +259,76 @@ const FRAMEWORKS: Array<[string, string]> = [
   ["GDPR", "GDPR"],
   ["ISO_IEC_42001", "ISO/IEC 42001"],
   ["NIST_AI_RMF", "NIST AI RMF"],
-  ["IEEE_7000", "IEEE 7000"],
+  ["IEEE_7000", "IEEE 7000 series (selected clauses)"],
 ];
 
-function SchedulesSection() {
+const frameworkName = (key: string) => FRAMEWORKS.find(([value]) => value === key)?.[1] ?? key;
+
+// Schedule timestamps are stored as UTC without a zone. Show the same boundary in every locale.
+function utcTime(value: string) {
+  const date = new Date(/(Z|[+-]\d\d:\d\d)$/i.test(value) ? value : value + "Z");
+  if (!Number.isFinite(date.getTime())) return "Time unavailable";
+  return date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+}
+
+const fieldClass = "h-10 w-full min-w-0 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-ink)] focus-visible:ring-offset-2";
+
+function SchedulesSection({ list, onChanged }: {
+  list: ReturnType<typeof usePagedList<ComplianceSchedule>>;
+  onChanged: () => void;
+}) {
   const { selectedOrg } = useOrg();
-  const { rows: schedules, loading: isLoading, error, reload } = useComplianceList<ComplianceSchedule>("schedules", "");
+  const { rows: schedules, loading: isLoading, error, reload } = list;
+  const keys = list.data?.mapped_frameworks;
+  const mapped = Array.isArray(keys) && keys.every((k) => typeof k === "string") ? new Set<string>(keys) : null;
+  const supported = FRAMEWORKS.filter(([value]) => mapped?.has(value));
+  const { user } = useSession();
+  const [createError, setCreateError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [framework, setFramework] = useState("EU_AI_ACT");
-  const [frequency, setFrequency] = useState("weekly");
+  const [frequency, setFrequency] = useState<ScheduleCreateRequest["frequency"]>("weekly");
   const [recipients, setRecipients] = useState("");
   const { toast } = useToast();
 
+  const selected = mapped?.has(framework) ? framework : supported[0]?.[0];
   const createSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOrg) return;
+    if (!user || !selectedOrg || !selected || creating) return;
+    const input = {
+      framework: selected,
+      frequency,
+      recipients: recipients.split(",").map((r) => r.trim()).filter(Boolean),
+    };
     setCreating(true);
+    setCreateError(null);
     try {
-      const response = await apiClient.post(withOrg("/api/v1/compliance/schedules", selectedOrg.id), {
-        framework,
-        frequency,
-        recipients: recipients.split(",").map((r) => r.trim()).filter(Boolean),
-      });
-      if (!response.success) throw new Error(response.error || "Failed to create the schedule");
-      toast({ title: "Schedule created" });
+      const attempt = await scheduleAttempt(user.id, selectedOrg.id, input);
+      const response = await apiClient.post<ComplianceSchedule>(
+        withOrg("/api/v1/compliance/schedules", selectedOrg.id), input,
+        { headers: { "Idempotency-Key": attempt.key }, enableRetry: false },
+      );
+      const status = response.apiError?.status;
+      if (status === 401 || status === 403) {
+        setCreateError(response.error || "You need permission to schedule reports for this organisation.");
+        return;
+      }
+      if (status === 409 || status === 422) {
+        attempt.clear();
+        setCreateError(response.error || "Check the schedule details and start a new request.");
+        return;
+      }
+      if (!response.success || !response.data?.id) throw new Error(response.error || "No schedule confirmation received.");
+      attempt.clear();
+      toast({ title: "Schedule saved" });
       setRecipients("");
       setShowForm(false);
-      reload();
-    } catch (err) {
-      toast({ title: "Could not create the schedule", description: err instanceof Error ? err.message : "Request failed", variant: "destructive" });
+      if (list.pagination.offset) window.history.replaceState(null, "", pageHref("schedules"));
+      else reload();
+      onChanged();
+    } catch {
+      setCreateError("We couldn’t confirm whether the schedule was saved. Retry with the same details in this tab to avoid a duplicate.");
     } finally {
       setCreating(false);
     }
@@ -254,6 +342,7 @@ function SchedulesSection() {
       if (!response.success) throw new Error(response.error || "Failed to start the run");
       toast({ title: "Run queued", description: "The scheduler will pick it up on the next check." });
       reload();
+      onChanged();
     } catch (err) {
       toast({ title: "Could not start the run", description: err instanceof Error ? err.message : "Request failed", variant: "destructive" });
     } finally {
@@ -268,70 +357,99 @@ function SchedulesSection() {
 
   return (
     <div>
-      <div className="mb-6 flex items-center justify-between">
-        <h2 className="text-2xl font-bold text-black">Compliance Schedules</h2>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="flex items-center gap-2 rounded-full bg-[var(--fm-ink)] px-4 py-2 font-semibold text-white"
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl font-semibold text-[var(--fm-ink)]">Compliance report schedules</h2>
+        <Button
+          type="button"
+          disabled={!user || creating || !supported.length}
+          onClick={() => { setCreateError(null); setShowForm(!showForm); }}
         >
-          <IconPlus size={20} />
-          New Schedule
-        </button>
+          {!showForm && <IconPlus size={20} aria-hidden />}
+          {showForm ? "Close form" : "New Schedule"}
+        </Button>
       </div>
+      <p className="mb-5 text-sm text-[var(--fm-ink2)]">
+        Each run reviews existing evidence and saves a PDF for each matching system in {selectedOrg?.name}.
+        For recurring drafts that need approval, use <Link className="inline-flex min-h-9 items-center font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-ink)] focus-visible:ring-offset-2" href="/reports/schedules">system assurance schedules</Link>.
+      </p>
+      {mapped?.size === 0 ? (
+        <p className="my-4 text-sm">No mapped frameworks are available for new schedules.</p>
+      ) : !supported.length && (
+        <ReadError message="Framework availability could not be confirmed." retry={reload} />
+      )}
 
-      {showForm && (
-        <form onSubmit={createSchedule} className="mb-6 grid gap-4 rounded-[14px] border border-[var(--fm-line)] bg-white p-6 md:grid-cols-2">
-          <h3 className="text-xl font-semibold md:col-span-2">Create New Schedule</h3>
-          <label className="grid gap-1 text-sm font-semibold">
+      {showForm && selected && (
+        <form onSubmit={createSchedule} onChange={() => setCreateError(null)} className="mb-6 grid gap-4 rounded-[14px] border border-[var(--fm-line)] bg-white p-6 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <h3 className="text-xl font-semibold">Create a compliance report schedule</h3>
+            <p className="mt-1 text-sm text-[var(--fm-ink2)]">
+              Only frameworks with mapped clauses can measure coverage. Reports run at 00:00 UTC, on Mondays for weekly schedules and on the first day for monthly schedules.
+            </p>
+          </div>
+          <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Framework
-            <select value={framework} onChange={(e) => setFramework(e.target.value)} className="h-10 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal">
-              {FRAMEWORKS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            <select disabled={creating} value={selected} onChange={(e) => setFramework(e.target.value)} className={fieldClass}>
+              {FRAMEWORKS.map(([value, label]) => (
+                <option key={value} value={value} disabled={!mapped?.has(value)}>
+                  {label}{!mapped?.has(value) && " (no clause map)"}
+                </option>
+              ))}
             </select>
           </label>
-          <label className="grid gap-1 text-sm font-semibold">
+          <label className="grid min-w-0 gap-1 text-sm font-semibold">
             Frequency
-            <select value={frequency} onChange={(e) => setFrequency(e.target.value)} className="h-10 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal">
+            <select disabled={creating} value={frequency} onChange={(e) => setFrequency(e.target.value as ScheduleCreateRequest["frequency"])} className={fieldClass}>
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
               <option value="monthly">Monthly</option>
             </select>
           </label>
-          <label className="grid gap-1 text-sm font-semibold md:col-span-2">
+          <label className="grid min-w-0 gap-1 text-sm font-semibold md:col-span-2">
             Recipients (comma-separated emails)
-            <input value={recipients} onChange={(e) => setRecipients(e.target.value)} required className="h-10 rounded-[10px] border border-[var(--fm-line)] bg-white px-3 font-normal" />
+            <input disabled={creating} value={recipients} onChange={(e) => setRecipients(e.target.value)} type="email" multiple className={fieldClass} />
+            <span className="text-sm font-normal text-[var(--fm-ink2)]">Leave blank to save PDFs under Reports without sending email.</span>
           </label>
+          {createError && (
+            <p role="alert" className="text-sm md:col-span-2">
+              {createError}
+            </p>
+          )}
           <div className="md:col-span-2">
-            <button type="submit" disabled={creating} className="rounded-full bg-[var(--fm-ink)] px-4 py-2 font-semibold text-white disabled:opacity-50">
+            <Button type="submit" disabled={creating}>
               {creating ? "Creating..." : "Create schedule"}
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
+      <ListPages {...list.pagination} />
       {schedules.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-          <p className="text-[var(--fm-ink2)]">No schedules configured. Create one to get started.</p>
+          <p className="text-[var(--fm-ink2)]">No schedules configured.{supported.length > 0 && " Create one to get started."}</p>
         </div>
       ) : (
         <div className="space-y-4">
           {schedules.map((schedule) => (
             <div key={schedule.id} className="rounded-lg border border-[var(--fm-line)] p-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="font-bold text-black">{schedule.framework}</h4>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-semibold text-[var(--fm-ink)]">{frameworkName(schedule.framework)}</h4>
                   <p className="text-sm text-[var(--fm-ink2)]">
                     {schedule.frequency.charAt(0).toUpperCase() + schedule.frequency.slice(1)}
-                    {schedule.next_run && ` • Next: ${new Date(schedule.next_run).toLocaleDateString()}`}
+                    {!schedule.is_active ? " · Paused" : schedule.next_run && ` · Next run ${utcTime(schedule.next_run)}`}
                   </p>
+                  {mapped && !mapped.has(schedule.framework) && (
+                    <p className="mt-1 text-sm">Not assessed · This framework has no clause map. Its reports cannot measure coverage.</p>
+                  )}
                 </div>
                 <div className="flex gap-2">
-                  <button
+                  <Button
+                    size="sm"
                     onClick={() => runNow(schedule.id)}
-                    disabled={running === schedule.id}
-                    className="rounded-full bg-[var(--fm-ink)] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                    disabled={!schedule.is_active || running !== null}
                   >
                     {running === schedule.id ? "Starting..." : "Run Now"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -342,24 +460,39 @@ function SchedulesSection() {
   );
 }
 
-function ViolationsSection() {
+const PAGE_SIZE = 50;
+const registerHref = (offset: number) => `/compliance-automation?tab=violations${offset ? `&offset=${offset}` : ""}`;
+
+function ViolationsSection({ target, onSaved }: { target?: string | null; onSaved: () => void }) {
+  const start = Number(useSearchParams().get("offset"));
+  const offset = Number.isSafeInteger(start) && start > 0 && start % PAGE_SIZE === 0 ? start : 0;
+  const detail = useOrgResource<ComplianceViolation>(target ? `/api/v1/compliance/violations/${encodeURIComponent(target)}` : null);
+  if (target === undefined) return <RecentViolations offset={offset} onSaved={onSaved} />;
+
+  return (
+    <div>
+      <Link className="mb-4 inline-block font-semibold underline" href={registerHref(offset)}>View recent violations</Link>
+      {!target ? <p role="alert">This link needs one violation ID.</p>
+        : detail.loading ? <p role="status">Loading violation...</p>
+        : detail.error || detail.data?.id !== target
+          ? <ReadError message={`Violation unavailable. ${detail.error || "The requested record was not returned."}`} retry={detail.reload} />
+          : <ViolationCard initial={detail.data} offset={offset} onSaved={onSaved} />}
+    </div>
+  );
+}
+
+function RecentViolations({ offset, onSaved }: { offset: number; onSaved: () => void }) {
   const { selectedOrg } = useOrg();
-  const { rows: violations, total, loading: isLoading, error, reload } = useComplianceList<ComplianceViolation>("violations", "?limit=50");
-  const getSeverityColor = (severity: string) => {
-    const colors: Record<string, string> = {
-      critical: "bg-red-100 border-red-600 text-red-800",
-      high: "bg-orange-100 border-orange-600 text-orange-800",
-      medium: "bg-yellow-100 border-yellow-600 text-yellow-800",
-      low: "bg-green-100 border-green-600 text-green-800",
-    };
-    return colors[severity.toLowerCase()] || "bg-[var(--fm-bg)] border-[var(--fm-line)] text-[var(--fm-ink)]";
-  };
+  const { rows: violations, total, loading: isLoading, error, reload } = useComplianceList<ComplianceViolation>("violations", `?limit=${PAGE_SIZE}&offset=${offset}`);
 
   if (isLoading) {
     return <div className="text-center text-[var(--fm-ink2)]">Loading violations...</div>;
   }
 
-  if (error) return <ReadError message={`Violations unavailable. ${error}`} retry={reload} />;
+  if (error) return <>
+    <ReadError message={`Violations unavailable. ${error}`} retry={reload} />
+    {offset > 0 && <Link className="font-semibold underline" href={registerHref(0)}>View recent violations</Link>}
+  </>;
 
   if (violations.length === 0) {
     return (
@@ -372,39 +505,18 @@ function ViolationsSection() {
 
   return (
     <div>
-      <h2 className="text-2xl font-bold text-black">Compliance Violations</h2>
-      <p className="mb-6">Showing {violations.length} of {total} recorded violations for {selectedOrg?.name} across all dates.</p>
+      <h2 className="text-2xl font-semibold text-[var(--fm-ink)]">Compliance Violations</h2>
+      <div className="mb-6 flex flex-wrap justify-between gap-2">
+        <p>Showing {offset + 1}–{offset + violations.length} of {total} recorded violations for {selectedOrg?.name} across all dates.</p>
+        <nav className="flex gap-4 font-semibold underline" aria-label="Violation pages">
+          {offset > 0 && <Link href={registerHref(offset - PAGE_SIZE)}>Previous</Link>}
+          {total !== null && offset + violations.length < total && <Link href={registerHref(offset + PAGE_SIZE)}>Next</Link>}
+        </nav>
+      </div>
       <div className="space-y-4">
         {violations.map((violation) => (
-          <div
-            key={violation.id}
-            className={`rounded-lg border p-4 ${getSeverityColor(violation.severity)}`}
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <h4 className="font-bold">{violation.violation_type}</h4>
-                <p className="mt-1 text-sm">{violation.description}</p>
-                <p className="mt-2 text-xs font-semibold opacity-75">
-                  {violation.framework} • {violation.status.toUpperCase()}
-                </p>
-              </div>
-            </div>
-          </div>
+          <ViolationCard key={violation.id} initial={violation} offset={offset} onSaved={onSaved} />
         ))}
-      </div>
-    </div>
-  );
-}
-
-function RemediationSection() {
-  return (
-    <div>
-      <h2 className="mb-6 text-2xl font-bold text-black">Remediation Plans</h2>
-      <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-        <p className="font-semibold text-[var(--fm-ink)]">Coming soon</p>
-        <p className="mt-2 text-sm text-[var(--fm-ink3)]">
-          Remediation plans are not generated here yet. Track fixes for findings under Findings.
-        </p>
       </div>
     </div>
   );
@@ -412,7 +524,6 @@ function RemediationSection() {
 
 function ReportsSection({ reportId }: { reportId: string | null }) {
   const { selectedOrg } = useOrg();
-  const [target, setTarget] = useState(reportId);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const orgId = selectedOrg?.id;
@@ -421,8 +532,7 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
     activeOrg.current = orgId;
     return () => { activeOrg.current = undefined; };
   }, [orgId]);
-  const query = target ? `?report_id=${encodeURIComponent(target)}` : "?limit=20";
-  const { rows: reports, loading: isLoading, error, reload } = useComplianceList<ComplianceReport>("reports", query);
+  const { rows: reports, pagination, loading: isLoading, error, reload } = usePagedList<ComplianceReport>("reports", true, reportId);
 
   async function download(id: string) {
     if (!orgId || downloading) return;
@@ -454,48 +564,61 @@ function ReportsSection({ reportId }: { reportId: string | null }) {
 
   return (
     <div>
-      <h2 className="mb-6 text-2xl font-bold text-black">Generated Reports</h2>
-      {target && <button className="mb-4 font-semibold underline" onClick={() => setTarget(null)}>View recent reports</button>}
+      <h2 className="mb-6 text-2xl font-semibold text-[var(--fm-ink)]">Generated Reports</h2>
+      {reportId ? (
+        <Button asChild className="mb-4" variant="outline"><Link href={pageHref("reports")}>View recent reports</Link></Button>
+      ) : <ListPages {...pagination} />}
       {downloadError && <p role="alert" className="mb-4">{downloadError}</p>}
       {reports.length === 0 ? (
         <div className="rounded-lg border border-[var(--fm-line)] bg-[var(--fm-bg)] p-8 text-center">
-          <p className="text-[var(--fm-ink2)]">{target ? "This report is unavailable in the selected organisation." : "No reports recorded."}</p>
+          <p className="text-[var(--fm-ink2)]">{reportId ? "This report is unavailable in the selected organisation." : "No reports recorded."}</p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-[var(--fm-line)]">
-          <table className="w-full">
-            <thead className="border-b border-[var(--fm-line)] bg-[var(--fm-bg)]">
-              <tr>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Framework</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Status</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Measured coverage</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Generated</th>
-                <th scope="col" className="px-6 py-4 text-left font-bold text-black">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reports.map((report) => (
-                <tr key={report.id} className="border-b border-[var(--fm-line)] hover:bg-[var(--fm-bg)]">
-                  <td className="px-6 py-4 font-semibold text-black">{report.framework}</td>
-                  <td className="px-6 py-4 font-bold">{report.status}</td>
-                  <td className="px-6 py-4 text-[var(--fm-ink)]">{report.overall_score}%</td>
-                  <td className="px-6 py-4 text-sm text-[var(--fm-ink2)]">
-                    {new Date(report.generated_at).toLocaleDateString()}
+        <table className="block w-full text-left text-sm text-[var(--fm-ink)] xl:table">
+          <thead className="sr-only bg-[var(--fm-bg)] xl:not-sr-only xl:table-header-group">
+            <tr>
+              {["System", "Framework", "Status", "Measured coverage", "Generated", "Action"].map((heading) => (
+                <th key={heading} scope="col" className="px-3 py-3 font-semibold">{heading}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="block xl:table-row-group">
+            {reports.map((report) => {
+              const name = report.system_name?.trim();
+              const system = name || report.system_id || "System not recorded";
+              const framework = frameworkName(report.framework);
+              const generated = utcTime(report.generated_at);
+              const identity = name && report.system_id ? `${name} (${report.system_id})` : system;
+              return (
+                <tr key={report.id} className="grid gap-2 border-t border-[var(--fm-line)] py-4 xl:table-row xl:[&>*]:px-3 xl:[&>*]:py-4">
+                  <th scope="row" className="min-w-0 font-semibold [overflow-wrap:anywhere] xl:w-1/4">
+                    {system}
+                    {name && report.system_id && (
+                      <span className="mt-1 block font-mono text-xs font-normal text-[var(--fm-ink2)]">{report.system_id}</span>
+                    )}
+                  </th>
+                  <td>{framework}</td>
+                  <td>{report.status}</td>
+                  <td>
+                    <span className="xl:hidden">Measured coverage · </span>
+                    {report.status === "Not assessed" ? "Unavailable" : `${report.overall_score}%`}
                   </td>
-                  <td className="px-6 py-4">
-                    <button
-                      className="inline-flex items-center gap-1 text-blue-600 font-bold hover:underline disabled:opacity-50"
+                  <td className="text-[var(--fm-ink2)]"><span className="xl:hidden">Generated </span>{generated}</td>
+                  <td>
+                    <Button
+                      size="sm" variant="outline"
+                      aria-label={`Download ${framework} report for ${identity}, ${generated}`}
                       onClick={() => download(report.id)} disabled={!!downloading || !orgId}
                     >
-                      <IconDownload className="h-4 w-4" aria-hidden />
+                      <IconDownload aria-hidden />
                       {downloading === report.id ? "Downloading…" : "Download"}
-                    </button>
+                    </Button>
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              );
+            })}
+          </tbody>
+        </table>
       )}
     </div>
   );

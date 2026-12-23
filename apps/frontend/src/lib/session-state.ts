@@ -1,3 +1,4 @@
+export const SYSTEM_IMPORTS_KEY = 'fairmind:system-imports'
 export const SESSION_CLEARED_EVENT = 'fairmind:session-cleared'
 export const SESSION_CLEARED_STORAGE_KEY = 'fairmind:session-cleared'
 export const SESSION_BROADCAST_CHANNEL = 'fairmind-session'
@@ -180,6 +181,7 @@ export function clearBrowserSessionState({
   localStorage?.removeItem('selected_org_id')
   sessionStorage?.removeItem('oauth_state')
   sessionStorage?.removeItem('code_verifier')
+  sessionStorage?.removeItem(SYSTEM_IMPORTS_KEY)
 }
 
 /**

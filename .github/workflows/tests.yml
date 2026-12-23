@@ -122,6 +122,8 @@ jobs:
           echo "FAIRMIND_SANDBOX_IT_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Sandbox confinement
         run: uv run --frozen --extra test pytest -q -rfEs tests/test_sandbox_docker.py tests/test_sandbox_launcher.py tests/test_eval_runner.py
+      - name: Sandbox against hostile inputs (docs/eval-sandbox-threat-model.md)
+        run: uv run --frozen --extra test pytest -v -rA tests/test_sandbox_hostile_inputs.py
       - name: Supervisor end to end on the real sandbox
         run: uv run --frozen --extra test pytest -q -rfEs tests/test_worker_supervisor_postgres.py
       - name: No sandbox containers left
@@ -174,13 +176,15 @@ jobs:
       - name: Assurance enabled with run preview disabled
         env:
           NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED: "true"
-        run: npx playwright test tests/assurance-v2-run-child-gate.spec.ts --grep "disabled run child" --reporter=line
+        run: >-
+          npx playwright test tests/assurance-v2-run-child-gate.spec.ts tests/evaluation-runs.spec.ts
+          --grep "disabled run child|sandboxed run entry" --reporter=line
       - name: Assurance run preview and evaluated inputs
         env:
           NEXT_PUBLIC_ASSURANCE_V2_UI_ENABLED: "true"
           NEXT_PUBLIC_ASSURANCE_V2_RUN_UI_ENABLED: "true"
         run: >-
-          npx playwright test tests/assurance-v2-run-child-gate.spec.ts tests/assured-inputs-panel.spec.ts
+          npx playwright test tests/assurance-v2-run-child-gate.spec.ts tests/assured-inputs-panel.spec.ts tests/evaluation-runs.spec.ts
           --grep-invert "disabled run child" --reporter=line
       - name: Reviewed external evidence
         env:

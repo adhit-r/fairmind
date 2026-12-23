@@ -26,17 +26,17 @@ export function ReportOutline() {
   )
 }
 
-export function ReportReview({ report, canApprove, busy, stale = false, returned = false, reviewer, showApproval = true, reviewAction, onApprove, onDownload }: {
+export function ReportReview({ report, canApprove = false, busy = false, stale = false, returned = false, reviewer, showApproval = true, reviewAction, onApprove, onDownload }: {
   report: ReportVersion
-  canApprove: boolean
-  busy: boolean
+  canApprove?: boolean
+  busy?: boolean
   stale?: boolean
   returned?: boolean
   reviewer?: string
   showApproval?: boolean
   reviewAction?: ReactNode
-  onApprove: () => void
-  onDownload: (format: 'pdf' | 'docx' | 'json') => void
+  onApprove?: () => void
+  onDownload?: (format: 'pdf' | 'docx' | 'json') => void
 }) {
   const { data, status } = report
   const approved = status === 'approved'
@@ -53,7 +53,7 @@ export function ReportReview({ report, canApprove, busy, stale = false, returned
           <h2 id="sar-review" tabIndex={-1}>{approved ? 'Approved report' : 'Report preview'}</h2>
           <p className="sar-report-system">{data.system.name}</p>
         </div>
-        {approved && <Button size="lg" type="button" disabled={busy} onClick={() => onDownload('pdf')}>Download PDF</Button>}
+        {approved && onDownload && <Button size="lg" type="button" disabled={busy} onClick={() => onDownload('pdf')}>Download PDF</Button>}
       </header>
       <dl className="sar-report-facts">
         <div><dt>Framework assignment</dt><dd>{data.framework.name} · {data.framework.versionLabel}</dd></div>
@@ -82,7 +82,7 @@ export function ReportReview({ report, canApprove, busy, stale = false, returned
           <p>System-level findings opened during the evidence window. Status is as recorded at preparation.</p>
           <ul className="sar-index">
             {data.findings.map((finding) => <li className="sar-control-row" key={finding.id}>
-              <div><Link href={findingHref(report.systemId, finding.id)} className="sar-text-link">{finding.title} <ArrowUpRight size={14} aria-hidden /></Link>
+              <div>{onDownload ? <Link href={findingHref(report.systemId, finding.id)} className="sar-text-link">{finding.title} <ArrowUpRight size={14} aria-hidden /></Link> : finding.title}
                 <small>Opened {recordedAt(finding.createdAt)}</small></div>
               <span className="sar-state">{label(finding.severity)} · {label(finding.status)}</span>
             </li>)}
@@ -127,7 +127,7 @@ export function ReportReview({ report, canApprove, busy, stale = false, returned
                         </li>)}
                       </ul>
                     )}
-                    {item.evidenceId && <Link className="sar-text-link" href={evidenceRecordHref(report.systemId, item.evidenceId)}>
+                    {onDownload && item.evidenceId && <Link className="sar-text-link" href={evidenceRecordHref(report.systemId, item.evidenceId)}>
                       Open evidence <ArrowUpRight size={14} aria-hidden />
                     </Link>}
                     {!!item.limitations?.length && <ul className="sar-limits">{item.limitations.map((text) => <li key={text}>{text}</li>)}</ul>}
@@ -161,16 +161,16 @@ export function ReportReview({ report, canApprove, busy, stale = false, returned
             <div className="sar-version-integrity"><span>Version ID</span><code>{report.id}</code>
               {report.sha256 && <details><summary>Show integrity hash</summary><code>{report.sha256}</code></details>}
             </div>
-            <div className="sar-downloads">
+            {onDownload && <div className="sar-downloads">
               <Button size="lg" type="button" variant="outline" disabled={busy} onClick={() => onDownload('docx')}>DOCX</Button>
               <Button size="lg" type="button" variant="outline" disabled={busy} onClick={() => onDownload('json')}>JSON</Button>
-            </div>
+            </div>}
           </>
         ) : (
           <>
             {showApproval && <p>{stale ? 'Refresh the evidence to review the current revision.' : 'Approval freezes this revision for export.'}</p>}
             <div className="sar-review-actions">
-              {showApproval && <Button size="lg" type="button" disabled={!canApprove || busy} onClick={onApprove}>Approve version</Button>}
+              {showApproval && onApprove && <Button size="lg" type="button" disabled={!canApprove || busy} onClick={onApprove}>Approve version</Button>}
               {reviewAction}
             </div>
           </>

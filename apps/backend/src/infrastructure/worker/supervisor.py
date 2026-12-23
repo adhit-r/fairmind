@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import tarfile
 import threading
 import time
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
+from src.application.ports.evaluation_worker import RunnerAdapter
 from src.application.ports.evaluation_worker_queue import HEARTBEAT_INTERVAL_SECONDS
 from src.domain.assurance.evaluation_v2 import canonical_json
 from src.domain.assurance.evidence_passport_v2 import (
@@ -59,30 +61,6 @@ PASSPORT_LIFETIME = timedelta(days=30)
 
 
 @dataclass(frozen=True)
-class RunnerAdapter:
-    """How one suite adapter (name, version) drives an apps/eval-runner engine."""
-
-    name: str
-    version: str
-    result_contract: str
-    engine: str
-    slots: Mapping[str, str]  # envelope input role -> runner input slot
-    metrics: frozenset[str]  # the only metric names that may reach a signed Passport
-
-
-ADAPTERS: Mapping[tuple[str, str], RunnerAdapter] = {
-    (adapter.name, adapter.version): adapter
-    for adapter in (
-        RunnerAdapter(
-            "ev-tst-01", "1.0.0", "1.0.0", "EV-TST-01", {"predictions": "predictions"},
-            frozenset({"rows", "metric", "value", "accuracy", "macroF1", "mae", "rmse", "r2",
-                       "baseline", "lastRelease", "dropVsLastRelease"}),  # apps/eval-runner METRICS
-        ),
-    )
-}
-
-
-@dataclass(frozen=True)
 class SignerIdentity:
     """The registered issuer key and evaluator this worker host signs as."""
 
@@ -95,6 +73,11 @@ class AttemptFailed(Exception):
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(reason)
         self.code = code
+
+
+def _number(value: Any) -> bool:
+    """A finite int or float, or None for a metric the engine leaves empty (r2, baseline, lastRelease)."""
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
 
 
 def _digest(data: bytes) -> str:
@@ -154,7 +137,7 @@ class Supervisor:
         signer: Any,
         identity: SignerIdentity,
         *,
-        adapters: Mapping[tuple[str, str], RunnerAdapter] = ADAPTERS,
+        adapters: Mapping[tuple[str, str], RunnerAdapter],  # src.application.evaluation_worker_adapters.ADAPTERS
         heartbeat_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
         retry_seconds: float = 2.0,
         retries: int = 5,
@@ -199,7 +182,7 @@ class Supervisor:
                     result = self._sandbox(suite, payload)
                     if beat.lost:
                         return "lease_lost"
-                    passport = self._passport(claim, suite, self._result(adapter, result))
+                    passport = self._passport(claim, suite, self._result(adapter, result, suite.get("configuration") or {}))
                     if beat.lost:
                         return "lease_lost"
                     try:
@@ -265,7 +248,7 @@ class Supervisor:
         except SandboxUnavailable as error:
             raise AttemptFailed(DEPENDENCY_UNAVAILABLE, f"sandbox unavailable: {error}") from error
 
-    def _result(self, adapter: RunnerAdapter, result: Any) -> dict[str, Any]:
+    def _result(self, adapter: RunnerAdapter, result: Any, params: Mapping[str, Any]) -> dict[str, Any]:
         if result.outcome != "completed":
             raise AttemptFailed(_OUTCOME_FAILURES.get(result.outcome, EXECUTION_FAILED),
                                 f"sandbox {result.outcome}")
@@ -278,6 +261,14 @@ class Supervisor:
         if (output.get("engine") != adapter.engine or status is None or not isinstance(metrics, dict)
                 or not set(metrics) <= adapter.metrics):
             raise AttemptFailed(OUTPUT_INVALID, "runner output does not match the suite's engine")
+        if not all(_number(v) for v in metrics.values()):
+            raise AttemptFailed(OUTPUT_INVALID, "a metric is not a finite number")  # no text leaves through a metric
+        try:
+            expected, _ = adapter.verdict(dict(metrics), dict(params))
+        except (ValueError, TypeError, KeyError) as error:
+            raise AttemptFailed(OUTPUT_INVALID, f"runner metrics are inconsistent: {error}") from error
+        if _RESULT_STATUS[expected] != status:
+            raise AttemptFailed(OUTPUT_INVALID, f"runner reported {output['status']}, its metrics give {expected}")
         return {
             "technicalStatus": "succeeded",
             "evidenceResultStatus": status,

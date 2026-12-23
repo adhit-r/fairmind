@@ -15,9 +15,10 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 
+import { useOrg } from '@/context/OrgContext'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { useEvidencePacks, type PackShareResult, type PackSummary } from '@/lib/api/hooks/useEvidencePacks'
-import { downloadPack, sharePack, stopSharingPack } from '@/astryx/data/packs'
+import { useEvidencePacks, type PackSummary } from '@/lib/api/hooks/useEvidencePacks'
+import { downloadPack, stopSharingPack } from '@/astryx/data/packs'
 
 const day = (ts: string | null) => {
   if (!ts) return ''
@@ -27,6 +28,13 @@ const day = (ts: string | null) => {
 
 /** The Auditor packs tab of Audits. */
 export function AuditorPacks() {
+  const { selectedOrg } = useOrg()
+  return <PackList key={selectedOrg?.id} />
+}
+
+function PackList() {
+  const { selectedOrg } = useOrg()
+  const canShare = selectedOrg && (['owner', 'admin', 'editor'].includes(selectedOrg.role) || selectedOrg.permissions?.includes('model:write'))
   const preselect = useSearchParams().get('framework')
   const { systems } = useSystemContext()
   const real = useMemo(() => systems.filter((s) => s.metadata?.source !== 'fallback'), [systems])
@@ -39,8 +47,6 @@ export function AuditorPacks() {
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [link, setLink] = useState<{ pack: PackSummary; share: PackShareResult } | null>(null)
-  const [copied, setCopied] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [preselected, setPreselected] = useState(false)
 
@@ -59,7 +65,7 @@ export function AuditorPacks() {
   const frameworkName = (key: string) => frameworks.find((f) => f.key === key)?.name ?? key
   const systemName = (id: string) => real.find((s) => s.id === id)?.name ?? 'Unknown system'
   const sharedCount = packs.filter((p) => p.share.shared && !p.share.expired).length
-  const canBuild = title.trim() !== '' && pickedFrameworks.length > 0 && pickedSystems.length > 0 && busy === null
+  const canBuild = title.trim() !== '' && pickedFrameworks.length > 0 && pickedSystems.length > 0 && pickedSystems.length <= 50 && title.trim().length <= 200 && busy === null
 
   async function build() {
     setBusy('build')
@@ -76,34 +82,22 @@ export function AuditorPacks() {
   }
 
   async function download(pack: PackSummary) {
+    if (!selectedOrg) return
     setBusy(`dl-${pack.id}`)
-    const problem = await downloadPack(pack.id)
+    const problem = await downloadPack(pack.id, selectedOrg.id)
     setBusy(null)
     setFailure(problem)
   }
 
-  async function share(pack: PackSummary) {
-    setBusy(`share-${pack.id}`)
-    setFailure(null)
-    const res = await sharePack(pack.id)
-    setBusy(null)
-    if (res.success && res.data) {
-      setCopied(false)
-      setLink({ pack, share: res.data })
-      void refresh()
-    } else setFailure(res.error || res.message || 'The link could not be made')
-  }
-
   async function stopSharing(pack: PackSummary) {
+    if (!selectedOrg) return
     setBusy(`stop-${pack.id}`)
     setFailure(null)
-    const res = await stopSharingPack(pack.id)
+    const res = await stopSharingPack(pack.id, selectedOrg.id)
     setBusy(null)
     if (res.success) void refresh()
     else setFailure(res.error || res.message || 'Sharing could not be stopped')
   }
-
-  const url = link && typeof window !== 'undefined' ? `${window.location.origin}/verify/${link.pack.id}?t=${encodeURIComponent(link.share.token)}` : ''
 
   return (
     <div>
@@ -161,9 +155,8 @@ export function AuditorPacks() {
                   </div>
                   <HStack gap={2} wrap="wrap">
                     <Button label="Preview as auditor" size="sm" href={`/auditor-preview/${p.id}`} />
-                    <Button label="Open" size="sm" variant="ghost" href={`/evidence/packs/${p.id}`} />
-                    <Button label="Share a link" size="sm" isLoading={busy === `share-${p.id}`} onClick={() => void share(p)} />
-                    {p.share.shared && !p.share.expired && (
+                    <Button label={canShare ? 'Review and share' : 'Open'} size="sm" variant="ghost" href={`/evidence/packs/${p.id}`} />
+                    {canShare && p.share.shared && !p.share.expired && (
                       <Button label="Stop sharing" size="sm" variant="ghost" isLoading={busy === `stop-${p.id}`} onClick={() => void stopSharing(p)} />
                     )}
                     <Button label="Download" size="sm" variant="ghost" isLoading={busy === `dl-${p.id}`} onClick={() => void download(p)} />
@@ -176,10 +169,11 @@ export function AuditorPacks() {
       </VStack>
 
       <Dialog isOpen={building} onOpenChange={setBuilding} width={560}>
-        <DialogHeader title="Build a pack" subtitle="Choose what the auditor should see." onOpenChange={setBuilding} />
+        <DialogHeader title="Build a pack" subtitle="Choose systems and framework coverage." onOpenChange={setBuilding} />
         <div className="fm-pk-body">
           <VStack gap={4}>
             <TextInput label="Title" value={title} onChange={setTitle} placeholder="For example, release review for Q4" />
+            <Text color="secondary">Frameworks filter the clause map. This pack includes all evidence and decision notes for the selected systems, organisation policies, workflow records, attestations and the full organisation ledger. Linked violations include any recorded reviewer IDs, verification notes and retest evidence IDs. Preview the contents before sharing.</Text>
             <CheckboxList label="Frameworks" value={pickedFrameworks} onChange={setPickedFrameworks}>
               {frameworks.map((f) => <CheckboxListItem key={f.key} value={f.key} label={f.name} />)}
             </CheckboxList>
@@ -190,29 +184,11 @@ export function AuditorPacks() {
                 {real.map((s) => <CheckboxListItem key={s.id} value={s.id} label={s.name} />)}
               </CheckboxList>
             )}
+            {(pickedSystems.length > 50 || title.trim().length > 200) && <Banner status="warning" title="Choose up to 50 systems and a title of 200 characters or fewer." />}
             {failure && <Banner status="error" title={failure} />}
             <HStack gap={2} hAlign="end">
               <Button label="Cancel" variant="ghost" onClick={() => setBuilding(false)} />
               <Button label="Build pack" variant="primary" isDisabled={!canBuild} isLoading={busy === 'build'} onClick={() => void build()} />
-            </HStack>
-          </VStack>
-        </div>
-      </Dialog>
-
-      <Dialog isOpen={link !== null} onOpenChange={(o) => !o && setLink(null)} width={560}>
-        <DialogHeader title="Read-only link" subtitle={link?.pack.title} onOpenChange={() => setLink(null)} />
-        <div className="fm-pk-body">
-          <VStack gap={3}>
-            <Banner status="warning" title="Copy this link now" description="It is shown once. Anyone with it can read this pack until it expires or you stop sharing." />
-            <span className="fm-pk-link">{url}</span>
-            <Text color="secondary" size="sm">Expires {link ? day(link.share.expiresAt) : ''}.</Text>
-            <HStack gap={2} hAlign="end">
-              <Button label="Close" variant="ghost" onClick={() => setLink(null)} />
-              <Button
-                label={copied ? 'Copied' : 'Copy link'}
-                variant="primary"
-                onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(true))}
-              />
             </HStack>
           </VStack>
         </div>

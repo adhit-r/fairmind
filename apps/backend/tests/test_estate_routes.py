@@ -115,6 +115,39 @@ def test_estate_frameworks_count_each_confirmed_framework_once_per_system():
         assert set(row["states"]) == {"open", "none"} and sum(row["states"].values()) == row["tracked"]
 
 
+def test_estate_overview_keeps_a_proven_clause_when_another_system_excludes_it():
+    from database.connection import db_manager
+    from database.governance_models import GovernanceEvidence
+    from src.application.services.framework_catalog_service import FrameworkCatalogService
+    from src.application.services.governance_assurance_service import GovernanceAssuranceService
+
+    client = _client()
+    tested = _system(client, "Tested", "high")
+    excluded = _system(client, "Excluded", "medium")
+    _confirm(tested, "ISO42001")
+    _confirm(excluded, "ISO42001")
+    with db_manager.SessionLocal() as session:
+        org = session.execute(sql("SELECT org_id FROM governance_ai_systems WHERE id = :id"), {"id": tested}).scalar_one()
+        version = FrameworkCatalogService(session).import_catalogue_framework("iso-42001", actor_id="test")
+        assurance = GovernanceAssuranceService(session)
+        assignment, _ = assurance.assign_framework(org, excluded, version.version_id)
+        control = next(c for c in assurance.assignment_controls(org, assignment["id"]) if c["externalId"] == "A.6.2.4")
+        assurance.update_assessment(org, control["id"], {"applicability": "not_applicable", "justification": "Outside this system's scope."})
+        session.execute(GovernanceEvidence.__table__.insert().values(
+            org_id=org, system_id=tested, evidence_type="evaluation_run", status="collected", confidence=1.0,
+            content_json=json.dumps({"evaluationId": "EV-TST-01", "status": "passed"}),
+            metadata_json=json.dumps({"provenance_class": "measured"}),
+        ))
+        session.commit()
+
+    detail = client.get(f"{AIG}/frameworks/ISO42001/systems").json()
+    clause = next(r for r in detail["requirements"] if r["key"] == "ISO42001|A.6.2.4")
+    assert {c["state"] for c in clause["cells"]} == {"proven", "excluded"}
+    [framework] = client.get(f"{AIG}/estate/frameworks").json()["frameworks"]
+    assert framework["states"]["proven"] == 1
+    assert framework["states"].get("excluded", 0) == 0
+
+
 def _plan(sid: str, *frameworks: str) -> None:
     """Write the org's plan framework choice directly, as POST /plan/discovery stores it."""
     from database.connection import db_manager

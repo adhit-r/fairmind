@@ -70,11 +70,12 @@ export function heatZone(likelihood: number, impact: number): Zone {
   return s >= 15 ? 4 : s >= 10 ? 3 : s >= 5 ? 2 : 1
 }
 
-export type CellTone = 'met' | 'progress' | 'attention' | 'notstarted'
+export type CellTone = 'excluded' | 'met' | 'progress' | 'attention' | 'notstarted'
 
 /** How a requirement cell reads on the compliance grid. Unknown states count as not started. */
 export function cellReadiness(state: string): CellTone {
-  if (state === 'proven' || state === 'attested' || state === 'excluded') return 'met'
+  if (state === 'excluded') return 'excluded'
+  if (state === 'proven' || state === 'attested') return 'met'
   if (state === 'partial' || state === 'estimated' || state === 'planned' || state === 'atorg') return 'progress'
   if (state === 'fails' || state === 'stale') return 'attention'
   return 'notstarted'

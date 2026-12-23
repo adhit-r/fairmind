@@ -202,8 +202,10 @@ export interface EvaluationRow extends SystemFit {
   pattern: { id: string; name: string }
   pack: { id: string; name: string }
   engine: EngineStatus
-  /** FairMind computes this evaluation itself from files you upload. */
+  /** A run engine exists. Inputs and provider setup depend on the selected system. */
   runnable: boolean
+  /** A result read from another measurement, without a standalone run engine. */
+  derivedFrom?: 'fairness_test' | 'monitoring' | 'environmental_impact' | null
   /** A judge model reads this evaluation's verdicts, and no judge has been validated against labelled answers yet. */
   judgeNotValidated?: boolean
   codeLocation: string | null
@@ -215,6 +217,7 @@ export interface EvaluationRow extends SystemFit {
 }
 
 export interface Step {
+  execution?: 'input' | 'automatic' | 'decision'
   id: string
   kind: StepKind
   type: string | null
@@ -360,6 +363,11 @@ function useResource<T>(path: string | null): Resource<T> {
 
 export const withOrg = (path: string, orgId: string) => `${path}${path.includes('?') ? '&' : '?'}org_id=${encodeURIComponent(orgId)}`
 
+export function withRequiredOrg(path: string, orgId?: string | null) {
+  if (!orgId?.trim()) throw new Error('Select an organisation to continue.')
+  return withOrg(path, orgId)
+}
+
 /** A GET scoped to the organisation picked in the org switcher; waits while organisations load. */
 export function useOrgResource<T>(path: string | null): Resource<T> {
   const { selectedOrg, isLoading } = useOrg()
@@ -446,6 +454,13 @@ export interface AskAnswer {
   model: string
   systemsRead: number
   runsRead: number
+  scope?: {
+    exactCounts: boolean
+    systemsTotal: number
+    waitingRunsTotal: number
+    systemsTruncated: boolean
+    waitingRunsTruncated: boolean
+  }
 }
 
 /** A board a person pinned from Ask FairMind: the question and the widget layout; figures are read live when it is drawn. */
@@ -790,8 +805,12 @@ export function usePackActions() {
       saveDraft: (workflowId: string, steps: Step[]) => send<Draft>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.put(p, { steps })),
       discardDraft: (workflowId: string) => send<{ discarded: number }>(API_ENDPOINTS.packs.draft(workflowId), (p) => apiClient.delete(p)),
       publishDraft: (workflowId: string) => send<Workflow>(API_ENDPOINTS.packs.publishDraft(workflowId), (p) => apiClient.post(p)),
-      submitStepOutput: (runId: string, stepId: string, summary: string, route?: string) =>
-        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { summary, ...(route ? { route } : {}) })),
+      draftStep: (runId: string, stepId: string) =>
+        send<{ summary: string; route: string | null; mode: 'llm' | 'rules'; model?: string }>(
+          API_ENDPOINTS.packs.stepDraft(runId, stepId), (p) => apiClient.post(p, {}, { timeout: 90_000, enableRetry: false }),
+        ),
+      submitStepOutput: (runId: string, stepId: string, summary: string, route?: string, details?: { draft_mode?: 'llm' | 'rules'; external_completed?: boolean; external_reference?: string }) =>
+        send<Run>(API_ENDPOINTS.packs.stepOutput(runId, stepId), (p) => apiClient.post(p, { summary, ...(route ? { route } : {}), ...details }, { enableRetry: false })),
       runEvaluation: (evaluationId: string, form: FormData) =>
         send<EngineRun | { job: EvaluationJob }>(API_ENDPOINTS.packs.evaluationRuns(evaluationId), (p) => apiClient.post(p, form)),
       getJob: (jobId: string) => send<EvaluationJob>(API_ENDPOINTS.packs.evaluationJob(jobId), (p) => apiClient.get(p)),

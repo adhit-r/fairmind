@@ -64,7 +64,7 @@ export const briefingText = (b: Briefing) => b.parts.map((p) => ('text' in p ? p
 export const LIBRARY: Record<Role, { key: string; name: string; description: string; formats: Format[] }[]> = {
   executive: [{ key: 'executive', name: 'Executive summary', description: 'The briefing, road to the audit, proof and oversight in a few pages.', formats: ['PDF', 'DOCX'] }],
   compliance: [{ key: 'compliance', name: 'Framework readiness', description: 'Proof for each requirement, open work and where systems fall short.', formats: ['PDF', 'DOCX', 'CSV'] }],
-  engineering: [{ key: 'engineering', name: 'Technical report', description: 'Release gate checks, agent tools, fairness drift and fixes to make.', formats: ['PDF', 'DOCX', 'CSV'] }],
+  engineering: [{ key: 'engineering', name: 'Technical report', description: 'Release gate checks, agent tools, monitoring snapshots, fairness tests and fixes to make.', formats: ['PDF', 'DOCX', 'CSV'] }],
   auditor: [{ key: 'auditor', name: 'Auditor report', description: 'Ledger check, statement of applicability, audit sample and auditor packs.', formats: ['PDF', 'DOCX', 'CSV'] }],
   risk: [{ key: 'risk', name: 'Risk register', description: 'Every risk with its rating, owner and status, and what waits for acceptance.', formats: ['PDF', 'DOCX', 'CSV'] }],
 }
