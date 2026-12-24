@@ -20,7 +20,7 @@ test('remediation tasks for another system surface as an error, never as data', 
     data: { tasks: [task('task-1', 'system-1'), task('task-2', 'system-2')] },
   }))
   try {
-    const { result, states } = runHook(() => useRemediation('system-1'))
+    const { result, states } = runHook(() => useRemediation('system-1', 'org-1'))
     await result.refreshTasks()
     assert.ok(states[ERROR] instanceof GovernanceScopeMismatchError)
     assert.deepEqual(states[TASKS], [])
@@ -32,7 +32,7 @@ test('remediation tasks for another system surface as an error, never as data', 
 test('matching remediation scope loads normally', async () => {
   const get = stub(apiClient, 'get', async () => ({ success: true, data: { tasks: [task('task-1', 'system-1')] } }))
   try {
-    const { result, states } = runHook(() => useRemediation('system-1'))
+    const { result, states } = runHook(() => useRemediation('system-1', 'org-1'))
     await result.refreshTasks()
     assert.equal(states[ERROR], null)
     assert.equal(states[TASKS].length, 1)
@@ -45,11 +45,11 @@ test('created or updated remediation tasks for another system or record are reje
   const post = stub(apiClient, 'post', async () => ({ success: true, data: task('task-1', 'system-2') }))
   const patch = stub(apiClient, 'patch', async () => ({ success: true, data: task('task-other', 'system-1') }))
   try {
-    const { result, states } = runHook(() => useRemediation('system-1'))
-    await assert.rejects(result.createTask({ title: 'Fix', description: '', priority: 'high' }), /requested systemId/)
+    const { result, states } = runHook(() => useRemediation('system-1', 'org-1'))
+    await assert.rejects(result.createTask({ title: 'Fix', description: 'Rebalance', priority: 'high' }), /requested systemId/)
     assert.ok(states[ERROR] instanceof GovernanceScopeMismatchError)
     states[ERROR] = null
-    await assert.rejects(result.updateTaskStatus('task-1', 'done'), /requested id/)
+    await assert.rejects(result.updateTaskStatus('task-1', 'resolved', '2026-11-12T12:00:00Z'), /requested id/)
     assert.ok(states[ERROR] instanceof GovernanceScopeMismatchError)
     assert.deepEqual(states[TASKS], [])
   } finally {

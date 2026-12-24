@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { findingReviewHref } from '@/lib/assurance/evaluationLinks'
 import { IMPACT, LIKELIHOOD, ZONE_NAME, heatZone, type Zone } from './geometry'
 import type { Auditor, ReadinessKey, RiskModel } from './types'
 import { Card, Empty, Hero, Legend, Pill, ZonePill, dayWord, num, shortHash, when, word } from './parts'
@@ -171,7 +172,7 @@ export function HeatCard({ risk }: { risk: RiskModel }) {
 
 export function AcceptanceCard({ list }: { list: RiskModel['acceptanceWaiting'] }) {
   return (
-    <Card span={5} title="Waiting for acceptance" sub="A person must accept each residual risk.">
+    <Card span={5} title="Waiting for acceptance" sub="Each request needs approval from someone other than the proposer.">
       {list.length === 0 ? (
         <Empty title="Nothing waiting" text="No residual risk is waiting for acceptance." />
       ) : (
@@ -179,9 +180,9 @@ export function AcceptanceCard({ list }: { list: RiskModel['acceptanceWaiting'] 
           {list.map((r) => (
             <li key={r.id}>
               <div>
-                <div className="t">{r.systemId
-                  ? <Link href={{ pathname: '/findings', query: { system: r.systemId, finding: r.id } }}>{r.title}</Link>
-                  : r.title}</div>
+                <div className="t">{r.systemId && r.id && r.orgId && r.proposalId && r.updatedAt
+                  ? <Link className="underline underline-offset-2" href={findingReviewHref(r.systemId, r.id, r.proposalId, r.orgId, r.updatedAt)}>{r.title}</Link>
+                  : <>{r.title} <span className="s">Review link unavailable.</span></>}</div>
                 <div className="s">{r.systemName} · owner {r.owner ?? 'unassigned'}{r.proposedBy ? ` · proposed by ${r.proposedBy}` : ''}</div>
               </div>
               <Pill tone="need">{dayWord(r.waitingDays)}</Pill>

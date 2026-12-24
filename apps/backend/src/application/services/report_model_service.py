@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from src.application.services.clause_map_service import CHECK_CONTROLS, _catalogue, clause_map, evaluation_links
 from src.application.services.plan_assignment_service import plan_frameworks, scoped_out
+from src.application.services.risk_review import proposal_id
 
 ROLES = ("executive", "compliance", "engineering", "auditor", "risk")
 
@@ -564,14 +565,18 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
         return {"risks": [], "heat": [], "acceptanceWaiting": []}
     marks = ", ".join(f":s{i}" for i in range(len(ids)))
     rows = e.db.execute(
-        text(f"SELECT r.id, r.title, s.name, r.severity, r.likelihood, r.status, r.metadata_json, r.system_id FROM governance_risks r "
+        text(f"SELECT r.id, r.title, s.name, r.severity, r.likelihood, r.status, r.metadata_json, r.system_id, r.updated_at FROM governance_risks r "
              f"JOIN governance_ai_systems s ON s.id = r.system_id WHERE r.system_id IN ({marks}) ORDER BY r.risk_score DESC"),
         {f"s{i}": sid for i, sid in enumerate(ids)},
     ).fetchall()
     risks, waiting, heat = [], [], {}
-    for rid, title, system, severity, likelihood, status, metadata, system_id in rows:
+    for rid, title, system, severity, likelihood, status, metadata, system_id, updated_at in rows:
         meta = _json(metadata, {})
-        pending = meta.get("pendingAcceptance") or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        pending = meta.get("pendingAcceptance")
+        if not isinstance(pending, dict):
+            pending = {}
         impact, chance = SEVERITY_LEVEL.get(severity, 2), LIKELIHOOD_LEVEL.get(likelihood, 3)
         risks.append({"id": rid, "title": title, "systemName": system, "severity": severity, "likelihood": likelihood, "impact": impact, "chance": chance,
                       "status": status, "owner": pending.get("owner") or meta.get("owner")})
@@ -579,7 +584,9 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
             heat[(chance, impact)] = heat.get((chance, impact), 0) + 1
         if status == "acceptance_pending":
             proposed = _parse(pending.get("proposedAt"))
-            waiting.append({"id": rid, "title": title, "systemId": system_id, "systemName": system, "owner": pending.get("owner"), "proposedBy": pending.get("proposedBy"),
+            waiting.append({"id": rid, "title": title, "systemId": system_id, "systemName": system, "orgId": e.org_id,
+                            "proposalId": proposal_id(pending), "updatedAt": updated_at,
+                            "owner": pending.get("owner"), "proposedBy": pending.get("proposedBy"),
                             "waitingDays": (today - proposed.date()).days if proposed else None})
     return {"risks": risks, "heat": [{"chance": c, "impact": i, "count": n} for (c, i), n in sorted(heat.items())], "acceptanceWaiting": waiting}
 

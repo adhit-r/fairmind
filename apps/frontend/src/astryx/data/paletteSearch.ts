@@ -3,6 +3,7 @@ import type { SearchSource, SearchableItem } from '@astryxdesign/core/Typeahead'
 import { apiClient } from '@/lib/api/api-client'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { withOrg } from '@/lib/api/hooks/usePacks'
+import { findingHref, findingReviewHref } from '@/lib/assurance/evaluationLinks'
 import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { reportHref } from '@/lib/assurance/reportDefinitions'
 
@@ -23,13 +24,17 @@ interface Hit {
   systemId: string
   systemName: string
   status: string | null
+  proposalId?: string
+  updatedAt?: string
 }
 type Groups = Record<'systems' | 'checks' | 'findings' | 'evidence' | 'reports', Hit[]>
 
-const GROUPS: { key: keyof Groups; title: string; href: (h: Hit) => string }[] = [
+const GROUPS: { key: keyof Groups; title: string; href: (h: Hit, orgId: string) => string }[] = [
   { key: 'systems', title: 'Systems', href: (h) => `/systems/${encodeURIComponent(h.id)}` },
   { key: 'checks', title: 'Checks', href: (h) => `/tests/${encodeURIComponent(h.id)}?${new URLSearchParams({ system: h.systemId })}` },
-  { key: 'findings', title: 'Findings', href: (h) => `/findings?${new URLSearchParams({ system: h.systemId, finding: h.id })}` },
+  { key: 'findings', title: 'Findings', href: (h, orgId) => h.proposalId && h.updatedAt
+    ? findingReviewHref(h.systemId, h.id, h.proposalId, orgId, h.updatedAt)
+    : findingHref(h.systemId, h.id) },
   { key: 'evidence', title: 'Evidence', href: (h) => evidenceRecordHref(h.systemId, h.id) },
   { key: 'reports', title: 'Reports', href: (h) => reportHref(h.systemId, h.id) },
 ]
@@ -87,7 +92,7 @@ export function createPaletteSource(
       const ordered = exact ? [exact, ...GROUPS.filter((g) => g !== exact)] : GROUPS
       const records = ordered.flatMap((g) =>
         (data[g.key] ?? []).map((h): PaletteItem => ({
-          id: g.href(h),
+          id: g.href(h, orgId),
           label: h.label,
           auxiliaryData: g.key === 'systems' ? { group: g.title } : { group: g.title, system: h.systemName, status: humanise(h.status) },
         })),

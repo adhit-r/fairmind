@@ -136,6 +136,30 @@ test.describe('Reports hub', () => {
     await expect(page.getByLabel(/Likely, critical impact/)).toBeVisible()
   })
 
+  test('risk reviews link to the proposal and finding version shown in the report', async ({ page }) => {
+    const version = '2026-11-18T11:05:30+00:00'
+    const item = {
+      id: 'r2', title: 'Unusual payments', systemId: 's2', systemName: 'Claims', orgId: 'org-1',
+      proposedBy: 'Sam', owner: 'Claims lead', waitingDays: 4, proposalId: 'proposal-a', updatedAt: version,
+    }
+    const acceptanceWaiting = [
+      item,
+      { ...item, id: 'r3', title: 'Legacy request', proposalId: '2026-11-17T01:00:00+00:00' },
+      { ...item, id: 'r4', title: 'Missing request', proposalId: null },
+      { ...item, id: 'r5', title: 'Missing scope', orgId: undefined },
+    ]
+    await page.route('**/ai-governance/reports/overview?**', route =>
+      json(route, { ...risk, risk: { ...risk.risk, acceptanceWaiting } }))
+    await page.goto('/reports?role=risk')
+    const waiting = page.getByRole('region', { name: 'Waiting for acceptance' })
+    await expect(waiting.getByRole('link')).toHaveCount(2)
+    for (const row of acceptanceWaiting.slice(0, 2)) {
+      const query = new URLSearchParams({ system: 's2', finding: row.id, proposal: row.proposalId!, org: 'org-1', version })
+      await expect(waiting.getByRole('link', { name: row.title })).toHaveAttribute('href', '/findings?' + query)
+    }
+    await expect(waiting.getByText('Review link unavailable.')).toHaveCount(2)
+  })
+
   test('engineering lists in-scope systems and shows a failed evaluation as a fix', async ({ page }) => {
     await page.goto('/reports?role=engineering')
     await expect(page.getByRole('heading', { name: 'Release gate checks' })).toBeVisible({ timeout: 30_000 })
