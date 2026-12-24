@@ -5,26 +5,19 @@ description: Turn a finding into owned work and preserve the evidence from the f
 
 <Callout title="See it in the app">The [Findings](../app/release/findings.mdx) page shows this step in a recording and a click-through, captured in the demo.</Callout>
 
-Remediation closes the loop between a finding and the decision that follows it.
+## Track the work
 
-## Create the task
+1. Open **Testing › Findings**, choose the finding and confirm the system. Follow **View original failed run** when available.
+2. Select **Add a remediation task**. Enter a title and a description of the change, choose a priority and select **Add task**.
+3. Move the task to **Fixed, ready for retest** when the fix is ready. Keep it there while you collect independent evidence.
 
-1. Open the risk or evidence record that needs action.
-2. Create a remediation task.
-3. Record the source type and linked risk.
-4. Assign an owner, priority, due date, and status.
-5. Mark whether a retest is required.
+## Record a new measurement
 
-## Complete the technical work
+1. Under **Retest**, choose **Prepare a retest** if the finding has a supported source check.
+2. Use the revised data or system. Preserve the original method and threshold so the comparison is meaningful.
+3. Open the new result and return to the finding. Check **View original failed run**, **View recorded retest** and any earlier retests. A qualifying pass resolves the finding and links the passing evidence.
+4. Update the task status. On an open finding, completing the last linked task can resolve it even without a passing retest. **How this finding closed** tells you which action settled it.
 
-Use the remediation record to track the action, not to store a rewritten history of the original result. Keep evidence from before and after the change as separate records.
+## Review remaining risk
 
-## Attach the retest
-
-1. Run the same evaluator against the new subject version when possible.
-2. Preserve the method and threshold so the comparison is meaningful.
-3. Attach the new result.
-4. Link it as the superseding rerun.
-5. Record the reviewer decision.
-
-FairMind blocks completion when a required retest has not passed.
+If the team needs an exception, follow [the acceptance steps](../app/release/findings.mdx#choose-the-action). A new retest supersedes a pending request. Review the new evidence before proposing another exception. A linked compliance violation still requires its own verification.

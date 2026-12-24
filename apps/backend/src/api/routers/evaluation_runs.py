@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import insert, select, text
 from sqlalchemy.orm import Session
 
-from api.routes.ai_governance import CLOSED_RISK_STATUSES, _load_json_value, _risk_score, _utc_now_iso
+from api.routes.ai_governance import CLOSED_RISK_STATUSES, RISK_ACCEPTANCE_PENDING, _load_json_value, _risk_score, _utc_now_iso
 from api.routes import llm, platform_connections
 from api.routes.agent_traces import (LIVE_RUNS, TRACE_ENGINES, TRACE_READERS, TRACE_UPLOADS, Insufficient, has_runs_this_week,
                                      read_live_runs, save_explanations, trace_readiness)
@@ -494,9 +494,14 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
             attempt for attempt in attempts if isinstance(attempt, str) and attempt and attempt != metadata.get("evidenceId")
         ))
         metadata["retestEvidenceId"] = evidence_id
+        # A proposal covers the evidence its author reviewed. Any new attempt supersedes it,
+        # even when the new result is insufficient or its threshold was loosened.
+        if risk.status == RISK_ACCEPTANCE_PENDING:
+            risk.status = "open"
+            metadata.pop("pendingAcceptance", None)
         if proves:
             risk.status = "resolved"
-            metadata.pop("pendingAcceptance", None)
+            metadata["resolution"] = {"method": "retest", "evidenceId": evidence_id, "at": now}
         risk.metadata_json = json.dumps(metadata)
         risk.updated_at = now
     if not matched and outcome["status"] == "failed":

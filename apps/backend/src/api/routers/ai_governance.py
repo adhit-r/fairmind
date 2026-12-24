@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 from database.connection import get_db
 from database.models import OrganizationMember
 from src.application.services.plan_assignment_service import ensure_plan_assignments
+from src.application.services.risk_review import pending_review, proposal_id
 from src.application.services.governance_assurance_service import (
     GovernanceAssuranceService,
     OrgMembership,
@@ -413,13 +414,17 @@ def _require_system_access(
     current_user: TokenData,
     *,
     mutate: bool = False,
+    expected_org: Optional[str] = None,
+    lock: bool = False,
 ) -> OrgMembership:
     """Resolve a system's tenant and fail closed for missing or legacy unscoped rows."""
+    # Finding changes take the same system lock, in the same order, as retests and violation assignment.
+    query = "SELECT org_id, lifecycle_stage FROM governance_ai_systems WHERE id = :id"
     row = db.execute(
-        text("SELECT org_id, lifecycle_stage FROM governance_ai_systems WHERE id = :id"),
+        text(query + " FOR UPDATE" if lock else query),
         {"id": system_id},
     ).fetchone()
-    if not row or not row[0]:
+    if not row or not row[0] or (expected_org is not None and str(row[0]) != expected_org):
         raise HTTPException(status_code=404, detail="AI system not found")
     service = GovernanceAssuranceService(db)
     membership = service.membership(str(row[0]), current_user.user_id)
@@ -580,16 +585,19 @@ class RemediationCreateRequest(BaseModel):
 
 class RiskAcceptanceDecision(BaseModel):
     proposalId: str = Field(min_length=1, max_length=100)
+    expectedUpdatedAt: Optional[str] = Field(default=None, min_length=1, max_length=100)
 
 
 class RiskTreatmentRequest(BaseModel):
     proposalId: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    expectedUpdatedAt: Optional[str] = Field(default=None, min_length=1, max_length=100)
     status: Literal["accepted", "mitigated"]
     rationale: str = Field(min_length=1, max_length=2000)
     owner: Optional[str] = Field(default=None, max_length=200)
 
 
 class RemediationUpdateRequest(BaseModel):
+    expectedUpdatedAt: Optional[str] = Field(default=None, min_length=1, max_length=100)
     status: Optional[str] = Field(
         default=None,
         pattern="^(open|in_progress|blocked|ready_for_retest|resolved|closed)$",
@@ -872,16 +880,22 @@ def _fetch_stored_risk_summary(db: Session, system_id: str) -> Dict[str, Any]:
 
 
 def _risks_by_system(db: Session, ids: list[str]) -> dict:
+    # Reuse the full register query. The portfolio findings list only shows the top 50.
     rows = db.execute(
         text(
-            "SELECT system_id, severity, status FROM governance_risks WHERE system_id = ANY(:ids)"
+            "SELECT system_id, severity, status, id, title, updated_at, "
+            "CASE WHEN status = 'acceptance_pending' THEN metadata_json END AS proposal "
+            "FROM governance_risks WHERE system_id = ANY(:ids)"
         ),
         {"ids": ids},
-    ).fetchall()
+    )
     grouped = {sid: [] for sid in ids}
-    for sid, severity, status in rows:
+    waiting = {sid: [] for sid in ids}
+    for sid, severity, status, risk_id, title, updated_at, metadata in rows:
         grouped[sid].append((severity, status))
-    return {sid: _risk_summary(group) for sid, group in grouped.items()}
+        if metadata and (review := pending_review(metadata)):
+            waiting[sid].append({"id": risk_id, "title": title, "updatedAt": updated_at, **review})
+    return {sid: {**_risk_summary(group), "pendingReviews": waiting[sid]} for sid, group in grouped.items()}
 
 
 def _risk_summary(rows) -> Dict[str, Any]:
@@ -890,8 +904,8 @@ def _risk_summary(rows) -> Dict[str, Any]:
     open_high_or_critical = 0
     for row in rows:
         severity = row[0] if row[0] in severity_counts else "medium"
-        severity_counts[severity] += 1
         if row[1] not in CLOSED_RISK_STATUSES:
+            severity_counts[severity] += 1
             open_count += 1
             if severity in ("high", "critical"):
                 open_high_or_critical += 1
@@ -900,7 +914,7 @@ def _risk_summary(rows) -> Dict[str, Any]:
         "open": open_count,
         "openHighOrCritical": open_high_or_critical,
         "automated": 0,
-        "bySeverity": severity_counts,
+        "openBySeverity": severity_counts,
     }
 
 
@@ -942,8 +956,8 @@ def _derive_lifecycle_status(
         readiness += min(int(evidence_summary.get("linkedEvidence", 0)) * 6, 18)
         readiness += 14 if evidence_summary.get("decisionReadiness") == "review_ready" else 0
         readiness += 10 if approval == "approved" else 0
-        readiness -= int(risk_summary.get("bySeverity", {}).get("critical", 0)) * 18
-        readiness -= int(risk_summary.get("bySeverity", {}).get("high", 0)) * 10
+        readiness -= int(risk_summary.get("openBySeverity", {}).get("critical", 0)) * 18
+        readiness -= int(risk_summary.get("openBySeverity", {}).get("high", 0)) * 10
         readiness -= int(remediation_summary.get("activeTasks", 0)) * 8
         readiness -= max(0, len(evidence_summary.get("missingSignals", [])) - 1) * 5
         # Floor of 5 once evidence exists, so 0% only ever means "no evidence yet".
@@ -955,7 +969,7 @@ def _derive_lifecycle_status(
         + (0 if evidence_summary.get("decisionReadiness") == "review_ready" else 1)
     )
     critical_blockers = (
-        int(risk_summary.get("bySeverity", {}).get("critical", 0))
+        int(risk_summary.get("openBySeverity", {}).get("critical", 0))
         + (1 if approval == "rejected" else 0)
         + (1 if evidence_summary.get("decisionReadiness") == "needs_evidence" else 0)
     )
@@ -997,6 +1011,8 @@ def _system_payloads(db: Session, rows) -> list[dict]:
             system, risks[row.id], evidence, _summarize_remediation_tasks(tasks[row.id], row.id), gate,
         )
         system.update(lifecycleStage=lifecycle["stage"], readiness=lifecycle["readiness"], lifecycleSummary=lifecycle)
+        if lifecycle["stage"] != "retired" and risks[row.id]["pendingReviews"]:
+            system["pendingRiskReviews"] = risks[row.id]["pendingReviews"]
         result.append(system)
     return result
 
@@ -2750,8 +2766,18 @@ def create_remediation_task(
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    _require_system_access(db, request.system_id, current_user, mutate=True)
+    membership = _require_system_access(db, request.system_id, current_user, mutate=True, lock=True)
+    risk_ids = _task_risk_ids({
+        "linkedRiskIds": request.linked_risk_ids, "sourceType": request.source_type, "sourceId": request.source_id,
+    })
+    # Legacy task imports may name external references. Registered findings must be on this system.
+    if risk_ids and db.scalar(
+        text("SELECT 1 FROM governance_risks WHERE id = ANY(:ids) AND system_id != :system LIMIT 1"),
+        {"ids": list(risk_ids), "system": request.system_id},
+    ):
+        raise HTTPException(404, "Finding not found on this system")
     task_id, now = insert_remediation_task(db, request)
+    _sync_task_findings(db, membership.org_id, request.system_id, risk_ids)
     db.commit()
     return {
         "id": task_id,
@@ -2780,21 +2806,57 @@ def _task_risk_ids(task: Dict[str, Any]) -> set:
     return ids
 
 
-def _sync_task_findings(db: Session, system_id: str, risk_ids: set) -> None:
-    """A finding resolves once no remediation task linked to it is active, and opens again while one is.
+def _task_resolution(db: Session, org_id: str, risk_id: str, tasks: List[dict], now: str) -> Optional[dict]:
+    from api.routes.violation_remediation import has_open_violation
 
-    Only open or resolved findings move; one accepted, mitigated or closed stays as set.
-    """
+    linked = [t for t in tasks if risk_id in _task_risk_ids(t)]
+    if not linked or any(t["status"] not in ("closed", "resolved") for t in linked):
+        return None
+    # A compliance violation has its own team task and verification. A general task cannot replace it.
+    if has_open_violation(db, org_id, risk_id):
+        return None
+    return {"method": "tasks", "taskIds": sorted(t["id"] for t in linked), "at": now}
+
+
+def _sync_task_findings(db: Session, org_id: str, system_id: str, risk_ids: set, *, completed: bool = False) -> None:
+    """Under the system lock, only task-based closures can be reversed by new work."""
+    if not risk_ids:
+        return
+    rows = db.execute(
+        text("SELECT id, system_id, status, metadata_json, updated_at FROM governance_risks "
+             "WHERE system_id = :system AND id = ANY(:ids)"),
+        {"ids": list(risk_ids), "system": system_id},
+    ).all()
     tasks = _fetch_remediation_tasks(db, system_id)
-    for risk_id in risk_ids:
-        active = any(risk_id in _task_risk_ids(t) and (t.get("status") or "open") in ACTIVE_REMEDIATION_STATUSES for t in tasks)
-        db.execute(
-            text(
-                "UPDATE governance_risks SET status = :status, updated_at = :updated_at "
-                "WHERE id = :id AND system_id = :system_id AND status IN ('open', 'resolved') AND status != :status"
-            ),
-            {"status": "open" if active else "resolved", "updated_at": _utc_now_iso(), "id": risk_id, "system_id": system_id},
-        )
+    now = _utc_now_iso()
+    for row in rows:
+        metadata = _load_json_value(row.metadata_json, {})
+        status = row.status
+        active = any(t["status"] in ACTIVE_REMEDIATION_STATUSES and row.id in _task_risk_ids(t) for t in tasks)
+        if status == "resolved":
+            resolution = metadata.get("resolution")
+            if not isinstance(resolution, dict) or resolution.get("method") != "tasks":
+                continue
+            if not active:
+                continue
+            metadata.pop("resolution")
+            status = "open"
+        elif status == "open":
+            if completed and (resolution := _task_resolution(db, org_id, row.id, tasks, now)):
+                metadata["resolution"] = resolution
+                status = "resolved"
+        elif status == RISK_ACCEPTANCE_PENDING:
+            # Only this proposal can defer a last-task completion. A failed retest discards it.
+            pending = metadata.get("pendingAcceptance")
+            if isinstance(pending, dict):
+                if active:
+                    pending.pop("tasksCompleted", None)
+                elif completed:
+                    pending["tasksCompleted"] = True
+        else:
+            continue
+        # A pending decision must still be explicitly settled. Refresh its version for reviewers.
+        _write_finding(db, row, status, metadata, now)
 
 
 @router.patch("/remediation/{task_id}")
@@ -2803,6 +2865,7 @@ def update_remediation_task(
     request: RemediationUpdateRequest,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
+    org_id: Optional[str] = None,
 ):
     row = db.execute(
         text(
@@ -2814,9 +2877,11 @@ def update_remediation_task(
     ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Remediation task not found")
-    _require_system_access(db, str(row[1]), current_user, mutate=True)
+    membership = _require_system_access(db, row.system_id, current_user, mutate=True, expected_org=org_id, lock=True)
+    if request.expectedUpdatedAt is not None and row.updated_at != request.expectedUpdatedAt:
+        raise HTTPException(409, "This task changed. Reload it before updating it.")
 
-    updates: Dict[str, Any] = {"id": task_id, "updated_at": _utc_now_iso()}
+    updates: Dict[str, Any] = {"id": task_id, "updated_at": _utc_now_iso(), "previous": row.updated_at}
     set_parts: List[str] = []
     if request.status is not None:
         set_parts.append("status = :status")
@@ -2828,13 +2893,17 @@ def update_remediation_task(
         return _serialize_remediation_task_row(row)
 
     set_parts.append("updated_at = :updated_at")
-    db.execute(
-        text(f"UPDATE governance_remediation_tasks SET {', '.join(set_parts)} WHERE id = :id"),
+    if not db.execute(
+        text(f"UPDATE governance_remediation_tasks SET {', '.join(set_parts)} WHERE id = :id AND updated_at = :previous"),
         updates,
-    )
-    if request.status is not None:
-        _sync_task_findings(db, str(row[1]), _task_risk_ids(_serialize_remediation_task_row(row)))
-    db.commit()
+    ).rowcount:
+        db.rollback()
+        raise HTTPException(409, "This task changed. Reload it before updating it.")
+    if request.status is not None and request.status != row.status:
+        _sync_task_findings(
+            db, membership.org_id, row.system_id, _task_risk_ids(_serialize_remediation_task_row(row)),
+            completed=row.status in ACTIVE_REMEDIATION_STATUSES and request.status in ("closed", "resolved"),
+        )
 
     updated_row = db.execute(
         text(
@@ -2846,15 +2915,55 @@ def update_remediation_task(
     ).fetchone()
     if not updated_row:
         raise HTTPException(status_code=404, detail="Remediation task not found")
+    db.commit()
     return _serialize_remediation_task_row(updated_row)
 
 
 RISK_ACCEPTANCE_PENDING = "acceptance_pending"
-_RISK_FOR_TREATMENT_SQL = "SELECT system_id, title, severity, likelihood, status, metadata_json FROM governance_risks WHERE id = :id"
 
 
-def _record_risk_decision(db: Session, system_id: str, org_id: str, record: Dict[str, Any], actor: str, now: str) -> None:
-    """The treatment decision is also an evidence record, so a later decision seal hashes it."""
+def _reviewed_finding(db: Session, risk_id: str, current_user: TokenData, org_id: Optional[str],
+                      expected_at: Optional[str]) -> tuple:
+    row = db.execute(
+        text("SELECT id, system_id, title, severity, likelihood, status, metadata_json, updated_at "
+             "FROM governance_risks WHERE id = :id"),
+        {"id": risk_id},
+    ).first()
+    if not row:
+        raise HTTPException(404, "Risk not found")
+    membership = _require_system_access(db, row.system_id, current_user, mutate=True, expected_org=org_id, lock=True)
+    if expected_at is not None and row.updated_at != expected_at:
+        raise HTTPException(409, "This finding changed. Reload it before recording a decision.")
+    return row, membership
+
+
+def _write_finding(db: Session, row: Any, status: str, metadata: dict, now: str) -> None:
+    """Guard the exact revision read, including a retest or task change that kept the same status."""
+    if not db.execute(
+        text(
+            "UPDATE governance_risks SET status = :status, metadata_json = :metadata, updated_at = :now "
+            "WHERE id = :id AND system_id = :system AND status = :was AND metadata_json = :previous_metadata "
+            "AND updated_at = :previous_at"
+        ),
+        {"id": row.id, "system": row.system_id, "was": row.status, "previous_metadata": row.metadata_json,
+         "previous_at": row.updated_at, "status": status, "metadata": json.dumps(metadata), "now": now},
+    ).rowcount:
+        db.rollback()
+        raise HTTPException(409, "This finding changed. Reload it before recording a decision.")
+
+
+def _record_risk_decision(db: Session, row: Any, org_id: str, record: Dict[str, Any]) -> None:
+    """Link the decision to the exact evidence a later decision seal hashes, in the same transaction."""
+    now = record["decidedAt"]
+    evidence_id = str(uuid.uuid4())
+    metadata = _load_json_value(row.metadata_json, {})
+    metadata.pop("pendingAcceptance", None)
+    metadata["resolution"] = {
+        "method": "acceptance" if record["decision"] == "accepted" else "mitigation",
+        "at": now, "evidenceId": evidence_id,
+        **{key: record[key] for key in ("rationale", "owner", "decidedBy", "proposalId", "proposedBy") if key in record},
+    }
+    _write_finding(db, row, record["decision"], metadata, now)
     db.execute(
         text(
             "INSERT INTO governance_evidence "
@@ -2862,11 +2971,19 @@ def _record_risk_decision(db: Session, system_id: str, org_id: str, record: Dict
             "VALUES (:id, :system_id, :org_id, 'risk_acceptance', :title, 'fairmind.risks', :content, :confidence, 'collected', :by, :metadata, :now, :now)"
         ),
         {
-            "id": str(uuid.uuid4()), "system_id": system_id, "org_id": org_id,
+            "id": evidence_id, "system_id": row.system_id, "org_id": org_id,
             "title": f"Risk {record['decision']}: {record['title']}", "content": json.dumps(record), "confidence": ATTESTATION_CONFIDENCE,
-            "by": actor, "metadata": json.dumps({"provenance_class": "manual", "computed_at": now}), "now": now,
+            "by": record["decidedBy"], "metadata": json.dumps({"provenance_class": "manual", "computed_at": now}), "now": now,
         },
     )
+
+
+def _require_acceptance_allowed(db: Session, org_id: str, risk_id: str) -> None:
+    # An accepted risk cannot be mitigated, which would strand the open violation.
+    from api.routes.violation_remediation import has_open_violation
+
+    if has_open_violation(db, org_id, risk_id):
+        raise HTTPException(409, "Mitigate this finding to verify its linked compliance violation")
 
 
 @router.patch("/risks/{risk_id}")
@@ -2875,100 +2992,66 @@ def treat_risk(
     request: RiskTreatmentRequest,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
+    org_id: Optional[str] = None,
 ):
-    """A person accepts or mitigates an open finding, with the reason and the residual risk (ISO/IEC 42001 6.1.3, 8.3).
-    Mitigation is recorded at once. Acceptance needs two people: this records it as pending, and a different person
-    approves it (POST /risks/{id}/acceptance/approve) before the risk is accepted. A closed risk no longer blocks release."""
-    row = db.execute(text(_RISK_FOR_TREATMENT_SQL), {"id": risk_id}).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Risk not found")
-    membership = _require_system_access(db, str(row[0]), current_user, mutate=True)
-    if row[4] in CLOSED_RISK_STATUSES:
+    """Record mitigation immediately, or propose acceptance for a different person to approve."""
+    row, membership = _reviewed_finding(db, risk_id, current_user, org_id, request.expectedUpdatedAt)
+    if row.status in CLOSED_RISK_STATUSES:
         raise HTTPException(status_code=409, detail="This risk is already closed")
     rationale = request.rationale.strip()
     if not rationale:
         raise HTTPException(status_code=422, detail="Say why the risk is accepted or mitigated")
     actor, now = _authenticated_actor(current_user), _utc_now_iso()
     owner = (request.owner or "").strip() or None
+    metadata = _load_json_value(row.metadata_json, {})
+    if request.proposalId and row.status != RISK_ACCEPTANCE_PENDING:
+        raise HTTPException(409, "This proposal changed. Reload the finding and review it again.")
     if request.status == "accepted":
-        if row[4] == RISK_ACCEPTANCE_PENDING:
+        if row.status == RISK_ACCEPTANCE_PENDING:
             raise HTTPException(status_code=409, detail="An acceptance of this risk is already waiting for approval")
+        _require_acceptance_allowed(db, membership.org_id, risk_id)
         pending = {
             "rationale": rationale, "owner": owner, "proposedBy": actor, "proposedById": str(current_user.user_id),
-            "proposalId": str(uuid.uuid4()), "proposedAt": now, "previousStatus": row[4],
+            "proposalId": str(uuid.uuid4()), "proposedAt": now, "previousStatus": row.status,
         }
-        metadata = {**_load_json_value(row[5], {}), "pendingAcceptance": pending}
-        # Guarded: a passing run may have resolved the risk since the read above.
-        if not db.execute(
-            text("UPDATE governance_risks SET status = :pending, metadata_json = :metadata, updated_at = :now WHERE id = :id AND status = :was AND metadata_json = :previous_metadata"),
-            {"pending": RISK_ACCEPTANCE_PENDING, "metadata": json.dumps(metadata), "now": now, "id": risk_id, "was": row[4], "previous_metadata": row[5]},
-        ).rowcount:
-            db.rollback()
-            raise HTTPException(status_code=409, detail="This risk changed meanwhile; reload it")
-        # Check after the guarded UPDATE holds the same finding lock as violation assignment.
-        # An accepted risk cannot be mitigated, which would strand the open violation.
-        from api.routes.violation_remediation import has_open_violation
-
-        if has_open_violation(db, membership.org_id, risk_id):
-            db.rollback()
-            raise HTTPException(409, "Mitigate this finding to verify its linked compliance violation")
+        metadata["pendingAcceptance"] = pending
+        _write_finding(db, row, RISK_ACCEPTANCE_PENDING, metadata, now)
         db.commit()
-        return {"riskId": risk_id, "title": row[1], "status": RISK_ACCEPTANCE_PENDING, **{k: v for k, v in pending.items() if k != "previousStatus"}}
+        return {"riskId": risk_id, "title": row.title, "status": RISK_ACCEPTANCE_PENDING, **{k: v for k, v in pending.items() if k != "previousStatus"}}
     record = {
-        "riskId": risk_id, "title": row[1], "decision": request.status, "rationale": rationale,
-        "owner": owner, "residualSeverity": row[2], "residualLikelihood": row[3],
+        "riskId": risk_id, "title": row.title, "decision": request.status, "rationale": rationale,
+        "owner": owner, "residualSeverity": row.severity, "residualLikelihood": row.likelihood,
         "decidedBy": actor, "decidedAt": now,
     }
-    if row[4] == RISK_ACCEPTANCE_PENDING:  # mitigating instead settles the pending acceptance and drops it
-        _check_proposal(_load_json_value(row[5], {}).get("pendingAcceptance"), request.proposalId)
+    if row.status == RISK_ACCEPTANCE_PENDING:
+        _check_proposal(metadata.get("pendingAcceptance"), request.proposalId)
         record["proposalId"] = request.proposalId
-        _settle_pending(db, risk_id, row, request.status, now)
-    elif request.proposalId or not db.execute(
-        text("UPDATE governance_risks SET status = :status, updated_at = :now WHERE id = :id AND status = :was"),
-        {"status": request.status, "now": now, "id": risk_id, "was": row[4]},
-    ).rowcount:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="This finding changed. Reload it before recording a decision.")
-    _record_risk_decision(db, str(row[0]), membership.org_id, record, actor, now)
+    _record_risk_decision(db, row, membership.org_id, record)
     db.commit()
     return record
 
 
 def _check_proposal(pending: Any, expected: Optional[str]) -> None:
-    # Older proposals carry a creation timestamp but predate the durable proposal ID.
-    actual = (pending.get("proposalId") or pending.get("proposedAt")) if isinstance(pending, dict) else None
-    if not expected or actual != expected:
+    if not expected or proposal_id(pending) != expected:
         raise HTTPException(status_code=409, detail="This proposal changed. Reload the finding and review it again.")
 
 
-def _pending_acceptance(db: Session, risk_id: str, current_user: TokenData, decision: Optional[RiskAcceptanceDecision]) -> tuple:
-    row = db.execute(text(_RISK_FOR_TREATMENT_SQL), {"id": risk_id}).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Risk not found")
-    membership = _require_system_access(db, str(row[0]), current_user, mutate=True)
-    pending = _load_json_value(row[5], {}).get("pendingAcceptance")
-    if row[4] != RISK_ACCEPTANCE_PENDING or not isinstance(pending, dict):
+def _pending_acceptance(db: Session, risk_id: str, current_user: TokenData, decision: Optional[RiskAcceptanceDecision],
+                        org_id: Optional[str]) -> tuple:
+    row, membership = _reviewed_finding(db, risk_id, current_user, org_id, decision.expectedUpdatedAt if decision else None)
+    pending = _load_json_value(row.metadata_json, {}).get("pendingAcceptance")
+    if row.status != RISK_ACCEPTANCE_PENDING or not isinstance(pending, dict):
         raise HTTPException(status_code=409, detail="No acceptance of this risk is waiting for approval")
     _check_proposal(pending, decision.proposalId if decision else None)
     return row, membership, pending
 
 
-def _without_pending(metadata_json: Any) -> str:
-    """The risk's metadata with its pending acceptance taken out, once the risk leaves acceptance_pending."""
-    return json.dumps({k: v for k, v in _load_json_value(metadata_json, {}).items() if k != "pendingAcceptance"})
-
-
-def _settle_pending(db: Session, risk_id: str, row: Any, status: str, now: str) -> None:
-    """Guarded on the pending row as read: a run that resolved it, or another person's approve or withdraw, wins."""
-    if not db.execute(
-        text(
-            "UPDATE governance_risks SET status = :status, metadata_json = :metadata, updated_at = :now "
-            "WHERE id = :id AND status = :pending AND metadata_json = :was"
-        ),
-        {"status": status, "metadata": _without_pending(row[5]), "now": now, "id": risk_id, "pending": RISK_ACCEPTANCE_PENDING, "was": row[5]},
-    ).rowcount:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="This risk changed meanwhile; reload it")
+def _reviewer_identity(user_id: str) -> str:
+    """Memberships use both dashed and compact UUIDs. Preserve opaque IDs such as the local E2E admin."""
+    try:
+        return str(uuid.UUID(user_id))
+    except ValueError:
+        return user_id
 
 
 @router.post("/risks/{risk_id}/acceptance/approve")
@@ -2977,21 +3060,24 @@ def approve_risk_acceptance(
     decision: Optional[RiskAcceptanceDecision] = None,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
+    org_id: Optional[str] = None,
 ):
-    """The second person approves a pending acceptance. Only now is the risk accepted and the decision recorded, with both names."""
-    row, membership, pending = _pending_acceptance(db, risk_id, current_user, decision)
-    if str(pending.get("proposedById")) == str(current_user.user_id):
+    """A second person approves a pending acceptance, recording both names."""
+    row, membership, pending = _pending_acceptance(db, risk_id, current_user, decision, org_id)
+    proposer = pending.get("proposedById")
+    if not isinstance(proposer, str) or not proposer or proposer != proposer.strip():
+        raise HTTPException(409, "The proposer cannot be identified. Withdraw the request and propose it again.")
+    if _reviewer_identity(proposer) == _reviewer_identity(current_user.user_id):
         raise HTTPException(status_code=403, detail="A different person must approve an acceptance you proposed")
+    _require_acceptance_allowed(db, membership.org_id, risk_id)
     actor, now = _authenticated_actor(current_user), _utc_now_iso()
     record = {
-        "riskId": risk_id, "title": row[1], "decision": "accepted", "rationale": pending.get("rationale"),
-        "owner": pending.get("owner"), "residualSeverity": row[2], "residualLikelihood": row[3],
-        "decidedBy": actor, "decidedAt": now,
-        "proposalId": pending.get("proposalId") or pending.get("proposedAt"),
+        "riskId": risk_id, "title": row.title, "decision": "accepted", "rationale": pending.get("rationale"),
+        "owner": pending.get("owner"), "residualSeverity": row.severity, "residualLikelihood": row.likelihood,
+        "decidedBy": actor, "decidedAt": now, "proposalId": proposal_id(pending),
         "proposedBy": pending.get("proposedBy"), "proposedAt": pending.get("proposedAt"), "approvedBy": actor, "approvedAt": now,
     }
-    _settle_pending(db, risk_id, row, "accepted", now)
-    _record_risk_decision(db, str(row[0]), membership.org_id, record, actor, now)
+    _record_risk_decision(db, row, membership.org_id, record)
     db.commit()
     return record
 
@@ -3002,12 +3088,21 @@ def withdraw_risk_acceptance(
     decision: Optional[RiskAcceptanceDecision] = None,
     current_user: TokenData = Depends(get_current_active_user),
     db: Session = Depends(get_db),
+    org_id: Optional[str] = None,
 ):
-    """The proposer or anyone else who may change the system withdraws a pending acceptance; the risk goes back to how it was."""
-    row, _, pending = _pending_acceptance(db, risk_id, current_user, decision)
+    """Withdraw the proposal and account for any work finished during review."""
+    row, membership, pending = _pending_acceptance(db, risk_id, current_user, decision, org_id)
     previous = pending.get("previousStatus")
     status = previous if previous and previous not in CLOSED_RISK_STATUSES and previous != RISK_ACCEPTANCE_PENDING else "open"
-    _settle_pending(db, risk_id, row, status, _utc_now_iso())
+    metadata = _load_json_value(row.metadata_json, {})
+    metadata.pop("pendingAcceptance")
+    now = _utc_now_iso()
+    if pending.get("tasksCompleted") is True:
+        tasks = _fetch_remediation_tasks(db, row.system_id)
+        if resolution := _task_resolution(db, membership.org_id, row.id, tasks, now):
+            status = "resolved"
+            metadata["resolution"] = resolution
+    _write_finding(db, row, status, metadata, now)
     db.commit()
     return {"riskId": risk_id, "status": status}
 

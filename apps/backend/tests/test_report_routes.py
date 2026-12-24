@@ -140,8 +140,33 @@ def test_tasks_risks_and_decisions_come_from_the_record():
     risk = client.get(f"{AIG}/reports/overview", params={"role": "risk"}).json()["risk"]
     assert len(risk["risks"]) == 3
     assert sorted((h["chance"], h["impact"], h["count"]) for h in risk["heat"]) == [(3, 2, 1), (4, 3, 1)]  # closed risks leave the heat map
-    assert risk["acceptanceWaiting"][0]["owner"] == "R. Iyer"
-    assert risk["acceptanceWaiting"][0]["systemId"] == loan
+    [review] = risk["acceptanceWaiting"]
+    assert review["owner"] == "R. Iyer"
+    assert (review["orgId"], review["systemId"]) == (org, loan)
+    # Legacy proposals use exactly the timestamp accepted by the decision endpoint.
+    assert review["proposalId"] == "2026-11-18T00:00:00+00:00"
+    assert review["updatedAt"] == "2026-11-01"
+
+
+def test_risk_report_identifies_the_specific_pending_proposal_and_finding_revision():
+    client = _client()
+    system = _system(client, "Acme loan scoring", "high")
+    finding = str(uuid.uuid4())
+    _exec("INSERT INTO governance_risks (id, system_id, title, severity, status, likelihood, risk_score, metadata_json, created_at, updated_at) "
+          "VALUES (:id, :sid, 'Acme drift', 'medium', 'acceptance_pending', 'possible', 0.5, '{}', '2026-11-01', '2026-11-01')",
+          id=finding, sid=system)
+
+    def waiting():
+        [entry] = client.get(f"{AIG}/reports/overview", params={"role": "risk", "system_id": system}).json()["risk"]["acceptanceWaiting"]
+        return entry
+
+    assert waiting()["proposalId"] is None
+    for key, version in [("first", "2026-11-18"), ("replacement", "2026-11-19")]:
+        proposal = {"proposalId": key, "proposedAt": "2026-11-18T00:00:00Z"}
+        _exec("UPDATE governance_risks SET metadata_json = :meta, updated_at = :at WHERE id = :id",
+              meta=json.dumps({"pendingAcceptance": proposal}), at=version, id=finding)
+        entry = waiting()
+        assert (entry["id"], entry["proposalId"], entry["updatedAt"]) == (finding, key, version)
 
 
 def test_sealing_needs_mutation_rights_and_the_hash_covers_model_and_summary():

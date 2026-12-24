@@ -34,7 +34,7 @@ import { BUCKET_LABEL, defaultWay, fmtWhen, keptAs, presetFor, proves } from '@/
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
 import { EvaluationEvidenceLink } from '@/components/packs/EvaluationEvidenceLink'
-import { evaluationHref, findingHref, recordParam } from '@/lib/assurance/evaluationLinks'
+import { evaluationHref, findingHref, findingReviewSuffix, recordParam } from '@/lib/assurance/evaluationLinks'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { TraceView } from '@/components/traces/TraceView'
 import { ExplanationResult } from '@/components/explain/ExplainParts'
@@ -770,6 +770,7 @@ type EvaluationDetailProps = {
 }
 
 function FindingEvaluation({ findingId, ...detail }: EvaluationDetailProps & { findingId: string; system: AISystemSummary }) {
+  const review = findingReviewSuffix(useSearchParams())
   const { data, loading, error, reload } = useRisks(detail.system.id)
   if (loading) return <Loading label="Loading the originating finding" />
   if (error) return <ErrorNote message={`Finding unavailable. ${error.message}`} onRetry={reload} />
@@ -781,7 +782,7 @@ function FindingEvaluation({ findingId, ...detail }: EvaluationDetailProps & { f
     return <div className="grid gap-3">
       <ErrorNote message="This finding does not identify that check or run on this system." />
       {detail.runId && <Link className={BTN} href={evaluationHref(detail.evaluationId, detail.system.id, detail.runId)}>Look up this run independently</Link>}
-      {finding && <Link className={BTN} href={findingHref(detail.system.id, finding.id)}>Back to finding</Link>}
+      {finding && <Link className={BTN} href={findingHref(detail.system.id, finding.id) + review}>Back to finding</Link>}
     </div>
   }
   return <EvaluationDetail {...detail} finding={finding} />
@@ -822,8 +823,9 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
   const [chosenWay, setChosenWay] = useState<RunWay | null>(null)
   const [trace, setTrace] = useState<{ id: string; flag?: string } | null>(null)
   const choose = (id: string) => router.replace(evaluationHref(evaluationId, id), { scroll: false })
+  const review = finding ? findingReviewSuffix(search) : ''
   const earlierRetest = runId && runId !== finding?.metadata?.retestEvidenceId && Array.isArray(finding?.metadata?.retestEvidenceIds) && finding.metadata.retestEvidenceIds.includes(runId)
-  const sourceFinding = finding && systemId ? findingHref(systemId, finding.id) + (earlierRetest ? '&retests=all' : '') : null
+  const sourceFinding = finding && systemId ? findingHref(systemId, finding.id) + review + (earlierRetest ? '&retests=all' : '') : null
 
   if (evaluation.loading && !evaluation.data) return <Loading label="Loading evaluation" />
   if (evaluation.error || evaluation.data?.id !== evaluationId || !Array.isArray(evaluation.data.tests) ||
@@ -922,7 +924,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
           <div className="mt-4 flex flex-wrap gap-2">
             <Link href={`/systems/${encodeURIComponent(shown.systemId)}`} className={BTN}>Open the system file</Link>
             {!finding && <Link href={`/findings?${new URLSearchParams({ system: shown.systemId })}`} className={BTN}>Open findings</Link>}
-            {runnable && mayRetest && <Link className={BTN_P} href={evaluationHref(e.id, systemId, undefined, finding?.id)}>Prepare another run</Link>}
+            {runnable && mayRetest && <Link className={BTN_P} href={evaluationHref(e.id, systemId, undefined, finding?.id) + review}>Prepare another run</Link>}
           </div>
         </section>
       )}
@@ -1013,7 +1015,9 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
                 system={{ id: system.id, name: system.name, kind }}
                 threshold={e.threshold}
                 onDone={(run) => {
-                  router.push(evaluationHref(e.id, system.id, run.id, finding?.id))
+                  // A retest may settle a finding or supersede its pending review.
+                  void refreshSystems()
+                  router.push(evaluationHref(e.id, system.id, run.id, finding?.id) + review)
                 }}
               />
             </>

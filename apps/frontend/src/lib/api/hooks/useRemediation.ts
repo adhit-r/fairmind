@@ -6,10 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { apiClient, type ApiResponse } from '../api-client'
 import { API_ENDPOINTS } from '../endpoints'
+import { withRequiredOrg } from './usePacks'
 import { requireResponseScope } from './useGovernanceAssurance'
 
 export type RemediationPriority = 'low' | 'medium' | 'high' | 'critical'
-export type RemediationStatus = 'open' | 'in_progress' | 'blocked' | 'done'
+export type RemediationStatus = 'open' | 'in_progress' | 'blocked' | 'ready_for_retest' | 'resolved' | 'closed'
 export type RetestStatus = 'not_started' | 'pending' | 'passed' | 'failed'
 
 export interface RemediationTask {
@@ -103,12 +104,13 @@ function deriveNextAction(task: Pick<RemediationTask, 'status' | 'retestRequired
       : 'Finish the change and record the closure evidence.'
   }
 
-  if (task.status === 'done') {
+  if (task.status === 'resolved' || task.status === 'closed') {
     return task.retestRequired && task.retestStatus !== 'passed'
       ? 'Review whether approval can accept this without a passing re-test.'
       : 'Use the completed task as approval evidence.'
   }
 
+  if (task.status === 'ready_for_retest') return 'Run the check again and review the result.'
   return 'Assign the owner and start the corrective action.'
 }
 
@@ -138,7 +140,7 @@ function normalizeTask(task: Partial<RemediationTask>): RemediationTask {
     notes,
     // no time on file reads as 'Unknown time', never as now
     createdAt: String(task.createdAt || ''),
-    updatedAt: String(task.updatedAt || task.createdAt || ''),
+    updatedAt: typeof task.updatedAt === 'string' ? task.updatedAt : '',
     riskId: riskId || undefined,
     source: sourceType === 'risk' ? 'risk' : 'manual',
     evidenceNeeded: deriveEvidenceNeeded(notes),
@@ -157,7 +159,9 @@ function sortTasks(tasks: RemediationTask[]) {
     blocked: 4,
     open: 3,
     in_progress: 2,
-    done: 1,
+    ready_for_retest: 2,
+    resolved: 1,
+    closed: 1,
   }
 
   return [...tasks].sort((left, right) => {
@@ -183,7 +187,7 @@ function buildSummary(systemId: string, tasks: RemediationTask[]): RemediationSu
       accumulator.byPriority[task.priority] = (accumulator.byPriority[task.priority] || 0) + 1
       accumulator.linkedRiskReferences += task.linkedRiskIds.length
 
-      if (task.status === 'done') {
+      if (task.status === 'resolved' || task.status === 'closed') {
         accumulator.completed += 1
       } else {
         accumulator.active += 1
@@ -208,7 +212,7 @@ function buildSummary(systemId: string, tasks: RemediationTask[]): RemediationSu
   )
 }
 
-export function useRemediation(systemId?: string) {
+export function useRemediation(systemId: string | undefined, orgId: string | undefined) {
   const [tasks, setTasks] = useState<RemediationTask[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -223,7 +227,7 @@ export function useRemediation(systemId?: string) {
 
     try {
       const response: ApiResponse<RemediationListResponse> = await apiClient.get(
-        `${API_ENDPOINTS.aiGovernance.remediation}?system_id=${encodeURIComponent(targetSystemId)}`
+        withRequiredOrg(`${API_ENDPOINTS.aiGovernance.remediation}?system_id=${encodeURIComponent(targetSystemId)}`, orgId)
       )
 
       if (currentRequest !== requestVersion.current) {
@@ -248,7 +252,7 @@ export function useRemediation(systemId?: string) {
         setLoading(false)
       }
     }
-  }, [])
+  }, [orgId])
 
   useEffect(() => {
     if (!systemId) {
@@ -284,13 +288,16 @@ export function useRemediation(systemId?: string) {
         throw new Error('Task title is required')
       }
 
+      if (!input.description.trim()) {
+        throw new Error('Describe what needs to change')
+      }
       setSaving(true)
       setError(null)
 
       try {
         const derivedSourceType = input.source ?? (input.riskId ? 'risk' : 'manual')
         const response: ApiResponse<RemediationTask> = await apiClient.post(
-          API_ENDPOINTS.aiGovernance.remediation,
+          withRequiredOrg(API_ENDPOINTS.aiGovernance.remediation, orgId),
           {
             system_id: systemId,
             title: input.title.trim(),
@@ -321,19 +328,19 @@ export function useRemediation(systemId?: string) {
         setSaving(false)
       }
     },
-    [systemId]
+    [orgId, systemId]
   )
 
   const updateTaskStatus = useCallback(
-    async (taskId: string, status: RemediationStatus, notes?: string) => {
+    async (taskId: string, status: RemediationStatus, expectedUpdatedAt: string, notes?: string) => {
       setSaving(true)
       setError(null)
 
       try {
         const response: ApiResponse<RemediationTask> = await apiClient.patch(
-          API_ENDPOINTS.aiGovernance.updateRemediation(taskId),
+          withRequiredOrg(API_ENDPOINTS.aiGovernance.updateRemediation(taskId), orgId),
           {
-            status,
+            status, expectedUpdatedAt,
             ...(typeof notes === 'string' ? { notes } : {}),
           }
         )
@@ -342,7 +349,7 @@ export function useRemediation(systemId?: string) {
           throw new Error(response.error || 'Failed to update remediation task')
         }
 
-        const nextTask = normalizeTask(requireResponseScope('remediation task', response.data, { id: taskId }))
+        const nextTask = normalizeTask(requireResponseScope('remediation task', response.data, { id: taskId, systemId }))
         setTasks((current) => sortTasks(current.map((task) => (task.id === taskId ? nextTask : task))))
         return nextTask
       } catch (err) {
@@ -353,7 +360,7 @@ export function useRemediation(systemId?: string) {
         setSaving(false)
       }
     },
-    []
+    [orgId, systemId]
   )
 
   const summary = useMemo(

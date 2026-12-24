@@ -9,16 +9,18 @@ import { useOrgResource, useWaitingRuns, type Resource } from '@/lib/api/hooks/u
 import { usePlan } from '@/lib/api/hooks/usePlan'
 import { usePolicyResource, type Policy, type PolicyAlert } from '@/lib/api/hooks/usePolicies'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { useApprovalRequests } from '@/astryx/data/approvals'
+import { findingReviewHref } from '@/lib/assurance/evaluationLinks'
+import { useCanDecide, useApprovalRequests } from '@/astryx/data/approvals'
 import { useReviewUpdates, useReviewRevalidation } from './reviewUpdates'
 import type { ReleaseReview } from '@/lib/assurance/reviewLinks'
 import { useMyAuditWork } from '@/lib/api/hooks/useInternalAudit'
 import { useTasks } from '@/lib/api/hooks/useTasks'
 import type { SystemRecord } from '@/lib/api/hooks/useSystemFile'
 
-export type Kind = 'approval' | 'run' | 'task' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
+export type Kind = 'risk' | 'approval' | 'run' | 'task' | 'plan' | 'tier' | 'ack' | 'policy' | 'alert' | 'audit'
 export const KIND: Record<Kind, { label: string; color: 'orange' | 'blue' | 'green' | 'red' | 'gray' }> = {
   approval: { label: 'Release approval', color: 'orange' },
+  risk: { label: 'Risk acceptance', color: 'orange' },
   run: { label: 'Workflow run', color: 'blue' },
   task: { label: 'Task', color: 'gray' },
   plan: { label: 'Plan task', color: 'gray' },
@@ -68,7 +70,7 @@ type ReviewAssignment = {
 const textPresent = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const calendarDay = /^\d{4}-\d{2}-\d{2}$/
 const uuid = /^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i
-const reviewerKey = (id?: string) => typeof id === 'string' && uuid.test(id) ? id.replace(/-/g, '').toLowerCase() : id
+export const reviewerKey = (id?: string) => typeof id === 'string' && uuid.test(id) ? id.replace(/-/g, '').toLowerCase() : id
 
 function assignedReport(row: ReviewAssignment | null, userId?: string) {
   const run = row?.run
@@ -94,6 +96,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
   const { selectedOrg } = useOrg()
   const orgId = selectedOrg?.id ?? null
   const approvals = useApprovalRequests()
+  const canDecide = useCanDecide()
   const { records, loading: systemsLoading, error: systemsError, refreshSystems } = useSystemContext()
   const { reload: reloadApprovals } = approvals
   const refreshRegister = useCallback(() => {
@@ -155,6 +158,17 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       out.push({ id: `plan:${t.key}`, kind: 'plan', title: t.title, detail: t.state === 'review' ? 'An agent finished this; it waits for your review.' : 'This task needs a person.', who: t.owner ? `Owner ${t.owner}` : 'No owner yet', href: '/plan', cta: 'Open team tasks' })
     }
     for (const s of systemRows) {
+      if (orgId && canDecide && userId && (s.lifecycleSummary?.stage || s.lifecycleStage) !== 'retired') {
+        for (const review of s.pendingRiskReviews ?? []) {
+          if (!review.proposalId || !review.updatedAt || !review.proposedById || reviewerKey(review.proposedById) === reviewerKey(userId)) continue
+          out.push({
+            id: `risk:${review.id}:${review.proposalId}`, kind: 'risk', title: review.title,
+            detail: 'A different reviewer must decide whether to accept the remaining risk.',
+            who: s.name, cta: 'Review risk',
+            href: findingReviewHref(s.id, review.id, review.proposalId, orgId, review.updatedAt),
+          })
+        }
+      }
       const a = s.applicability
       if (!a || !needsSecondReview(a)) continue
       out.push({ id: `tier:${s.id}`, kind: 'tier', title: `Tier lowered on ${s.name}`, detail: `Set to ${a.tier} where the rules suggested ${a.suggestedTier}.${a.reason ? ` Reason: ${a.reason}` : ''}`, who: `Changed by ${a.confirmedBy}`, cta: 'Accept lower tier' })
@@ -203,7 +217,7 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
       },
       records,
     }
-  }, [approvals, records, systemsLoading, systemsError, refreshRegister, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
+  }, [orgId, canDecide, approvals, records, systemsLoading, systemsError, refreshRegister, waiting, plan, policies, alerts, audits, assignments, myTasks, userId])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

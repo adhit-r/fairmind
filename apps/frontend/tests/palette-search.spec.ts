@@ -62,6 +62,14 @@ test.describe('Search or ask palette', () => {
     await expect(page).toHaveURL(/\/findings\?system=sys-a&finding=risk-1$/, { timeout: 30_000 })
   })
 
+  test('pending findings take the reviewer to the exact proposal and evidence revision', async ({ page }) => {
+    const pending = { ...hit('risk-1', 'Acme bias gap', 'acceptance_pending'), proposalId: 'request/1', updatedAt: '2026-12-20T12:30:45+00:00' }
+    const input = await openPalette(page, r => json(r, { ...empty, findings: [pending] }))
+    await input.fill('risk-1')
+    await page.getByRole('dialog').getByText('Acme bias gap').click()
+    await expect(page).toHaveURL('/findings?system=sys-a&finding=risk-1&proposal=request%2F1&org=org-1&version=2026-12-20T12%3A30%3A45%2B00%3A00')
+  })
+
   test('a failed search says search is unavailable, not no results', async ({ page }) => {
     const input = await openPalette(page, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"down"}' }))
     await input.fill('acme')
