@@ -115,7 +115,18 @@ export type Auditor = {
 export type RiskModel = {
   risks: { id: string; title: string; systemName: string; severity: string; likelihood: string; impact: number; chance: number; status: string; owner: string | null }[]
   heat: { chance: number; impact: number; count: number }[]
-  acceptanceWaiting: { id: string; title: string; systemId?: string; systemName: string; owner: string | null; proposedBy: string | null; waitingDays: number | null }[]
+  acceptanceWaiting: {
+    id: string
+    title: string
+    systemId?: string
+    systemName: string
+    orgId?: string
+    proposalId?: string | null
+    updatedAt?: string
+    owner: string | null
+    proposedBy: string | null
+    waitingDays: number | null
+  }[]
 }
 
 export type Decision = { id: string; systemName: string; requestedBy: string | null; waitingDays: number | null }

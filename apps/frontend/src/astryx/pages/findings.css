@@ -15,4 +15,4 @@
 .fm-fnd-task:last-child { border-bottom: 0; }
 .fm-fnd-task header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13.5px; font-weight: 500; }
 .fm-fnd-task small { color: var(--color-text-secondary); font-size: 12px; font-weight: 400; }
-.fm-fnd-prose { margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-text-primary); white-space: pre-wrap; }
+.fm-fnd-prose { overflow-wrap: anywhere; margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-text-primary); white-space: pre-wrap; }

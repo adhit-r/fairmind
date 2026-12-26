@@ -166,6 +166,20 @@ def test_pending_acceptance_and_resolved_findings_cannot_be_assigned(case):
     assert owner.post(PATH + "/remediation", json=proposed).status_code == 409
 
 
+def test_closing_a_general_task_cannot_settle_a_linked_compliance_finding(case):
+    owner, viewer, body, _ = case
+    link = owner.post(PATH + "/remediation", json=body).json()["remediation"]
+    viewer.patch("/api/v1/tasks/" + link["task_id"], json={"status": "done"}).raise_for_status()
+    tasks = "/api/v1/ai-governance/remediation"
+    extra = owner.post(tasks, json={
+        "system_id": body["system_id"], "title": "Collect records", "description": "Review the sample",
+        "source_type": "risk", "source_id": link["finding_id"],
+    }).json()
+    owner.patch(tasks + "/" + extra["id"], json={"status": "resolved"}).raise_for_status()
+    assert owner.get(PATH).json()["remediation"]["finding_status"] == "open"
+    assert owner.post(PATH + "/verify", json={"task_id": link["task_id"], "note": NOTE}).status_code == 409
+
+
 def test_concurrent_handoffs_create_one_assignment_and_one_finding(case):
     owner, _, body, engine = case
     with ThreadPoolExecutor(max_workers=2) as pool:

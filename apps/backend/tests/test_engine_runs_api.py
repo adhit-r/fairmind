@@ -169,7 +169,10 @@ def test_a_failed_run_opens_one_finding_and_a_passing_run_resolves_it(tmp_databa
     [resolved] = findings(system)
     assert passed["status"] == "passed" and resolved["status"] == "resolved"
     assert resolved["id"] == finding["id"]
-    assert resolved["metadata"] == {**finding["metadata"], "retestEvidenceId": passed["id"], "retestEvidenceIds": [repeated["id"], passed["id"]]}
+    assert resolved["metadata"] == {
+        **finding["metadata"], "retestEvidenceId": passed["id"], "retestEvidenceIds": [repeated["id"], passed["id"]],
+        "resolution": {"method": "retest", "evidenceId": passed["id"], "at": resolved["updatedAt"]},
+    }
     [unrelated] = findings(other)
     assert unrelated["metadata"] == {"evaluationId": "EV-DAT-01", "evidenceId": other_original["id"]}
     # Later runs on a settled finding's system are not retroactively attributed to it.

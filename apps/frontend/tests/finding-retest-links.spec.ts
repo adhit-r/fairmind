@@ -9,7 +9,7 @@ const earlier = 'earlier-retest'
 const date = '2026-11-12T12:00:00Z'
 
 function finding(id: string, systemId: string, metadata: Record<string, unknown>, source = 'fairmind.eval_engines') {
-  return { id, systemId, source, metadata, title, severity: 'high', status: 'open', description: 'The observed distribution differed from the reference.', mitigation: '', timestamp: date }
+  return { id, systemId, source, metadata, title, severity: 'high', status: 'open', description: 'The observed distribution differed from the reference.', mitigation: '', timestamp: date, updatedAt: date }
 }
 const rows = [
   finding('finding-a', 'sys-a', { evaluationId, evidenceId: original, retestEvidenceId: latest, retestEvidenceIds: [earlier, latest] }),
@@ -66,7 +66,8 @@ test('a finding keeps its original and each recorded retest across reload and br
   await page.goto('/findings')
   const row = page.getByRole('row').filter({ hasText: 'Grid system A' }).filter({ hasText: 'Fairmind eval engines' }).first()
   await row.getByRole('button', { name: title }).click()
-  await expect(page).toHaveURL(source)
+  const fromTable = '/findings?org=org-1&system=sys-a&finding=finding-a'
+  await expect(page).toHaveURL(fromTable)
   const drawer = page.getByRole('dialog', { name: 'Finding: ' + title })
   await expect(drawer.getByText('finding-a', { exact: true })).toBeVisible()
   await page.reload()
@@ -79,7 +80,7 @@ test('a finding keeps its original and each recorded retest across reload and br
     await page.reload()
     await expect(page.getByText('Measurement for ' + id, { exact: true })).toBeVisible()
     await page.goBack()
-    await expect(page).toHaveURL(id === earlier ? source + '&retests=all' : source)
+    await expect(page).toHaveURL(id === earlier ? fromTable + '&retests=all' : fromTable)
     await expect(link).toBeVisible()
     await expect(drawer.getByText('finding-a', { exact: true })).toBeVisible()
     if (id === earlier) {
@@ -159,20 +160,41 @@ test('a retired system keeps its source record and cannot prepare a finding rete
     id: 'sys-b', workspaceId: 'ws-1', name: 'Retired system', owner: 'reviewer', riskTier: 'low', lifecycleStage: 'retired',
     metadata: {}, createdAt: date, updatedAt: date,
   }] }))
+  await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => route.fulfill({ json: { risks: [{
+    ...rows[1], status: 'acceptance_pending', metadata: { ...rows[1].metadata,
+      pendingAcceptance: { proposalId: 'old-request', proposedById: 'user-2', proposedBy: 'Jo', rationale: 'Pre-retirement exception' },
+    },
+  }] } }))
   await page.goto('/findings?system=sys-b&finding=finding-b')
   const drawer = page.getByRole('dialog')
+  await expect(drawer.getByText('Pre-retirement exception')).toBeVisible()
+  await expect(drawer.getByRole('button', { name: /Copy review link|Approve acceptance|Withdraw request/ })).toHaveCount(0)
+  await expect(drawer.getByText(/must decide it/)).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: 'Add a remediation task' })).toHaveCount(0)
   await expect(drawer.getByText('This system is retired. Only recorded results are available.')).toBeVisible()
   await expect(drawer.getByRole('link', { name: 'View original failed run' })).toBeVisible()
   await expect(drawer.getByRole('link', { name: 'Prepare a retest' })).toHaveCount(0)
+  // Direct links must also respect retirement.
+  const check = `/compliance/evaluations/${evaluationId}?system=sys-b`
+  await page.goto(check + '&run=other-system-run')
+  await expect(page.getByText('Measurement for other-system-run', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Prepare another run' })).toHaveCount(0)
+  await page.goto(check)
+  await expect(page.getByText(/This system is retired/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Run evaluation' })).toHaveCount(0)
 })
 
 test('closing and reopening the last task refreshes the finding, open count and actions', async ({ page }) => {
   await fixtures(page)
-  const task = { id: 'task-a', systemId: 'sys-a', title: 'Correct distribution', linkedRiskIds: ['finding-a'], status: 'open' }
+  const task = { id: 'task-a', systemId: 'sys-a', title: 'Correct distribution', linkedRiskIds: ['finding-a'], status: 'open', updatedAt: date }
   await page.route('**/api/v1/ai-governance/remediation?**', route => route.fulfill({ json: { tasks: [task] } }))
-  await page.route('**/api/v1/ai-governance/remediation/task-a', route => {
+  await page.route('**/api/v1/ai-governance/remediation/task-a?**', route => {
+    expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
     expect(route.request().method()).toBe('PATCH')
+    expect(route.request().postDataJSON().expectedUpdatedAt).toBe(task.updatedAt)
+    expect(route.request().postDataJSON().expectedFinding).toEqual({ id: 'finding-a', updatedAt: date })
     task.status = route.request().postDataJSON().status
+    task.updatedAt = '2026-11-13T09:01:00Z'
     return route.fulfill({ json: task })
   })
   await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => {
@@ -221,11 +243,11 @@ test('a reviewer can propose acceptance, withdraw, and record mitigation in the 
       actions.push(body.status)
       status = body.status === 'accepted' ? 'acceptance_pending' : 'mitigated'
     } else {
-      expect(req.postDataJSON()).toEqual({ proposalId: 'proposal-a' })
+      expect(req.postDataJSON()).toEqual({ proposalId: 'proposal-a', expectedUpdatedAt: date })
       actions.push(url.pathname.split('/').pop()!)
       status = 'open'
     }
-    return route.fulfill({ json: { status } })
+    return route.fulfill({ json: status === 'acceptance_pending' ? { status, proposalId: 'proposal-a', proposedAt: date } : { status } })
   })
   await page.goto(source)
   await page.getByRole('button', { name: 'Propose acceptance' }).click()
@@ -255,7 +277,7 @@ test('a second reviewer can approve a pending request while a viewer can only re
   await page.route('**/api/v1/ai-governance/risks/finding-a/acceptance/approve?**', route => {
     expect(route.request().method()).toBe('POST')
     expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
-    expect(route.request().postDataJSON()).toEqual({ proposalId: date })
+    expect(route.request().postDataJSON()).toEqual({ proposalId: date, expectedUpdatedAt: date })
     approved = true
     return route.fulfill({ json: { status: 'accepted' } })
   })
@@ -263,10 +285,35 @@ test('a second reviewer can approve a pending request while a viewer can only re
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Approve acceptance' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Withdraw request' })).toHaveCount(0)
+  await expect(page.getByText('Approved by the service owner')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add a remediation task' })).toHaveCount(0)
   role = 'editor'
   await page.reload()
   await expect(page.getByText('Approved by the service owner')).toBeVisible()
   await page.getByRole('button', { name: 'Approve acceptance' }).click()
   await expect(page.getByText('Accepted', { exact: true }).first()).toBeVisible()
   expect(approved).toBe(true)
+})
+
+test('returning from recorded evidence keeps the proposal the reviewer opened', async ({ page }) => {
+  await fixtures(page)
+  let proposalId = 'request-a'
+  await page.route('**/api/v1/ai-governance/dashboard/risk?**', route => route.fulfill({ json: { risks: [{
+    ...rows[0], status: 'acceptance_pending',
+    metadata: { ...rows[0].metadata, pendingAcceptance: { proposalId, proposedById: 'user-2', proposedBy: 'Jo', rationale: 'Pending decision' } },
+  }] } }))
+  const pin = '&proposal=request-a&org=org-1&version=' + encodeURIComponent(date) + '&from=queue&type=risk'
+  await page.goto(source + pin)
+  await expect(page.getByRole('button', { name: 'Approve acceptance' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'View original failed run' })).toHaveAttribute('href', destination(original) + pin)
+  await page.getByText('Earlier retests (1)').click()
+  await page.getByRole('link', { name: 'Retest 1', exact: true }).click()
+  await expect(page.getByText('Measurement for ' + earlier, { exact: true })).toBeVisible()
+  proposalId = 'request-b'
+  await page.reload()
+  await page.getByRole('link', { name: 'Back to finding' }).click()
+  await expect(page).toHaveURL(source + pin + '&retests=all')
+  await expect(page.getByText('This risk review has changed')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve acceptance' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Back to review queue' })).toHaveAttribute('href', '/needs-you?type=risk')
 })

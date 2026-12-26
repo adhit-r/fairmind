@@ -23,7 +23,6 @@ import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useAIProvider, useRuns } from '@/lib/api/hooks/usePacks'
 import { useNeedsYou } from './data/needsYou'
 import { UNAVAILABLE_ID, createPaletteSource, renderPaletteItem } from './data/paletteSearch'
-import { useRisks } from '@/lib/api/hooks/useRisks'
 import { CandidateQueueContext, ShadowContext, useCandidateQueue, useShadowResults } from './data/review'
 import { fairmindTheme } from './theme'
 import { ALL, NAV, SETTINGS, groupOf, isOn, type Place } from './nav'
@@ -32,17 +31,21 @@ import { WhatsNewButton } from '@/components/whatsnew/WhatsNew'
 
 /** Live counts for the menu, read from the API. A count the API cannot give is left out, never guessed. */
 function useNavCounts(waitingCandidates: number | undefined, shadow: ReturnType<typeof useShadowResults>): Partial<Record<NonNullable<Place['count']>, number>> {
-  const { systems } = useSystemContext()
+  const { systems, loading, error } = useSystemContext()
   const needsYou = useNeedsYou()
   const runs = useRuns().data ?? []
-  const { summary: risks } = useRisks()
+  // The register refreshes after decisions and covers more than the 50-row findings list.
+  const rows = needsYou.records
+  const openFindings = !loading && !error && rows?.every(r => Number.isInteger(r.lifecycleSummary?.openRisks))
+    ? rows.reduce((total, r) => total + r.lifecycleSummary.openRisks, 0)
+    : undefined
   return {
     // The same list the Review queue shows, so the badge and the page agree.
     ...(needsYou.total === undefined ? {} : { needs: needsYou.total }),
     systems: systems.length,
     runs: runs.filter((r) => r.status === 'running' || r.status === 'queued').length,
     waitingCandidates,
-    ...(risks ? { findings: risks.open } : {}),
+    ...(openFindings !== undefined ? { findings: openFindings } : {}),
     ...(!shadow.error && shadow.data?.findings ? { shadow: shadow.data.findings.filter((f) => f.status === 'open').length } : {}),
   }
 }

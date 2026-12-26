@@ -98,7 +98,7 @@ export const API_ENDPOINTS = {
     environmentalImpact: (orgId: string, systemId: string) =>
       `/api/v1/ai-governance/organizations/${orgId}/systems/${systemId}/environmental-impact`,
     remediation: '/api/v1/ai-governance/remediation',
-    updateRemediation: (taskId: string) => `/api/v1/ai-governance/remediation/${taskId}`,
+    updateRemediation: (taskId: string) => `/api/v1/ai-governance/remediation/${encodeURIComponent(taskId)}`,
     approvalRequests: '/api/v1/ai-governance/approval-requests',
     approvalRequest: (requestId: string) => `/api/v1/ai-governance/approval-requests/${requestId}`,
     approvalDecision: (requestId: string) => `/api/v1/ai-governance/approval-requests/${requestId}/decision`,

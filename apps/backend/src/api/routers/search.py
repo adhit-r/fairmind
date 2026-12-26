@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from api.routes.packs import _member
 from database.connection import get_db
 from src.application.services.governance_assurance_service import OrgMembership
+from src.application.services.risk_review import pending_review
 from src.application.services.system_assurance_report import REPORT_TYPE
 
 router = APIRouter()
@@ -38,7 +39,8 @@ _GROUPS = {
         "r.id",
     ),
     "findings": (
-        "SELECT f.id, f.title AS label, f.system_id, s.name AS system_name, f.status, f.created_at AS at "
+        "SELECT f.id, f.title AS label, f.system_id, s.name AS system_name, f.status, f.created_at AS at, "
+        "f.updated_at, CASE WHEN f.status = 'acceptance_pending' THEN f.metadata_json END AS proposal "
         "FROM governance_risks f JOIN governance_ai_systems s ON s.id = f.system_id "
         "WHERE s.org_id = :org AND (f.id = :q OR f.title ILIKE :like)",
         "f.id",
@@ -77,8 +79,10 @@ def search(
     out: Dict[str, List[Dict[str, Any]]] = {}
     for name, (select, id_col) in _GROUPS.items():
         rows = db.execute(text(f"{select} ORDER BY (CASE WHEN {id_col} = :q THEN 0 ELSE 1 END), at DESC LIMIT :limit"), params).mappings()
-        out[name] = [
-            {"id": r["id"], "label": r["label"], "systemId": r["system_id"], "systemName": r["system_name"], "status": r["status"]}
-            for r in rows
-        ]
+        out[name] = []
+        for r in rows:
+            hit = {"id": r["id"], "label": r["label"], "systemId": r["system_id"], "systemName": r["system_name"], "status": r["status"]}
+            if name == "findings" and r["proposal"] and (review := pending_review(r["proposal"])):
+                hit.update(proposalId=review["proposalId"], updatedAt=r["updated_at"])
+            out[name].append(hit)
     return out

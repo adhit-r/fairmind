@@ -2,7 +2,7 @@
 
 import '@/astryx/pages/needs-you.css'
 import '@/astryx/pages/tasks.css'
-import { Suspense, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
@@ -13,6 +13,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { RunChanged, WorkflowReview } from '@/components/packs/WorkflowReview'
 import { Token } from '@astryxdesign/core/Token'
+import { useSystemContext } from '@/components/workflow/SystemContext'
 import { useOrg } from '@/context/OrgContext'
 import { useSession } from '@/context/SessionContext'
 import { ReportReviewQueue } from './ReportReviewQueue'
@@ -60,6 +61,16 @@ function ReviewQueue() {
   const { user } = useSession()
   const { items, reportAssignments, loading, errors, reload: reloadAll, records } = useNeedsYou()
   const policyActions = usePolicyActions(orgId)
+  const { refreshSystems } = useSystemContext()
+  // A proposal on another device changes the system register without
+  // changing the release approval feed.
+  useEffect(() => {
+    if (!orgId) return
+    const refresh = () => { void refreshSystems() }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [orgId, refreshSystems])
 
   const [filter, setFilter] = useReviewFilter('type', kinds, 'all')
   const names = useNames()
@@ -155,6 +166,8 @@ function ReviewQueue() {
                   <div className="fm-inbox-act">
                     {item.release ? (
                       <Button label="Review" size="sm" variant="primary" href={reviewHref(item.release, 'queue', { filter })} />
+                    ) : item.kind === 'risk' && item.href ? (
+                      <Button label="Review risk" size="sm" variant="primary" href={item.href + '&from=queue' + (filter === 'risk' ? '&type=risk' : '')} />
                     ) : item.kind === 'audit' && item.href ? (
                       <Button label={item.cta ?? 'Open area'} size="sm" variant="primary" href={item.href} />
                     ) : (
