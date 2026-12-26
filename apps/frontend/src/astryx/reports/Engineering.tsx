@@ -182,7 +182,7 @@ export function FairnessHistoryCard({ history }: { history: Engineering['fairnes
 
 export function FixesCard({ fixes }: { fixes: Engineering['fixes'] }) {
   return (
-    <Card span={5} title="Fixes to make" sub="Failed evaluations and open remediation tasks. A passing rerun closes a failed evaluation.">
+    <Card span={5} title="Fixes to make" sub="Failed evaluations and open remediation tasks. A passing rerun closes a failed evaluation, unless it is System prompt safety instructions or Tool least privilege and your model alone decided the pass; then it stays open for a person to close.">
       {fixes.length === 0 ? (
         <Empty title="No fixes waiting" text="No failed evaluation and no open remediation task." />
       ) : (
