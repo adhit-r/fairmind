@@ -33,7 +33,7 @@ const GROUPS: { key: keyof Groups; title: string; href: (h: Hit, orgId: string) 
   { key: 'systems', title: 'Systems', href: (h) => `/systems/${encodeURIComponent(h.id)}` },
   { key: 'checks', title: 'Checks', href: (h) => `/tests/${encodeURIComponent(h.id)}?${new URLSearchParams({ system: h.systemId })}` },
   { key: 'findings', title: 'Findings', href: (h, orgId) => h.proposalId && h.updatedAt
-    ? findingReviewHref(h.systemId, h.id, h.proposalId, orgId, h.updatedAt)
+    ? findingReviewHref({ systemId: h.systemId, findingId: h.id, proposalId: h.proposalId, orgId, updatedAt: h.updatedAt })
     : findingHref(h.systemId, h.id) },
   { key: 'evidence', title: 'Evidence', href: (h) => evidenceRecordHref(h.systemId, h.id) },
   { key: 'reports', title: 'Reports', href: (h) => reportHref(h.systemId, h.id) },

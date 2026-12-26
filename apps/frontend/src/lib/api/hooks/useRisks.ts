@@ -12,6 +12,8 @@ import { withOrg, useOrgResource } from './usePacks'
 export const CLOSED_RISK_STATUSES = ['accepted', 'closed', 'resolved', 'mitigated']
 export const isOpenRisk = (r: { status: string }) => !CLOSED_RISK_STATUSES.includes(r.status)
 
+export type SubmittedReview = { proposal: string; version: string }
+
 export interface Risk {
   id: string
   systemId?: string
@@ -155,7 +157,16 @@ export function useRisks(systemId?: string | null) {
   }) => {
     if (!selectedOrg) throw new Error('Select an organisation first.')
     const path = withOrg(API_ENDPOINTS.aiGovernance.treatRisk(risk.id), selectedOrg.id)
-    checkDecision(await apiClient.patch(path, { ...body, expectedUpdatedAt: risk.updatedAt }))
+    const response = await apiClient.patch<{ proposalId?: string; proposedAt?: string }>(
+      path, { ...body, expectedUpdatedAt: risk.updatedAt },
+    )
+    checkDecision(response)
+    if (body.status === 'accepted') {
+      // The proposal timestamp is the finding version written by this transaction.
+      const { proposalId, proposedAt } = response.data ?? {}
+      if (!proposalId || !proposedAt) throw new RiskConflict('Reload the finding to verify the request.')
+      return { proposal: proposalId, version: proposedAt }
+    }
   }
 
   const settleAcceptance = async (risk: Risk, action: 'approve' | 'withdraw', proposalId: string) => {

@@ -212,7 +212,11 @@ function buildSummary(systemId: string, tasks: RemediationTask[]): RemediationSu
   )
 }
 
-export function useRemediation(systemId: string | undefined, orgId: string | undefined) {
+export function useRemediation(
+  systemId: string | undefined,
+  orgId: string | undefined,
+  expectedFinding?: { id: string; updatedAt: string },
+) {
   const [tasks, setTasks] = useState<RemediationTask[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -300,6 +304,7 @@ export function useRemediation(systemId: string | undefined, orgId: string | und
           withRequiredOrg(API_ENDPOINTS.aiGovernance.remediation, orgId),
           {
             system_id: systemId,
+            expectedFinding,
             title: input.title.trim(),
             description: input.description.trim(),
             source_type: derivedSourceType,
@@ -328,7 +333,7 @@ export function useRemediation(systemId: string | undefined, orgId: string | und
         setSaving(false)
       }
     },
-    [orgId, systemId]
+    [orgId, systemId, expectedFinding]
   )
 
   const updateTaskStatus = useCallback(
@@ -340,7 +345,7 @@ export function useRemediation(systemId: string | undefined, orgId: string | und
         const response: ApiResponse<RemediationTask> = await apiClient.patch(
           withRequiredOrg(API_ENDPOINTS.aiGovernance.updateRemediation(taskId), orgId),
           {
-            status, expectedUpdatedAt,
+            status, expectedUpdatedAt, expectedFinding,
             ...(typeof notes === 'string' ? { notes } : {}),
           }
         )
@@ -360,7 +365,7 @@ export function useRemediation(systemId: string | undefined, orgId: string | und
         setSaving(false)
       }
     },
-    [orgId, systemId]
+    [orgId, systemId, expectedFinding]
   )
 
   const summary = useMemo(

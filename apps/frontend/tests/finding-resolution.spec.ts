@@ -125,7 +125,7 @@ test('task completion is distinct from a retest and adding more work refreshes t
   await page.route('**/ai-governance/remediation?**', async route => {
     if (route.request().method() !== 'POST') return route.fallback()
     expect(new URL(route.request().url()).searchParams.get('org_id')).toBe('org-1')
-    expect(route.request().postDataJSON()).toMatchObject({ system_id: 'sys-a', linked_risk_ids: ['finding-a'], description: 'Review changed threshold' })
+    expect(route.request().postDataJSON()).toMatchObject({ system_id: 'sys-a', linked_risk_ids: ['finding-a'], description: 'Review changed threshold', expectedFinding: { id: 'finding-a', updatedAt: version } })
     model.update({ ...finding, status: 'open', metadata: {} })
     return route.fulfill({ json: { systemId: 'sys-a', id: 't-2', title: 'Recheck', status: 'open' } })
   })
@@ -163,4 +163,25 @@ test('missing finding version and legacy closure stay readable without inventing
   await page.reload()
   await expect(page.getByText(/does not identify the closing action/)).toBeVisible()
   await expect(page.getByRole('link', { name: 'View passing evidence' })).toHaveCount(0)
+})
+
+test('submitting a proposal does not silently switch to a replacement on refresh', async ({ page }) => {
+  const model = await setup(page)
+  model.update({ ...finding, status: 'open', metadata: {} })
+  await page.route('**/risks/finding-a?**', route => {
+    model.update({ ...finding, updatedAt: '2026-12-23T12:35:00Z', metadata: {
+      pendingAcceptance: { ...finding.metadata.pendingAcceptance, proposalId: 'proposal-b' },
+    } })
+    return route.fulfill({ json: { status: 'acceptance_pending', proposalId: 'proposal-a', proposedAt: version } })
+  })
+  await page.goto(path)
+  await page.getByRole('button', { name: 'Propose acceptance' }).click()
+  await page.getByLabel('Decision reason').fill('First proposal')
+  await page.getByRole('button', { name: 'Request independent approval' }).click()
+  await expect(page.getByText('This risk review has changed')).toBeVisible()
+  const query = new URL(page.url()).searchParams
+  expect(query.get('proposal')).toBe('proposal-a')
+  expect(query.get('version')).toBe(version)
+  await expect(page.getByRole('button', { name: /Copy review link|Approve acceptance/ })).toHaveCount(0)
+  await expect(page.getByText(/Acceptance requested/)).toHaveCount(0)
 })

@@ -577,9 +577,14 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
         pending = meta.get("pendingAcceptance")
         if not isinstance(pending, dict):
             pending = {}
+        owner = meta.get("owner")
+        if status == "acceptance_pending":
+            owner = pending.get("owner") or owner
+        elif status in ("accepted", "mitigated") and isinstance(meta.get("resolution"), dict):
+            owner = meta["resolution"].get("owner") or owner
         impact, chance = SEVERITY_LEVEL.get(severity, 2), LIKELIHOOD_LEVEL.get(likelihood, 3)
         risks.append({"id": rid, "title": title, "systemName": system, "severity": severity, "likelihood": likelihood, "impact": impact, "chance": chance,
-                      "status": status, "owner": pending.get("owner") or meta.get("owner")})
+                      "status": status, "owner": owner})
         if status in OPEN_RISK:
             heat[(chance, impact)] = heat.get((chance, impact), 0) + 1
         if status == "acceptance_pending":

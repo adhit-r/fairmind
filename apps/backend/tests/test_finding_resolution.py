@@ -184,6 +184,9 @@ def test_manual_decisions_link_to_their_own_evidence_and_survive_task_changes(tm
     assert resolution["at"] == record["decidedAt"]
     assert resolution["rationale"] == body["rationale"] and resolution["owner"] == body["owner"]
     assert resolution["decidedBy"] == record["decidedBy"]
+    report = _ok(author.get(f"{GOV}/reports/overview", params={"role": "risk", "system_id": system}))["risk"]
+    assert not report["acceptanceWaiting"]
+    assert [(r["id"], r["owner"]) for r in report["risks"]] == [(risk, body["owner"])]
     if decision == "accepted":
         assert resolution["proposalId"] == reviewed["proposalId"]
         assert resolution["proposedBy"] == record["proposedBy"] != resolution["decidedBy"]
@@ -321,6 +324,12 @@ def test_other_membership_cannot_redirect_a_finding_or_task_action(tmp_database)
     wrong = {"org_id": str(other)}
     url = f"{GOV}/risks/{risk}"
     proposal = {"status": "accepted", "rationale": "Seasonal variation"}
+    assert author.get(f"{GOV}/dashboard/risk", params={**wrong, "system_id": system}).status_code == 404
+    assert author.get(TASKS, params={**wrong, "system_id": system}).status_code == 404
+    assert author.post(TASKS, params=wrong, json={
+        "system_id": system, "source_type": "risk", "source_id": risk, "linked_risk_ids": [risk],
+        "title": "Other membership", "description": "Out of scope",
+    }).status_code == 404
     assert author.patch(url, params=wrong, json=proposal).status_code == 404
     assert author.patch(f"{TASKS}/{task}", params=wrong, json={"status": "resolved"}).status_code == 404
     proposed = _ok(author.patch(url, json=proposal))
@@ -405,3 +414,30 @@ def test_only_open_findings_count_against_system_readiness(tmp_database):
     assert before["criticalBlockers"] == after["criticalBlockers"] + 1
     _change(author, task, "open")
     assert summary()["criticalBlockers"] == before["criticalBlockers"]
+
+
+def test_retest_invalidates_a_stale_task_form_even_when_the_task_is_unchanged(tmp_database):
+    org, author = _org(tmp_database)
+    system = _system(tmp_database, org)
+    assert _ok(_run(author, system, 1.0))["status"] == "failed"
+    risk = _finding(author, system)["id"]
+    task = _task(author, system, risk)
+    [loaded] = _ok(author.get(TASKS, params={"system_id": system}))["tasks"]
+    previous = {"id": risk, "updatedAt": _finding(author, system)["updatedAt"]}
+    assert _ok(_run(_client(tmp_database, org), system, 1.0))["status"] == "failed"
+    latest = _finding(author, system)
+    assert latest["updatedAt"] != previous["updatedAt"]
+    update = {"status": "closed", "expectedUpdatedAt": loaded["updatedAt"], "expectedFinding": previous}
+    create = {
+        "system_id": system, "source_type": "risk", "source_id": risk, "linked_risk_ids": [risk],
+        "title": "Old form", "description": "Based on old evidence", "expectedFinding": previous,
+    }
+    assert author.patch(f"{TASKS}/{task}", json=update).status_code == 409
+    assert author.post(TASKS, json=create).status_code == 409
+    assert _ok(author.get(TASKS, params={"system_id": system}))["tasks"] == [loaded]
+    assert _finding(author, system) == latest
+    update["expectedFinding"] = {"id": "other", "updatedAt": latest["updatedAt"]}
+    assert author.patch(f"{TASKS}/{task}", json=update).status_code == 409
+    update["expectedFinding"]["id"] = risk
+    _ok(author.patch(f"{TASKS}/{task}", json=update))
+    assert _finding(author, system)["metadata"]["resolution"]["method"] == "tasks"

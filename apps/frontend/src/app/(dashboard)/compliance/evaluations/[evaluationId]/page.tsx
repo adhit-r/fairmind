@@ -870,7 +870,7 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
     monitoring: { name: 'monitoring snapshots', href: `/systems/${encodeURIComponent(systemId ?? '')}?stage=operate` },
     environmental_impact: { name: 'environmental assessments', href: `/evaluations?category=environment&system=${encodeURIComponent(systemId ?? '')}` },
   }[e.derivedFrom]
-  const mayRetest = !finding || (isOpenRisk(finding) && system?.stage !== 'retired')
+  const mayRetest = system?.stage !== 'retired' && (!finding || isOpenRisk(finding))
   const live = !!runSpec?.live
   const kept = way ? keptAs(way, live, !!spec?.liveRunsEngine) : null
   // the stored run is model judged when a live engine runs, a judged platform check reads the platform, or live runs are replayed
@@ -959,7 +959,9 @@ function EvaluationDetail({ evaluationId, systems, system, runId, finding }: Eva
       <div className="fm-ev-run-grid">
         <div className="fm-ev-stack fm-ev-run-main">
           {runId ? null : !mayRetest ? (
-            <p>{system?.stage === 'retired' ? 'This system is retired.' : 'This finding has been settled.'} Open its recorded results from the finding.</p>
+            <p>{system?.stage === 'retired'
+              ? 'This system is retired. Only recorded results are available.'
+              : 'This finding has been settled. Open its recorded results from the finding.'}</p>
           ) : source ? (
             <section className="fm-ev-card fm-ev-stack">
               <h2 className="fm-ev-h2">Derived from {source.name}</h2>

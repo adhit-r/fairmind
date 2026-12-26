@@ -3,7 +3,7 @@ title: Remediate and retest
 description: Turn a finding into owned work and preserve the evidence from the follow-up test.
 ---
 
-<Callout title="See it in the app">The [Findings](../app/release/findings.mdx) page shows this step in a recording and a click-through, captured in the demo.</Callout>
+<Callout title="See a recorded decision">The [Findings example](/docs/app/release/findings#review-the-decision) shows who proposed and approved a risk exception and where to find the evidence.</Callout>
 
 ## Track the work
 
@@ -14,10 +14,10 @@ description: Turn a finding into owned work and preserve the evidence from the f
 ## Record a new measurement
 
 1. Under **Retest**, choose **Prepare a retest** if the finding has a supported source check.
-2. Use the revised data or system. Preserve the original method and threshold so the comparison is meaningful.
+2. Use the revised data or system. Keep the method and threshold consistent where possible. A pass using a threshold looser than the catalogue default leaves the finding open, even if the original run used that threshold. A partial read of live runs also leaves it open.
 3. Open the new result and return to the finding. Check **View original failed run**, **View recorded retest** and any earlier retests. A qualifying pass resolves the finding and links the passing evidence.
 4. Update the task status. On an open finding, completing the last linked task can resolve it even without a passing retest. **How this finding closed** tells you which action settled it.
 
 ## Review remaining risk
 
-If the team needs an exception, follow [the acceptance steps](../app/release/findings.mdx#choose-the-action). A new retest supersedes a pending request. Review the new evidence before proposing another exception. A linked compliance violation still requires its own verification.
+If the team needs an exception, follow [the acceptance steps](/docs/app/release/findings#choose-the-action). A new retest supersedes a pending request. Review the new evidence before proposing another exception. A linked compliance violation still requires its own verification.

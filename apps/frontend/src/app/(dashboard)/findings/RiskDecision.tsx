@@ -10,7 +10,7 @@ import { reviewerKey } from '@/astryx/data/needsYou'
 import { useSession } from '@/context/SessionContext'
 import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { findingReviewHref } from '@/lib/assurance/evaluationLinks'
-import { isOpenRisk, RiskConflict, type Risk, type useRisks } from '@/lib/api/hooks/useRisks'
+import { isOpenRisk, RiskConflict, type Risk, type SubmittedReview, type useRisks } from '@/lib/api/hooks/useRisks'
 
 export function proposalOf(risk: Risk) {
   const pending = risk.metadata?.pendingAcceptance
@@ -72,13 +72,14 @@ function Resolution({ risk }: { risk: Risk }) {
   )
 }
 
-export function RiskDecision({ risk, orgId, writable, treat, settle, onChanged, onRefresh }: {
+export function RiskDecision({ risk, orgId, writable, retired, treat, settle, onChanged, onRefresh }: {
   risk: Risk
   orgId: string
   writable: boolean
+  retired: boolean
   treat: ReturnType<typeof useRisks>['treatRisk']
   settle: ReturnType<typeof useRisks>['settleAcceptance']
-  onChanged: (message: string) => void
+  onChanged: (message: string, submitted?: SubmittedReview) => void
   onRefresh: () => void
 }) {
   const { user } = useSession()
@@ -96,13 +97,13 @@ export function RiskDecision({ risk, orgId, writable, treat, settle, onChanged, 
   if (!isOpenRisk(risk)) return <Resolution risk={risk} />
   if (!risk.systemId || (!writable && !pending)) return null
 
-  async function record(action: () => Promise<void>, message: string) {
+  async function record(action: () => Promise<SubmittedReview | void>, message: string) {
     if (saving) return
     setSaving(true)
     setProblem('')
     try {
-      await action()
-      onChanged(message)
+      const submitted = await action()
+      onChanged(message, submitted || undefined)
     } catch (err) {
       if (err instanceof RiskConflict) setConflict(true)
       setProblem(err instanceof Error ? err.message : 'Unable to record this decision. Reload the finding and try again.')
@@ -112,21 +113,25 @@ export function RiskDecision({ risk, orgId, writable, treat, settle, onChanged, 
   }
 
   if (conflict) return <Banner status="warning" title="This risk review has changed"
-    description="Your decision was not saved. Review the current finding before taking another action."
+    description="Review the current finding before taking another action."
     endContent={<Button label="Reload finding" onClick={onRefresh} />} />
 
   return (
     <VStack gap={2}>
       <Heading level={3}>Risk decision</Heading>
-      {needsMitigation && <Text color="secondary">A linked compliance violation is still open. Mitigate this finding before verifying the violation.</Text>}
+      {!retired && needsMitigation && <Text color="secondary">A linked compliance violation is still open. Mitigate this finding before verifying the violation.</Text>}
       {problem && <Banner status="error" title="Decision could not be saved" description={problem} />}
       {pending && <>
         <Text>Proposed by {pending.proposedBy}{pending.owner && ` · Owner ${pending.owner}`}</Text>
         {pending.proposedAt && <Text color="secondary"><RecordedTime at={pending.proposedAt} /></Text>}
         <p className="fm-fnd-prose">{pending.rationale}</p>
-        {proposalId && risk.updatedAt && <ReviewLink href={findingReviewHref(risk.systemId, risk.id, proposalId, orgId, risk.updatedAt)} />}
+        {!retired && proposalId && risk.updatedAt && <ReviewLink href={findingReviewHref({
+          systemId: risk.systemId, findingId: risk.id, proposalId, orgId, updatedAt: risk.updatedAt,
+        })} />}
       </>}
-      {risk.status === 'acceptance_pending' && !proposalId ? (
+      {retired ? (
+        <Text color="secondary">This request is read-only because the system is retired.</Text>
+      ) : risk.status === 'acceptance_pending' && !proposalId ? (
         <Text color="secondary">Proposal details are unavailable. Reload the finding before deciding.</Text>
       ) : !writable ? (
         <Text color="secondary">You can read this request. A different reviewer with write access must decide it.</Text>

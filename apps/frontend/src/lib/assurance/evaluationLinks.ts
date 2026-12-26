@@ -12,7 +12,13 @@ export function findingHref(systemId: string, findingId: string): string {
 }
 
 /** A review link must never follow a replacement request on the same finding. */
-export function findingReviewHref(systemId: string, findingId: string, proposalId: string, orgId: string, updatedAt: string) {
+export function findingReviewHref({ systemId, findingId, proposalId, orgId, updatedAt }: {
+  systemId: string
+  findingId: string
+  proposalId: string
+  orgId: string
+  updatedAt: string
+}) {
   const query = new URLSearchParams({ system: systemId, finding: findingId, proposal: proposalId, org: orgId, version: updatedAt })
   return `/findings?${query}`
 }

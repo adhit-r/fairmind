@@ -24,7 +24,7 @@ import { announceReviewChange } from '@/astryx/data/reviewUpdates'
 import { replaceReviewParams } from '@/lib/assurance/reviewLinks'
 import { proposalOf, RiskDecision } from './RiskDecision'
 import { useSystemContext } from '@/components/workflow/SystemContext'
-import { isOpenRisk, useRisks, type Risk } from '@/lib/api/hooks/useRisks'
+import { isOpenRisk, useRisks, type Risk, type SubmittedReview } from '@/lib/api/hooks/useRisks'
 import { useRemediation, type RemediationPriority, type RemediationStatus } from '@/lib/api/hooks/useRemediation'
 
 type Severity = Risk['severity']
@@ -49,7 +49,9 @@ const hasId = (id: unknown): id is string => typeof id === 'string' && id.length
 
 function Tasks({ risk, orgId, writable, onStatusChange }: { risk: Risk; orgId: string; writable: boolean; onStatusChange: () => void }) {
   const systemId = risk.systemId
-  const { tasks, loading, saving, error, createTask, updateTaskStatus } = useRemediation(systemId, orgId)
+  const { tasks, loading, saving, error, createTask, updateTaskStatus } = useRemediation(
+    systemId, orgId, risk.updatedAt ? { id: risk.id, updatedAt: risk.updatedAt } : undefined,
+  )
   const [adding, setAdding] = useState(false)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -285,7 +287,7 @@ function FindingsView() {
     reload()
   }
 
-  function refresh(message?: string) {
+  function refresh(message?: string, submitted?: SubmittedReview) {
     if (!orgId || !open?.systemId) return
     announceReviewChange(orgId, open.systemId, true)
     // An old write can finish after navigation. Only update its own review.
@@ -294,7 +296,10 @@ function FindingsView() {
       || recordParam(query, 'system') !== open.systemId || recordParam(query, 'proposal') !== proposal
       || recordParam(query, 'org') !== org || recordParam(query, 'version') !== version) return
     setNotice(message ? { id: open.id, orgId, message } : null)
-    if (proposal) replaceReviewParams({ proposal: undefined, version: undefined })
+    // Pin our receipt before the reload. A concurrent withdrawal and replacement
+    // must not make the success notice or copy button point to someone else's request.
+    if (submitted) replaceReviewParams({ org: orgId, ...submitted })
+    else if (proposal) replaceReviewParams({ proposal: undefined, version: undefined })
     reload()
   }
 
@@ -428,7 +433,7 @@ function FindingsView() {
             {!hasId(open.updatedAt) && isOpenRisk(open) && <Banner status="warning" title="Finding version unavailable"
               description="Reload the finding to check its current version before making changes." endContent={<Button label="Reload finding" onClick={reload} />} />}
             <RiskDecision key={JSON.stringify([orgId, open.id, open.status, current, open.updatedAt])}
-              orgId={orgId} risk={open} writable={writable} treat={treatRisk} settle={settleAcceptance}
+              orgId={orgId} risk={open} writable={writable} retired={system?.stage === 'retired'} treat={treatRisk} settle={settleAcceptance}
               onChanged={refresh} onRefresh={() => refresh()} />
             <Tasks key={orgId + open.id} orgId={orgId} writable={writable} risk={open} onStatusChange={refreshTasks} />
             <VStack gap={2}>

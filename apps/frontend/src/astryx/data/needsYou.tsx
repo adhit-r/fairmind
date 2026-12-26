@@ -165,7 +165,9 @@ function NeedsYouScope({ children, userId }: { children: ReactNode; userId?: str
             id: `risk:${review.id}:${review.proposalId}`, kind: 'risk', title: review.title,
             detail: 'A different reviewer must decide whether to accept the remaining risk.',
             who: s.name, cta: 'Review risk',
-            href: findingReviewHref(s.id, review.id, review.proposalId, orgId, review.updatedAt),
+            href: findingReviewHref({
+              systemId: s.id, findingId: review.id, proposalId: review.proposalId, orgId, updatedAt: review.updatedAt,
+            }),
           })
         }
       }

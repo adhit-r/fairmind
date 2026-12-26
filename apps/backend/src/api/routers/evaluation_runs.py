@@ -195,7 +195,7 @@ def _run_json(row, full: bool) -> Dict[str, Any]:
 
 
 _RUN_COLS = (
-    "SELECT e.id, e.system_id, e.content_json, e.created_at, e.uploaded_by, s.name AS system_name "
+    "SELECT e.id, e.system_id, e.content_json, e.created_at, e.uploaded_by, s.name AS system_name, s.lifecycle_stage "
     "FROM governance_evidence e JOIN governance_ai_systems s ON s.id = e.system_id "
 )
 
@@ -322,6 +322,25 @@ def get_engine(evaluation_id: str, system: Optional[str] = Query(default=None, m
     return out
 
 
+class _RetiredSystem(HTTPException):
+    def __init__(self):
+        super().__init__(409, "This AI system is retired and its file is read only")
+
+
+def _lock_run_system(db: Session, org_id: str, system_id: str) -> str:
+    """Serialize admission and publication with retirement, without holding a lock during the run."""
+    system = db.execute(
+        select(GovernanceAISystem.workspace_id, GovernanceAISystem.lifecycle_stage)
+        .where(GovernanceAISystem.id == system_id, GovernanceAISystem.org_id == org_id)
+        .with_for_update()
+    ).one_or_none()
+    if not system:
+        raise HTTPException(404, "AI system not found")
+    if system.lifecycle_stage == "retired":
+        raise _RetiredSystem()
+    return system.workspace_id
+
+
 @router.post("/evaluations/{evaluation_id}/runs")
 async def create_run(
     evaluation_id: str,
@@ -338,6 +357,8 @@ async def create_run(
     ).fetchone()
     if not system or str(system[0]) != m.org_id:
         raise HTTPException(status_code=404, detail="AI system not found")
+    if system.lifecycle_stage == "retired":
+        raise _RetiredSystem()
     try:
         params = json.loads(str(form.get("params") or "{}"))
         assert isinstance(params, dict)
@@ -408,7 +429,7 @@ async def create_run(
     }
     evidence_id = _store_run(db, m.org_id, m.user_id, system_id, evaluation_id, outcome)
     row = db.execute(text(_RUN_COLS + "WHERE e.id = :id"), {"id": evidence_id}).mappings().fetchone()
-    return _with_reviews(db, _run_json(row, full=True), m)
+    return _with_reviews(db, _run_json(row, full=True), m, row["lifecycle_stage"])
 
 
 def _store_run(db: Session, org_id: str, user_id: str, system_id: str, evaluation_id: str, outcome: Dict[str, Any]) -> str:
@@ -424,11 +445,7 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
     # The run row lists the run under Evidence > Evaluation runs and lets a reviewer map it to a control.
     # It is no Evidence Passport, so it has no passport revision; only a passed result can support a control.
     run_pk = str(uuid.uuid4())
-    workspace_id = db.execute(
-        select(GovernanceAISystem.workspace_id)
-        .where(GovernanceAISystem.id == system_id, GovernanceAISystem.org_id == org_id)
-        .with_for_update()  # serialize finding creation and retests for simultaneous runs of this system
-    ).scalar_one()
+    workspace_id = _lock_run_system(db, org_id, system_id)
     now = _utc_now_iso()
     db.execute(
         insert(GovernanceEvidenceRun.__table__).values(
@@ -598,6 +615,7 @@ def _admit_job(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
     now = _utc_now_iso()
     job_id = str(uuid.uuid4())
     with evaluation_admission():
+        _lock_run_system(db, org_id, system_id)
         db.execute(
             text(
                 "INSERT INTO governance_evaluation_jobs (id, org_id, system_id, evaluation_id, status, phase, done, total, created_by, created_at, updated_at, lease_expires_at) "
@@ -735,6 +753,8 @@ async def _run_job(bind, job_id, org_id, user_id, system_id, evaluation_id, engi
     except asyncio.CancelledError:
         await run_in_threadpool(_fail_job, db, job_id, "Evaluation cancelled before completion")
         raise
+    except _RetiredSystem as e:
+        await run_in_threadpool(_fail_job, db, job_id, e.detail)
     except EngineError as e:
         await run_in_threadpool(_fail_job, db, job_id, str(e))
     except Exception:
@@ -873,7 +893,7 @@ def get_run(
     run = _run_json(row, full=True)
     if evaluation_id is not None and run["evaluationId"] != evaluation_id:
         raise HTTPException(status_code=404, detail="Run not found")
-    return _with_reviews(db, run, m)
+    return _with_reviews(db, run, m, row["lifecycle_stage"])
 
 
 def _reviews(db: Session, evidence_id: str) -> List[Dict[str, Any]]:
@@ -892,14 +912,14 @@ def _review_superseded(db: Session, system_id: str, evaluation_id: str, created_
     ).first() is not None
 
 
-def _with_reviews(db: Session, out: Dict[str, Any], membership: OrgMembership) -> Dict[str, Any]:
+def _with_reviews(db: Session, out: Dict[str, Any], membership: OrgMembership, stage: str) -> Dict[str, Any]:
     if out.get("review") and not out.get("reviewOf"):
         choices = REVIEW_DECISIONS.get(out["evaluationId"], {})
         state = "read_only"
         if out["status"] == "insufficient" and choices:
             if _review_superseded(db, out["systemId"], out["evaluationId"], out["createdAt"]):
                 state = "superseded"
-            elif GovernanceAssuranceService.may_mutate(membership):
+            elif stage != "retired" and GovernanceAssuranceService.may_mutate(membership):
                 state = "ready"
         out["review"] = {**out["review"], "decisions": _reviews(db, out["id"]), "choices": list(choices), "state": state}
     return out
@@ -916,13 +936,15 @@ def review_item(evidence_id: str, body: ReviewBody, m: OrgMembership = Depends(_
     note = body.note.strip()
     if not note:
         raise HTTPException(status_code=422, detail="Say what you checked in the note")
-    # the row lock makes the review that decides the last item store the verdict once
+    # Serialize reviews with retirement and newer runs before checking whether this one was superseded.
     row = db.execute(
-        text(_RUN_COLS + "WHERE e.id = :id AND s.org_id = :org AND e.evidence_type = :type FOR UPDATE OF e"),
+        text(_RUN_COLS + "WHERE e.id = :id AND s.org_id = :org AND e.evidence_type = :type FOR UPDATE OF s"),
         {"id": evidence_id, "org": m.org_id, "type": EVIDENCE_TYPE},
     ).mappings().fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Run not found")
+    if row["lifecycle_stage"] == "retired":
+        raise _RetiredSystem()
     content = json.loads(row["content_json"] or "{}")
     evaluation_id, review = content.get("evaluationId"), content.get("review")
     if not review or content.get("reviewOf") or content.get("status") != "insufficient" or evaluation_id not in REVIEW_DECISIONS:

@@ -569,7 +569,13 @@ class AISystemCreateRequest(BaseModel):
         return v
 
 
+class FindingRevision(BaseModel):
+    id: str = Field(min_length=1)
+    updatedAt: str = Field(min_length=1, max_length=100)
+
+
 class RemediationCreateRequest(BaseModel):
+    expectedFinding: Optional[FindingRevision] = None
     system_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     description: str = Field(min_length=1)
@@ -597,6 +603,7 @@ class RiskTreatmentRequest(BaseModel):
 
 
 class RemediationUpdateRequest(BaseModel):
+    expectedFinding: Optional[FindingRevision] = None
     expectedUpdatedAt: Optional[str] = Field(default=None, min_length=1, max_length=100)
     status: Optional[str] = Field(
         default=None,
@@ -2770,6 +2777,7 @@ def create_remediation_task(
     risk_ids = _task_risk_ids({
         "linkedRiskIds": request.linked_risk_ids, "sourceType": request.source_type, "sourceId": request.source_id,
     })
+    _check_task_finding(db, request.system_id, risk_ids, request.expectedFinding)
     # Legacy task imports may name external references. Registered findings must be on this system.
     if risk_ids and db.scalar(
         text("SELECT 1 FROM governance_risks WHERE id = ANY(:ids) AND system_id != :system LIMIT 1"),
@@ -2804,6 +2812,17 @@ def _task_risk_ids(task: Dict[str, Any]) -> set:
     if task.get("sourceType") == "risk" and task.get("sourceId"):
         ids.add(task["sourceId"])
     return ids
+
+
+def _check_task_finding(db: Session, system_id: str, linked: set, expected: Optional[FindingRevision]) -> None:
+    """Under the system lock, check the finding shown with the task. Retests can change just the finding."""
+    if expected is None:
+        return  # Older integrations can create and edit tasks independently of Findings.
+    if expected.id not in linked or not db.scalar(
+        text("SELECT 1 FROM governance_risks WHERE id = :id AND system_id = :system AND updated_at = :version"),
+        {"id": expected.id, "system": system_id, "version": expected.updatedAt},
+    ):
+        raise HTTPException(409, "The linked finding changed. Reload the tasks and review the latest evidence.")
 
 
 def _task_resolution(db: Session, org_id: str, risk_id: str, tasks: List[dict], now: str) -> Optional[dict]:
@@ -2881,6 +2900,8 @@ def update_remediation_task(
     if request.expectedUpdatedAt is not None and row.updated_at != request.expectedUpdatedAt:
         raise HTTPException(409, "This task changed. Reload it before updating it.")
 
+    linked = _task_risk_ids(_serialize_remediation_task_row(row))
+    _check_task_finding(db, row.system_id, linked, request.expectedFinding)
     updates: Dict[str, Any] = {"id": task_id, "updated_at": _utc_now_iso(), "previous": row.updated_at}
     set_parts: List[str] = []
     if request.status is not None:
@@ -2901,7 +2922,7 @@ def update_remediation_task(
         raise HTTPException(409, "This task changed. Reload it before updating it.")
     if request.status is not None and request.status != row.status:
         _sync_task_findings(
-            db, membership.org_id, row.system_id, _task_risk_ids(_serialize_remediation_task_row(row)),
+            db, membership.org_id, row.system_id, linked,
             completed=row.status in ACTIVE_REMEDIATION_STATUSES and request.status in ("closed", "resolved"),
         )
 

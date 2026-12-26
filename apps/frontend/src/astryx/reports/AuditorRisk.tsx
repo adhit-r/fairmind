@@ -181,7 +181,9 @@ export function AcceptanceCard({ list }: { list: RiskModel['acceptanceWaiting'] 
             <li key={r.id}>
               <div>
                 <div className="t">{r.systemId && r.id && r.orgId && r.proposalId && r.updatedAt
-                  ? <Link className="underline underline-offset-2" href={findingReviewHref(r.systemId, r.id, r.proposalId, r.orgId, r.updatedAt)}>{r.title}</Link>
+                  ? <Link className="underline underline-offset-2" href={findingReviewHref({
+                      systemId: r.systemId, findingId: r.id, proposalId: r.proposalId, orgId: r.orgId, updatedAt: r.updatedAt,
+                    })}>{r.title}</Link>
                   : <>{r.title} <span className="s">Review link unavailable.</span></>}</div>
                 <div className="s">{r.systemName} · owner {r.owner ?? 'unassigned'}{r.proposedBy ? ` · proposed by ${r.proposedBy}` : ''}</div>
               </div>

@@ -1,14 +1,9 @@
 ---
 title: Findings
-description: Review everything raised against your systems, most serious first, and track the remediation tasks for each.
+description: Review findings by severity, track remediation and check how each finding closed.
 ---
 
 <Access where="Testing › Findings" address="/findings" change="Organisation owner, admin, editor or member with model write permission" />
-
-<Tabs items={['Watch', 'Try it']}>
-  <Tab value="Watch"><Watch page="app/release/findings" /></Tab>
-  <Tab value="Try it"><TryIt page="app/release/findings" /></Tab>
-</Tabs>
 
 ## What it is for
 
@@ -22,7 +17,7 @@ A finding can close through task completion, mitigation, independent risk accept
 - **Record mitigation.** Explain the change and how you verified it. Confirming the mitigation closes the finding and creates a decision record. Follow **View decision evidence** to inspect it.
 - **Accept residual risk.** Choose **Propose acceptance**, explain why the remaining risk is acceptable and optionally name a risk owner. Choose **Request independent approval**. The finding stays open. **Copy review link** shares this specific proposal and revision with a colleague who already has access.
 - **Review a request.** In **Review queue**, select **Risk acceptance** and **Review risk**. Review the rationale and source evidence. A different person with write access can approve. Either writer can withdraw the request. **Mitigate instead** records a mitigation and ends the proposal. If the request changes while you inspect a run, **Back to finding** warns you. Choose **Open current finding** to review the latest version.
-- **Retest.** Where offered, choose **Prepare a retest**. A new evaluation supersedes a pending acceptance. A qualifying pass resolves the finding. An insufficient result or a pass using a looser threshold leaves it open. The original result and later attempts stay linked.
+- **Retest.** Where offered, choose **Prepare a retest**. Rerunning the same check on the same system supersedes a pending acceptance. A qualifying pass resolves the finding. An insufficient result, a partial read of live runs or a pass using a threshold looser than the catalogue default leaves it open. The original result and later attempts stay linked.
 
 An open compliance violation needs its own verification. A general task or acceptance request cannot substitute for that verification. Open critical remediation tasks can still block release after a risk decision.
 
@@ -30,18 +25,25 @@ An open compliance violation needs its own verification. A general task or accep
 
 After approval, check both names, the rationale and the request ID. Select **View decision evidence** to inspect the record saved for this decision.
 
-![A sample lending exception with an independent approval, the original reason and a link to the decision evidence.](/media/app/release/findings/decision.png)
-
-## Step by step
-
-The recording above, one screen at a time.
-
-<TourSteps page="app/release/findings" />
+![A sample lending exception with an independent approval, the original reason and a link to the decision evidence.](/media/examples/finding-decision.png)
 
 ## Check the result
 
 The drawer lists only tasks linked to this finding. A completed task records work. Only a retest supplies a new measurement. Withdrawing a proposal also checks whether the team completed the last linked task while the request was waiting.
 
-For the full cycle read [Remediation and retest](../../journeys/remediation-retest.mdx). To see where monitoring findings come from, see [Monitoring](./monitoring.mdx).
+For the full cycle read [Remediation and retest](/docs/journeys/remediation-retest). To see where monitoring findings come from, see [Monitoring](/docs/app/release/monitoring).
+
+<details>
+<summary>Watch a tour of the earlier Findings page</summary>
+
+This recording shows the old **Release** menu and describes an earlier closure rule. Today, **Testing › Findings** shows up to 50 findings across systems. Check **How this finding closed** for the recorded action. A passing check only resolves a finding when it qualifies as a retest.
+
+<Tabs items={['Watch', 'Try it']}>
+  <Tab value="Watch"><Watch page="app/release/findings" /></Tab>
+  <Tab value="Try it"><TryIt page="app/release/findings" /></Tab>
+</Tabs>
+
+<TourSteps page="app/release/findings" />
+</details>
 
 <PageAnatomy route="findings" />
