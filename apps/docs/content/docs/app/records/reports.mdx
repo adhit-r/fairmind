@@ -25,6 +25,16 @@ The scheduler uses 00:00 UTC each day, each Monday or on the first day of each m
 
 Under **Compliance Automation → Reports**, use the system name and ID to find the right PDF. They reflect the register at the time the report was generated. Older entries may say **System not recorded**. Open the PDF to check which system was assessed. Use **Refresh** to see newly generated reports.
 
+## Read the release checks in Engineering
+
+Read **Gate and review** together. **Evidence ready** means the gate returned Go. **Awaiting reviewer** means a person still needs to decide. A previous approval can remain on record while the current gate blocks release. Open the system file to see what changed.
+
+![The Credit decisions example shows Evidence ready and Awaiting reviewer together, with two measured checks and two attestations.](/media/examples/release-readiness.png)
+
+Each check names its source. A measurement comes from a test, a tool estimate comes from a calculation, and an attestation records a statement. Failed or out-of-date checks show that outcome first.
+
+**Approve and seal** saves the report. Release decisions happen separately on the system file. If the gate rows change while the report is open, select **Reload report**, review the updated rows and reopen **Download report**. Copy any edits you want to keep before reloading.
+
 ## Review monitoring in Engineering
 
 **Monitoring drift** shows each in-scope system’s latest snapshot and the fairness test used for comparison. Open either evidence link to inspect the record. If the baseline changed or the snapshot expired, follow the prompt to collect new evidence. The separate **Fairness test history** chart shows the lowest impact ratio from each of the last 26 tests.

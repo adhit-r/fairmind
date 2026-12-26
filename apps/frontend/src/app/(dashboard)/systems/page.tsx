@@ -16,6 +16,7 @@ import { Token } from '@astryxdesign/core/Token'
 import { useSystemContext, type AISystemSummary } from '@/components/workflow/SystemContext'
 import { useEstateGates, type EstateGate } from '@/lib/api/hooks/useEstate'
 import { useOrgResource } from '@/lib/api/hooks/usePacks'
+import { gateCheckSummary, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import { waitingHref } from '@/astryx/data/review'
 import { checkCell } from '@/components/ui/matrix'
 import { KIND_LABEL, SOURCE_LABEL, type DiscoveredAsset } from '@/astryx/data/discovery'
@@ -27,7 +28,7 @@ const SHOW = 4
 const COLUMNS = [
   { key: 'found', title: 'Found, not registered' },
   { key: 'registered', title: 'Registered, being checked' },
-  { key: 'approved', title: 'Approved and watched' },
+  { key: 'approved', title: 'Approval recorded' },
 ] as const
 type Column = (typeof COLUMNS)[number]['key']
 
@@ -39,6 +40,7 @@ function miniState(gate: EstateGate | undefined): { cls: string; word: string } 
   const states = gate.checks.map((c) => checkCell(c))
   if (states.includes('fails')) return { cls: 'fails', word: 'A check fails' }
   if (states.includes('stale')) return { cls: 'needs', word: 'A check is out of date' }
+  if (gate.verdict === 'no_go' || gate.approvalStatus === 'rejected') return { cls: 'fails', word: 'Release blocked' }
   if (gate.approvalStatus === 'approved') return { cls: 'proven', word: 'Approved' }
   if (gate.approvalStatus === 'pending') return { cls: 'needs', word: 'Waiting for a reviewer' }
   return gate.verdict === 'go' ? { cls: 'estimated', word: 'Ready for a decision' } : { cls: 'open', word: 'Checks still open' }
@@ -77,7 +79,7 @@ function Lanes() {
         const gate = byId.get(s.id)
         const src = systemSource(s.metadata)
         const kind = typeof s.metadata?.asset_kind === 'string' ? (s.metadata.asset_kind as string) : undefined
-        const column: Column = gate?.approvalStatus === 'approved' ? 'approved' : 'registered'
+        const column: Column = gate?.approvalStatus === 'approved' && gate.verdict !== 'no_go' ? 'approved' : 'registered'
         return { type: 'system' as const, id: s.id, name: s.name, source: src, kind, system: s, gate, column }
       })
     const found = (Array.isArray(sightings.data) ? sightings.data : [])
@@ -190,7 +192,10 @@ function Lanes() {
                         return (
                           <button key={`${i.type}:${i.id}`} type="button" className="sys-item" aria-pressed={`${i.type}:${i.id}` === openKey} onClick={() => setOpenKey(`${i.type}:${i.id}`)}>
                             {Icon && <Icon size={16} aria-hidden />}
-                            <span className="nm">{i.name}</span>
+                            <span className="sys-name">
+                              <span className="nm">{i.name}</span>
+                              {i.type === 'system' && i.gate && <span className="sys-review">{releaseSummary(i.gate)}</span>}
+                            </span>
                             {mini && <Mini {...mini} />}
                           </button>
                         )
@@ -243,7 +248,10 @@ function Lanes() {
                   <MetadataListItem label="Owner">{sel.system.owner || 'Nobody yet'}</MetadataListItem>
                   <MetadataListItem label="Risk">{sel.system.riskTier}</MetadataListItem>
                   <MetadataListItem label="Stage">{sel.system.stage}</MetadataListItem>
-                  {sel.gate && <MetadataListItem label="Gate verdict">{sel.gate.verdict.replace(/_/g, ' ')}</MetadataListItem>}
+                  {sel.gate && <>
+                    <MetadataListItem label="Gate and review">{releaseSummary(sel.gate)}</MetadataListItem>
+                    <MetadataListItem label="Checks">{gateCheckSummary(sel.gate.checks)}</MetadataListItem>
+                  </>}
                 </>
               )}
             </MetadataList>

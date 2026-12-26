@@ -1550,6 +1550,7 @@ test('withholds review when the gate and the current request disagree', async ({
     systemId: system.id, verdict: 'go', approvalStatus: 'rejected', reasons: [], checks: [],
   }))
   await page.goto(decisionUrl)
+  await expect(page.getByRole('region', { name: 'Release overview' })).toContainText('Approval status unavailable')
   await expect(page.getByText('Could not verify this request')).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Release decision' })).toHaveCount(0)
 })

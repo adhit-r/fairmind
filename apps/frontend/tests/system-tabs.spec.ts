@@ -372,7 +372,7 @@ test.describe('System page tabs', () => {
     await page.goto('/systems/sys-a')
     const overview = page.getByRole('region', { name: 'Release overview' })
     await expect(overview.getByText('Evidence ready · Awaiting reviewer')).toBeVisible()
-    await expect(overview.getByText(/1 proven by evidence · 1 attested by people/)).toBeVisible()
+    await expect(overview.getByText(/1 measured · 1 attested/)).toBeVisible()
     await expect(overview.getByText('Approval recorded')).toHaveCount(0)
   })
 

@@ -118,11 +118,11 @@ function ReportsHub() {
 
   // The organisation's model may reword the briefing; the record's own wording stays if it cannot.
   const [reworded, setReworded] = useState<{ key: string; briefing: BriefingModel } | null>(null)
-  const key = model ? `${model.role}|${model.scope.systemId ?? ''}|${model.generatedAt}` : ''
+  const key = model ? `${model.role}|${model.scope.systemId ?? ''}|${model.gateRevision ?? ''}|${model.generatedAt}` : ''
   useEffect(() => {
     if (!model) return
     let live = true
-    void reword({ role: model.role, ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}), ...(model.framework.key ? { framework: model.framework.key } : {}) }).then((b) => {
+    void reword({ role: model.role, expected_gate_revision: model.gateRevision, ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}), ...(model.framework.key ? { framework: model.framework.key } : {}) }).then((b) => {
       if (live && b && b.source === 'model') setReworded({ key, briefing: b })
     })
     return () => {
@@ -191,7 +191,7 @@ function ReportsHub() {
 
       {/* The page-one draft is the record's own wording, the same figures the page shows: never the model's rewording. */}
       {drawer && model ? (
-        <ReportDrawer item={drawer.item} format={drawer.format} model={model} scopeName={scopeName} onClose={() => setDrawer(null)} onSealed={recent.reload} />
+        <ReportDrawer key={key} onReload={overview.reload} item={drawer.item} format={drawer.format} model={model} scopeName={scopeName} onClose={() => setDrawer(null)} onSealed={recent.reload} />
       ) : null}
     </div>
   )

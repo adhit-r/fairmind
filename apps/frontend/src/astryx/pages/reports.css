@@ -174,7 +174,23 @@
 .rp-heat td.rl { padding-right: 10px; white-space: nowrap; font-size: 12.5px; }
 .rp-heat td.rl em { font-style: normal; font-family: var(--rp-mono); font-size: 11.5px; color: var(--color-text-secondary); margin-right: 8px; }
 .rp-heat td.c { height: 28px; min-width: 56px; border-radius: 6px; text-align: center; }
-.rp-heat td.c.v { background: none; min-width: 120px; }
+.rp-gates { border-spacing: 0; }
+.rp-gates th.rl { text-align: start; }
+.rp-gates tbody th, .rp-gates tbody td { padding: 9px 5px; border-top: 1px solid var(--rp-line); vertical-align: middle; line-height: 1.4; }
+.rp-gates tbody th { min-width: 106px; font-size: 12.5px; color: var(--color-text-primary); }
+.rp-gates tbody td { text-align: center; min-width: 68px; }
+.rp-gates .rp-pill { margin-bottom: 3px; }
+.rp-gate-alert { color: var(--color-error); font-weight: 600; }
+@media (max-width: 640px) {
+  .rp-gates, .rp-gates tbody, .rp-gates tbody tr { display: block; }
+  .rp-gates thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rp-gates tbody th { display: block; max-width: none; font-size: 14px; font-weight: 600; padding: 12px 0 4px; }
+  .rp-gates tbody td { display: flex; justify-content: space-between; gap: 8px; border: 0; padding: 4px 0; text-align: end; }
+  .rp-gates td[data-label]::before { content: attr(data-label); text-align: start; color: var(--color-text-secondary); font-weight: 400; }
+  .rp-gates tbody td.rp-gate-decision { justify-content: flex-start; align-items: center; flex-wrap: wrap; padding-bottom: 8px; }
+  .rp-gates .rp-pill { margin: 0; }
+  .rp-gates tbody tr + tr { margin-top: 12px; }
+}
 .rp-heat td.grp { padding: 10px 0 2px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--color-text-secondary); }
 .rp-heat td.na { background: none; outline: 1px dashed var(--rp-line); outline-offset: -1px; }
 .t-excluded { background: #777e88; } .t-met { background: var(--color-success); } .t-progress { background: var(--rp-amber); } .t-attention { background: var(--color-error); } .t-notstarted { background: var(--rp-sunk); box-shadow: inset 0 0 0 1px var(--rp-line); }

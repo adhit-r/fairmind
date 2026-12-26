@@ -117,6 +117,7 @@ export function ReportDrawer({
   scopeName,
   onClose,
   onSealed,
+  onReload,
 }: {
   item: Item
   format: Format
@@ -124,12 +125,14 @@ export function ReportDrawer({
   scopeName: string
   onClose: () => void
   onSealed: () => void
+  onReload: () => void
 }) {
   const { seal } = useReportCalls()
   const [format, setFormat] = useState<Format>(first)
   const [text, setText] = useState(briefingText(model.briefing))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const [sealed, setSealed] = useState<SealedReport | null>(null)
   const withSummary = format !== 'CSV'
 
@@ -138,12 +141,14 @@ export function ReportDrawer({
     setError(null)
     const body: Scope & { narrative: string } = {
       role: model.role,
+      expected_gate_revision: model.gateRevision,
       narrative: withSummary ? text.trim() : '',
       ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}),
       ...(model.framework.key ? { framework: model.framework.key } : {}),
     }
     const r = await seal(body)
     setBusy(false)
+    if (r.stale) setStale(true)
     if (r.error || !r.data) return setError(r.error ?? 'The report was not sealed')
     setSealed(r.data)
     onSealed()
@@ -196,7 +201,11 @@ export function ReportDrawer({
             {error ? <div className="rp-err" role="alert">{error}</div> : null}
             <div className="rp-actions">
               <span className="rp-hint">Nothing is sealed until you approve</span>
-              <Button label={busy ? 'Sealing' : 'Approve and seal'} variant="primary" isDisabled={busy} onClick={() => void approve()} />
+              {stale ? (
+                <Button label="Reload report" variant="primary" onClick={() => { onClose(); onReload() }} />
+              ) : (
+                <Button label={busy ? 'Sealing' : 'Approve and seal'} variant="primary" isDisabled={busy} onClick={() => void approve()} />
+              )}
             </div>
           </>
         )}

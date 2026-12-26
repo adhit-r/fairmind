@@ -78,7 +78,7 @@ export type GateSystem = {
   approvalStatus: string | null
   confidence: number | null
   monitoringSnapshot?: MonitoringSnapshot | null
-  checks: { key: string; label: string | null; state: string; fails: boolean; stale: boolean }[]
+  checks: { key: string; label: string | null; state: string; evidenceClass?: string | null; fails: boolean; stale: boolean }[]
 }
 
 export type Engineering = {
@@ -135,6 +135,7 @@ export type BriefingPart = { text: string } | { fact: string; value: string; not
 export type Briefing = { source: 'template' | 'model'; parts: BriefingPart[] }
 
 export type ReportModel = {
+  gateRevision?: string
   role: Role
   scope: { systemId: string | null; systemName: string | null }
   framework: { key: string | null; name: string | null }

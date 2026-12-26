@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.application.services.clause_map_service import CHECK_CONTROLS, _catalogue, clause_map, evaluation_links
+from src.application.services.evidence_pack_service import manifest_digest
 from src.application.services.plan_assignment_service import plan_frameworks, scoped_out
 from src.application.services.risk_review import proposal_id
 
@@ -246,7 +247,11 @@ def systems_section(e: Estate) -> List[Dict[str, Any]]:
             "id": s["id"], "name": s["name"], "tier": s["tier"], "verdict": g.get("verdict"), "approvalStatus": g.get("approvalStatus"),
             "confidence": g.get("confidence"),
             "monitoringSnapshot": g.get("monitoringSnapshot"),
-            "checks": [{"key": c["key"], "label": c.get("label"), "state": c["state"], "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))} for c in g.get("checks", [])],
+            "checks": [
+                {"key": c["key"], "label": c.get("label"), "state": c["state"], "evidenceClass": c.get("evidenceClass"),
+                 "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))}
+                for c in g.get("checks", [])
+            ],
         })
     return out
 
@@ -656,5 +661,11 @@ def build_overview(db: Session, org_id: str, role: str, sources: Sources, system
         model[name] = builders[name]()
     from src.application.services.report_briefing_service import template_briefing
 
+    if "systems" in model:
+        # The gate rows are what a reviewer sees. Ignore the report clock and database tie order.
+        model["gateRevision"] = manifest_digest({
+            "version": 2, "org": org_id, "scope": model["scope"], "framework": model["framework"]["key"],
+            "systems": sorted(model["systems"], key=lambda row: row["id"]),
+        })
     model["briefing"] = template_briefing(model)
     return model

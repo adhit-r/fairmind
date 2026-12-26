@@ -1,5 +1,6 @@
 'use client'
 
+import { gateCheckSummary, gateReadiness } from '@/lib/assurance/releaseReadiness'
 import { pollWhileVisible } from '@/lib/poll'
 import './board.css'
 import Link from 'next/link'
@@ -364,7 +365,8 @@ function EstateBoard() {
               ) : open.col.key === 'decision' ? (
                 <>
                   <MetadataListItem label="Release decision">{DECISION_WORD[sel as DecisionState]}</MetadataListItem>
-                  <MetadataListItem label="Gate verdict">{open.gate.verdict.replace(/_/g, ' ')}</MetadataListItem>
+                  <MetadataListItem label="Gate readiness">{gateReadiness(open.gate)}</MetadataListItem>
+                  <MetadataListItem label="Checks">{gateCheckSummary(open.gate.checks)}</MetadataListItem>
                   <MetadataListItem label="Confidence">{open.gate.confidence.toFixed(2)}</MetadataListItem>
                 </>
               ) : <MetadataListItem label="Evidence">Check result unavailable</MetadataListItem>}

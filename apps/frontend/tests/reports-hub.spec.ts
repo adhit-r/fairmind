@@ -57,10 +57,11 @@ const engineering = {
   briefing: {
     source: 'template',
     parts: [
+      { text: 'The release gate blocks ' },
       { fact: 'systems.nogo', value: '2', note: 'Systems whose release gate verdict is No go', tone: 'bad' },
       { text: ' of ' },
       { fact: 'systems.listed', value: '2', note: 'Systems listed in the release gate table', tone: '' },
-      { text: ' systems in scope are not cleared for release.' },
+      { text: ' systems in scope.' },
     ],
   },
   systems: [
@@ -167,6 +168,63 @@ test.describe('Reports hub', () => {
     await expect(page.locator('.rp-cite', { hasText: '2' }).first()).toBeVisible()
     await expect(page.getByText('EV-SEC-14 Model file and dependency scanning failed')).toBeVisible()
     await expect(page.getByText('Run it again once fixed')).toBeVisible()
+  })
+
+  test('a green gate keeps its human decision and the source of each check visible', async ({ page }) => {
+    const systems = [
+      { ...engineering.systems[0], verdict: 'go', approvalStatus: 'pending', checks: [
+        { key: 'fairness', label: 'Fairness', state: 'proven', evidenceClass: 'measured_live' },
+        { key: 'oversight', label: 'Oversight', state: 'attested', evidenceClass: 'manual' },
+        { key: 'environment', label: 'Environment', state: 'proven', evidenceClass: 'tool_estimated' },
+      ] },
+      { ...engineering.systems[1], verdict: 'no_go', approvalStatus: 'approved' },
+    ]
+    await page.route('**/ai-governance/reports/overview**', route => json(route, { ...engineering, systems }))
+    await page.goto('/reports?role=engineering')
+    const table = page.getByRole('region', { name: 'Release gate checks' })
+    const pending = table.getByRole('row').filter({ hasText: 'Acme loan model' })
+    await expect(pending).toContainText('Evidence ready', { timeout: 30_000 })
+    await expect(pending).toContainText('Awaiting reviewer')
+    await expect(pending).not.toContainText('Approval recorded')
+    for (const text of ['Measured', 'Attested', 'Tool estimate']) await expect(pending.getByText(text, { exact: true })).toBeVisible()
+    const blocked = table.getByRole('row').filter({ hasText: 'Acme claims agent' })
+    await expect(blocked).toContainText('Release blocked')
+    await expect(blocked).toContainText('Approval recorded')
+    await expect(blocked).toContainText('Fails')
+  })
+
+  test('a changed decision requires fresh review before sealing the engineering report', async ({ page }) => {
+    let approved = false
+    const pendingRevision = '1'.repeat(64)
+    const approvedRevision = '2'.repeat(64)
+    const submissions: string[] = []
+    await page.route('**/ai-governance/reports/overview**', route => json(route, {
+      ...engineering, gateRevision: approved ? approvedRevision : pendingRevision,
+      systems: [{ ...engineering.systems[0], verdict: 'go', approvalStatus: approved ? 'approved' : 'pending' }],
+    }))
+    await page.route('**/ai-governance/reports/snapshots**', route => {
+      if (route.request().method() === 'GET') return json(route, [])
+      submissions.push(route.request().postDataJSON().expected_gate_revision)
+      if (submissions.length === 1) return route.fulfill({ status: 409, json: { detail: 'Release checks or decisions changed.' } })
+      return json(route, sealed)
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/reports?role=engineering')
+    const gate = page.getByRole('region', { name: 'Release gate checks' })
+    await expect(gate).toContainText('Awaiting reviewer')
+    expect(await gate.locator('.rp-scroll').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await button('Download report').click()
+    approved = true
+    await button('Approve and seal').click()
+    await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Release checks or decisions changed')
+    await expect(button('Approve and seal')).toHaveCount(0)
+    await button('Reload report').click()
+    await expect(gate).toContainText('Approval recorded')
+    await button('Download report').click()
+    await button('Approve and seal').click()
+    await expect(page.getByRole('dialog').getByText('Sealed', { exact: true })).toBeVisible()
+    expect(submissions).toEqual([pendingRevision, approvedRevision])
   })
 
   test('engineering separates monitoring from the history of fairness tests', async ({ page }) => {

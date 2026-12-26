@@ -13,7 +13,9 @@
 .sys-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-element); background: transparent; color: var(--color-text-primary); font: inherit; font-size: 14px; text-align: start; cursor: pointer; }
 .sys-item:hover, .sys-item[aria-pressed='true'] { background: var(--color-overlay-hover); }
 .sys-item:focus-visible { outline: 2px solid var(--focus-outline-color); outline-offset: 2px; }
-.sys-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-item .sys-name { flex: 1; min-width: 0; }
+.sys-item .sys-review { display: block; margin-top: 3px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.4; }
+.sys-item .nm { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sys-item .cell { cursor: inherit; }
 .sys-item .cell:hover { transform: none; }
 .sys-more { align-self: start; }
