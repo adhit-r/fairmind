@@ -24,6 +24,28 @@ async function install(page: Page) {
   await page.route('**/api/proxy/api/v1/environment/**', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"Not found"}' }))
 }
 
+test('the pack builder waits for the organisation before accepting a draft', async ({ page }) => {
+  await install(page)
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/v1/organizations', async route => {
+    await ready
+    await route.fallback()
+  })
+  const build = page.getByRole('button', { name: 'Build a pack' })
+  try {
+    await page.goto('/audits')
+    await expect(page.getByRole('heading', { name: 'Audits', exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(build).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await build.first().click()
+  const title = page.getByPlaceholder(/For example, release review/)
+  await title.fill('Evidence for the reviewer')
+  await expect(title).toHaveValue('Evidence for the reviewer')
+})
+
 test('auditor packs and internal audit are two tabs of Audits', async ({ page }) => {
   await install(page)
   await page.goto('/auditor-packs')

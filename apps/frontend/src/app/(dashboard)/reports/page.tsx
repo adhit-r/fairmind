@@ -14,7 +14,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgResource } from '@/lib/api/hooks/usePacks'
-import { LIBRARY, useReportCalls, type Format } from '@/astryx/reports/api'
+import { LIBRARY, reportScope, useReportCalls, type Format } from '@/astryx/reports/api'
 import { Briefing } from '@/astryx/reports/Briefing'
 import { CrosswalkCard, GridCard, TasksCard } from '@/astryx/reports/Compliance'
 import { FairnessHistoryCard, FixesCard, GateCard, MonitoringCard, ToolsCard } from '@/astryx/reports/Engineering'
@@ -118,11 +118,11 @@ function ReportsHub() {
 
   // The organisation's model may reword the briefing; the record's own wording stays if it cannot.
   const [reworded, setReworded] = useState<{ key: string; briefing: BriefingModel } | null>(null)
-  const key = model ? `${model.role}|${model.scope.systemId ?? ''}|${model.generatedAt}` : ''
+  const key = model ? `${model.role}|${model.scope.systemId ?? ''}|${model.gateRevision ?? ''}|${model.generatedAt}` : ''
   useEffect(() => {
     if (!model) return
     let live = true
-    void reword({ role: model.role, ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}), ...(model.framework.key ? { framework: model.framework.key } : {}) }).then((b) => {
+    void reword(reportScope(model)).then((b) => {
       if (live && b && b.source === 'model') setReworded({ key, briefing: b })
     })
     return () => {
@@ -191,7 +191,7 @@ function ReportsHub() {
 
       {/* The page-one draft is the record's own wording, the same figures the page shows: never the model's rewording. */}
       {drawer && model ? (
-        <ReportDrawer item={drawer.item} format={drawer.format} model={model} scopeName={scopeName} onClose={() => setDrawer(null)} onSealed={recent.reload} />
+        <ReportDrawer key={key} onReload={overview.reload} item={drawer.item} format={drawer.format} model={model} scopeName={scopeName} onClose={() => setDrawer(null)} onSealed={recent.reload} />
       ) : null}
     </div>
   )

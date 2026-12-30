@@ -242,6 +242,30 @@ test('mobile auditor separates pending, manual and retested violations alongside
   expect(await tasks.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth))).toBe(true)
 })
 
+test('a standalone pack shows frozen release reviews and keeps missing historical decisions unknown', async ({ page }) => {
+  const systems = [
+    { verdict: 'go', approvalStatus: 'pending', checks: [
+      { key: 'oversight', label: 'Oversight', state: 'attested', evidenceClass: 'manual' },
+      { key: 'monitoring', label: 'Monitoring', state: 'attested' },
+    ] },
+    { verdict: 'go', checks: [] },
+    { verdict: 'no_go', approvalStatus: 'approved', retired: true, checks: [] },
+  ].map((gate, i) => ({
+    system: { id: String(i), name: 'Claims model ' + i, riskTier: 'low' }, gate, evidence: [], seals: [], chainHead: '', clauseMap: { frameworks: [] },
+  }))
+  await page.route('**/api/v1/public/packs/review?*', route => json(route, {
+    id: 'review', manifestHash: 'a'.repeat(64), manifest: {
+      version: 4, title: 'Gate review', frameworks: ['ISO42001'], systems, ledger: [], createdAt: '2026-08-01T12:00:00Z',
+    },
+  }))
+  await page.goto('/verify/review?t=test')
+  await page.getByText('Full record', { exact: true }).click()
+  for (const text of ['Evidence ready · Awaiting reviewer', 'Oversight · Attested', 'Monitoring · Source unavailable', 'Evidence ready · Approval status unavailable', 'Retired · Release blocked · Historical approval']) {
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+  }
+  await expect(page.getByText(/Approval not requested/)).toHaveCount(0)
+})
+
 test('auditor sees both systems’ outcomes from the same published policy run', async ({ page }) => {
   const keyWarnings: string[] = []
   page.on('console', (message) => {

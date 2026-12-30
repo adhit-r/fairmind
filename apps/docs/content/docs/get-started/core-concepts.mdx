@@ -37,14 +37,14 @@ The record a decision rests on: what was tested, how, the raw result, its proven
 
 ## Release gate
 
-Five checks: fairness, data governance, human oversight, monitoring and environmental. Each reads the newest evidence on file:
+The gate checks fairness, data governance, human oversight and monitoring. It also checks environmental impact when the organisation enables it. Each check reads the latest applicable evidence.
 
 - **Proven**: measured or tool-estimated, with confidence of 0.70 or more.
 - **Attested**: anything else on file, such as a person's statement. It counts for little.
 - **Open**: nothing on file, or a monitoring snapshot older than one and a half cadences.
 
-The verdict comes from the system's risk tier and the overall confidence across the five checks: **go**, **conditional go** or **no go**. A measured fairness failure never passes as a plain **go**, and failing blocking policy rules force **no go**.
+The system's risk tier and confidence across applicable checks determine whether the gate returns **go**, **conditional go** or **no go**. A measured fairness failure never passes as a plain **go**, and failing blocking policy rules force **no go**.
 
 ## Decision
 
-A person approves or rejects a release request. The gate informs the decision; it never makes it. A rejection makes the verdict **no go** until a reviewer approves a new request, and approval is refused while critical findings are open.
+A person approves or rejects a release request. **Evidence ready** and **Awaiting reviewer** mean the evidence reached Go and the release still needs a decision. A rejection makes the verdict **no go** until a reviewer approves a new request, and approval is refused while critical findings are open.

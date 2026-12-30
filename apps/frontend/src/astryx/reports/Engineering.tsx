@@ -1,17 +1,9 @@
 import Link from 'next/link'
 import { evidenceRecordHref } from '@/lib/assurance/evidenceLinks'
 import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
-import { cellReadiness } from './geometry'
+import { gateCheckLabel, gateReadiness, releaseReview } from '@/lib/assurance/releaseReadiness'
 import type { Engineering, GateSystem } from './types'
 import { Card, Empty, Hero, Pill, shortHash, when, word } from './parts'
-
-const verdict = (v: string | null): ['ok' | 'cond' | 'fail' | 'none', string] => {
-  if (!v) return ['none', 'No verdict']
-  if (/no_?go|block/i.test(v)) return ['fail', word(v)]
-  if (/condition/i.test(v)) return ['cond', word(v)]
-  if (/go|pass|approv/i.test(v)) return ['ok', word(v)]
-  return ['none', word(v)]
-}
 
 export function GateCard({ systems, framework, outOfScope }: { systems: GateSystem[]; framework: string | null; outOfScope: number }) {
   const cols: { key: string; label: string }[] = []
@@ -20,36 +12,47 @@ export function GateCard({ systems, framework, outOfScope }: { systems: GateSyst
     ? `Systems in scope for ${framework}, against every check the release gate runs.${outOfScope ? ` ${outOfScope} registered ${outOfScope === 1 ? 'system is' : 'systems are'} outside its scope and not listed.` : ''}`
     : 'Every system against every check the release gate runs.'
   return (
-    <Card span={8} title="Release gate checks" sub={sub}>
+    <Card span={8} title="Release gate checks" sub={`${sub} The gate assesses evidence. A reviewer decides whether to approve release.`}>
       {systems.length === 0 ? (
         <Empty title={framework ? 'No system in scope' : 'No systems yet'} text={framework ? `No registered system is in scope for ${framework}.` : 'Register a system to see its release gate checks.'} />
       ) : (
         <div className="rp-scroll">
-          <table className="rp-heat">
+          <table className="rp-heat rp-gates">
             <thead>
               <tr>
-                <th className="rl" />
-                {cols.map((c) => <th key={c.key}>{c.label}</th>)}
-                <th>Verdict</th>
+                <th scope="col" className="rl">System</th>
+                <th scope="col">Gate and review</th>
+                {cols.map((c) => <th key={c.key} scope="col">{c.label}</th>)}
               </tr>
             </thead>
             <tbody>
-              {systems.map((s) => {
-                const [tone, text] = verdict(s.verdict)
-                return (
-                  <tr key={s.id}>
-                    <td className="rl">{s.name}</td>
-                    {cols.map((c) => {
-                      const k = s.checks.find((x) => x.key === c.key)
-                      if (!k) return <td key={c.key} className="c na" title="Not part of this system's gate" />
-                      const t = k.fails || k.stale ? 'attention' : cellReadiness(k.state)
-                      const say = k.fails ? 'Fails' : k.stale ? 'Out of date' : word(k.state)
-                      return <td key={c.key} className={`c t-${t}`} title={`${c.label} on ${s.name}: ${say}`} aria-label={`${c.label} on ${s.name}: ${say}`} />
-                    })}
-                    <td className="c v"><Pill tone={tone}>{text}</Pill></td>
-                  </tr>
-                )
-              })}
+              {systems.map((s) => (
+                <tr key={s.id}>
+                  <th className="rl" scope="row"><Link href={`/systems/${encodeURIComponent(s.id)}`}>{s.name}</Link></th>
+                  <td className="rp-gate-decision">
+                    <Pill tone={s.verdict === 'go' ? 'ok' : s.verdict === 'no_go' ? 'fail' : s.verdict === 'conditional_go' ? 'cond' : 'none'}>
+                      {gateReadiness(s)}
+                    </Pill>
+                    <div>{releaseReview(s)}</div>
+                  </td>
+                  {cols.map((c) => {
+                    const check = s.checks.find((x) => x.key === c.key)
+                    if (!check) return <td key={c.key} data-label={c.label} aria-label="Not applicable">—</td>
+                    // A newer passing run may coexist with an earlier failure. Link only the records behind this result.
+                    const ids = check.fails ? check.failureEvidenceIds ?? [] : check.evidenceId ? [check.evidenceId] : []
+                    const label = gateCheckLabel(check)
+                    return (
+                      <td key={c.key} data-label={c.label} className={check.fails || check.stale ? 'rp-gate-alert' : undefined}>
+                        {ids.length === 0 ? label : ids.map((id, i) => (
+                          <Link key={id} href={evidenceRecordHref(s.id, id)}>
+                            {ids.length === 1 ? label : `${label} ${i + 1}`}
+                          </Link>
+                        ))}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

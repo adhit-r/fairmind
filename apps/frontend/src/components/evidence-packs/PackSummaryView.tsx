@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import '@/app/(dashboard)/reports/system/system-assurance.css'
 import { ReportReview } from '@/app/(dashboard)/reports/system/ReportReview'
+import { gateCheckLabel, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import type { PackEvidence, PackManifest, PackOrganisation, PackRisk, PackSystemEntry, PackViolationRemediation } from '@/lib/api/hooks/useEvidencePacks'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -218,6 +219,7 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
         <Stat label="Release gate">
           <span className={`font-semibold ${verdict ? VERDICT_TONE[verdict] : ''}`}>{verdict ? VERDICT_LABEL[verdict] : 'No verdict'}</span>
           {entry.gate.confidence != null && <span className="ml-2 text-[var(--fm-ink2)]">{entry.gate.confidence.toFixed(2)}</span>}
+          <div className="mt-1">{releaseSummary(entry.gate)}</div>
           {entry.gate.reasons?.length > 0 && (
             <ul className="mt-1 list-disc pl-4 text-xs text-[var(--fm-ink2)]">
               {entry.gate.reasons.map((r) => <li key={r}>{r}</li>)}
@@ -228,6 +230,14 @@ function SystemCard({ entry }: { entry: PackSystemEntry }) {
         <Stat label="Decision seals"><span className={seal.tone}>{seal.text}</span></Stat>
         <Stat label="Chain head"><span className="break-all font-mono text-xs">{entry.chainHead.slice(0, 16)}</span></Stat>
       </div>
+      {entry.gate.checks?.length > 0 && (
+        <div className="mt-4">
+          <h3 className={LABEL}>Release checks when the pack was built</h3>
+          <ul className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+            {entry.gate.checks.map((check) => <li key={check.key}>{check.label} · {gateCheckLabel(check)}</li>)}
+          </ul>
+        </div>
+      )}
       {entry.clauseMap.frameworks.length > 0 && (
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-left text-sm">

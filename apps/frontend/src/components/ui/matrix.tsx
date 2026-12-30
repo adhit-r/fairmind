@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { Fragment, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useGridFocus } from '@astryxdesign/core/hooks'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { isMeasurement } from '@/lib/assurance/releaseReadiness'
 import type { GateCheck } from '@/lib/api/hooks/useSystemFile'
 import { cn } from '@/lib/utils'
 
@@ -94,7 +95,7 @@ export const showGroupRows = (groups: MatrixGroup[]) => groups.filter((g) => g.r
 /** One release check as a cell; the same mapping as the backend's clause_map_service.cell_state. */
 export function checkCell(check: Pick<GateCheck, 'state' | 'evidenceClass' | 'stale' | 'fails'> & { detail?: GateCheck['detail'] }): CellState {
   const cls = check.evidenceClass
-  const measured = cls === 'measured' || cls === 'tool_estimated'
+  const measured = isMeasurement(cls) || cls === 'tool_estimated'
   if (check.fails || (measured && check.detail?.all_checks_pass === false)) return 'fails'
   if (check.stale) return 'stale'
   if (check.state === 'open') return 'open'
@@ -102,7 +103,7 @@ export function checkCell(check: Pick<GateCheck, 'state' | 'evidenceClass' | 'st
   if (cls === undefined) return check.state
   if (cls === 'manual') return 'attested'
   if (cls === 'tool_estimated') return 'estimated'
-  if (check.state === 'proven' && cls === 'measured') return 'proven'
+  if (check.state === 'proven' && isMeasurement(cls)) return 'proven'
   return 'estimated'
 }
 
