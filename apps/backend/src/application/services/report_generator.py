@@ -527,6 +527,41 @@ class ReportGenerator:
 
 # ─── Stored snapshot export ─────────────────────────────────────────────────
 
+def _gate_readiness(gate: dict) -> str:
+    if gate.get("retired"):
+        return "Retired - release blocked"
+    return {"go": "Evidence ready", "conditional_go": "Conditions apply", "no_go": "Release blocked"}.get(
+        gate.get("verdict"), "No verdict recorded"
+    )
+
+
+def _gate_review(gate: dict) -> str:
+    status = gate.get("approvalStatus")
+    if gate.get("retired"):
+        return "Historical approval" if status == "approved" else "Review closed"
+    return {
+        "pending": "Awaiting reviewer", "approved": "Approval recorded",
+        "rejected": "Request rejected", "not_requested": "Approval not requested",
+    }.get(status, "Approval status unavailable")
+
+
+def _gate_check_label(check: dict) -> str:
+    if check.get("fails"):
+        return "Fails"
+    if check.get("stale"):
+        return "Out of date"
+    if check.get("state") == "open":
+        return "Open"
+    source = check.get("evidenceClass")
+    if source == "manual":
+        return "Attested"
+    if source == "tool_estimated":
+        return "Tool estimate"
+    if source in ("measured", "measured_live", "computed_from_upload"):
+        return "Measured" if check.get("state") == "proven" else "Measured (limited confidence)"
+    return "Source unavailable"
+
+
 def _snapshot_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
     """Lay a stored audit-report snapshot out as (heading, header_row | None, rows) sections."""
     data = report.get("data") or {}
@@ -548,7 +583,12 @@ def _snapshot_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]
             ("Risk tier", s(system.get("riskTier"))),
             ("Lifecycle stage", s(system.get("lifecycleStage"))),
         ]),
-        ("Gate", None, [("Verdict", s(gate.get("verdict")))] + [("Reason", s(r)) for r in gate.get("reasons") or []]),
+        ("Gate", None, [
+            ("Verdict", s(gate.get("verdict"))), ("Readiness", _gate_readiness(gate)),
+            ("Release review", _gate_review(gate)),
+            *[(c.get("label") or c.get("key") or "Check", _gate_check_label(c)) for c in gate.get("checks") or []],
+            *[("Reason", s(r)) for r in gate.get("reasons") or []],
+        ]),
     ]
     tables = (
         ("Risks", ("Title", "Severity", "Status"), "risks", ("title", "severity", "status")),
@@ -619,7 +659,9 @@ def _role_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
         out.append(("Agents and people, last 30 days", None, [("Agent steps", s(o["agentSteps"])), ("Decisions by people", s(o["decisions"])),
                     ("Median wait at a gate (hours)", s(wait)), ("Approved without a named person", s(o["approvedWithoutPerson"]))]))
     if (d := m.get("decisions")) is not None:
-        out.append(("Waiting for a decision", ("System", "Requested by", "Days waiting"), [(x["systemName"], s(x["requestedBy"]), s(x["waitingDays"])) for x in d]))
+        out.append(("Waiting for a decision", ("System", "Readiness", "Release review", "Requested by", "Days waiting"), [
+            (x["systemName"], _gate_readiness(x), _gate_review(x), s(x["requestedBy"]), s(x["waitingDays"])) for x in d
+        ]))
     if c := m.get("crosswalk"):
         out.append(("Coverage through the clause map", ("Framework", "Followed", "Covered"), [(x["name"], "Yes" if x["followed"] else "No", f"{x['coverage']}%") for x in c["frameworks"]]))
     if t := m.get("tasks"):
@@ -629,12 +671,11 @@ def _role_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
         names = [x["name"] for x in gr["systems"]]
         out.append(("Where systems fall short", ("Requirement", *names), [(f"{x['control']} {x['title']}", *[_CELL_WORDS.get(c, c) for c in x["cells"]]) for x in gr["requirements"]]))
     if (sy := m.get("systems")) is not None:
-        def check_name(c):
-            state = "failing" if c["fails"] else "out of date" if c.get("stale") else c["state"]
-            return f"{c['label']}: {state}"
-
-        out.append(("Release gate", ("System", "Verdict", "Checks"),
-                    [(x["name"], s(x["verdict"]), "; ".join(map(check_name, x["checks"]))) for x in sy]))
+        out.append(("Release gate", ("System", "Verdict", "Readiness", "Release review", "Checks"), [
+            (x["name"], s(x["verdict"]), _gate_readiness(x), _gate_review(x),
+             "; ".join(f"{c['label']}: {_gate_check_label(c)}" for c in x["checks"]))
+            for x in sy
+        ]))
     if e := m.get("engineering"):
         out.append(("Agent tools", ("System", "Tool", "Policy", "A person approves"), [(x["systemName"], x["tool"], s(x["policy"]), "Yes" if x["gated"] else "No") for x in e["toolExposure"]]))
         # Older seals did not record monitoring. Never infer it from a series of fairness tests.
@@ -792,6 +833,7 @@ def generate_snapshot_pdf(report: Dict[str, Any], content_hash: str) -> bytes:
             story += [Spacer(1, 8), Paragraph(escape(f"{label}: " + ", ".join(f"{v} {n}" for v, _, n in parts)), styles["BodyText"]), _bar_drawing(parts)]
     # Long evidence IDs otherwise squeeze the comparison and the system name to a few characters.
     widths = {
+        "Release gate": ["18%", "13%", "18%", "18%", "33%"],
         "Monitoring drift": ["16%", "18%", "30%", "18%", "18%"],
         "Fairness test history": ["18%", "20%", "16%", "10%", "12%", "24%"],
     }

@@ -136,6 +136,19 @@ def _host(url: str) -> Optional[str]:
     return urlparse(url or "").hostname
 
 
+# What a finding tells its reader to do, by whether a passing run can close it.
+RESOLVED_BY_PASS = "Fix what the run found, then run the evaluation again; a passing run resolves this finding."
+REVIEWED_BY_PERSON = ("Fix what the run found, then run the evaluation again. A pass that rests on your model's reading alone is "
+                      "recorded on this finding as a retest; a person reviews it and closes the finding.")
+RULE_PASS_RESOLVES = " A pass by the check's own rule resolves it."  # added only where such a pass exists
+
+
+def _model_decides(engine) -> bool:
+    """Whether a pass of this engine can rest on the organisation's model alone: no rule of its own passes it (system prompt
+    clauses, tool scope). That model reads the text under test, which is untrusted, so such a pass is for a person to confirm."""
+    return bool(engine.judge or engine.file_judge) and not engine.live and engine.judge_fallback != "optional"
+
+
 def _judge_json(conn, shares: Optional[bool]) -> Dict[str, Any]:
     """Who judged a run; sharesProviderWithSystem is None when the system under test's provider is unknown."""
     return {"provider": conn.provider.id, "model": conn.model, "sharesProviderWithSystem": shares}
@@ -187,7 +200,7 @@ def _run_json(row, full: bool) -> Dict[str, Any]:
         out.update({"judge": content["judge"], "target": content.get("target")})
     # runs stored before provenance classes carry none
     out.update({"provenance": content.get("provenance"), "thresholdLoosened": content.get("thresholdLoosened"), "partialRead": bool(content.get("partialRead")),
-                "reviewOf": content.get("reviewOf")})
+                "modelDecided": bool(content.get("modelDecided")), "reviewOf": content.get("reviewOf")})
     if full:
         out.update({"params": content.get("params", {}), "detail": content.get("detail", []), "detailTotal": content.get("detailTotal", 0),
                     "inputs": content.get("inputs"), "engine": content.get("engine"), "probes": content.get("probes"), "review": content.get("review")})
@@ -422,6 +435,8 @@ async def create_run(
     judged = bool(judge and judge.calls)
     outcome = {
         **outcome, "params": params, "files": names, "source": source, **({"partialRead": True} if partial else {}),
+        # the organisation's model alone turned this run into a pass: it is recorded on an open finding, and a person closes it
+        **({"modelDecided": True} if judged and outcome["status"] == "passed" and _model_decides(engine) else {}),
         **_record(engine, evaluation_id, "platform" if reads_platform else "file", files, params),
         # a connection is read live from the platform; an export, an upload or records FairMind holds are computed from the file
         "provenance": {"class": "measured_live" if source == "connection" else "computed_from_upload", "modelJudged": judged},
@@ -488,7 +503,8 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
     proves = outcome["status"] == "passed" and not outcome.get("thresholdLoosened") and not outcome.get("partialRead")
     if proves:  # proposes the ISO 42001 clauses this evaluation tests directly, for a reviewer to accept
         GovernanceAssuranceService(db).map_catalogue_run(org_id, system_id, run_pk, evidence_id, evaluation_id)
-    # A failed run opens one finding for this evaluation on this system; a passing run resolves it.
+    # A failed run opens one finding for this evaluation on this system; a passing run resolves it, unless the organisation's
+    # model alone decided the pass: that run is recorded on the finding as a retest, and a person closes it.
     source = "fairmind.eval_engines"
     open_findings = db.scalars(
         select(GovernanceRisk).where(
@@ -498,6 +514,11 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
         ).with_for_update()
     ).all()
     matched = False
+    engine = REGISTRY.get(evaluation_id)
+    by_model = engine is not None and _model_decides(engine)
+    # What the finding tells its reader. A file run that takes no model (tool scope's) passes by the check's own rule, and that
+    # pass resolves; no rule passes the prompt clauses, so their finding does not promise one.
+    told = RESOLVED_BY_PASS if not by_model else REVIEWED_BY_PERSON + (RULE_PASS_RESOLVES if engine.run and not engine.file_judge else "")
     for risk in open_findings:
         metadata = _load_json_value(risk.metadata_json, {})
         if not isinstance(metadata, dict) or metadata.get("evaluationId") != evaluation_id:
@@ -516,9 +537,11 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
         if risk.status == RISK_ACCEPTANCE_PENDING:
             risk.status = "open"
             metadata.pop("pendingAcceptance", None)
-        if proves:
+        if proves and not outcome.get("modelDecided"):
             risk.status = "resolved"
             metadata["resolution"] = {"method": "retest", "evidenceId": evidence_id, "at": now}
+        elif by_model and risk.mitigation == RESOLVED_BY_PASS:  # opened before such a pass stopped closing its finding
+            risk.mitigation = told
         risk.metadata_json = json.dumps(metadata)
         risk.updated_at = now
     if not matched and outcome["status"] == "failed":
@@ -535,7 +558,7 @@ def _stage_run(db: Session, org_id: str, user_id: str, system_id: str, evaluatio
                 "id": str(uuid.uuid4()),
                 "title": f"{evaluation_id} {EVALUATIONS[evaluation_id].name} failed",
                 "description": outcome.get("summary") or "The evaluation run failed.",
-                "mitigation": "Fix what the run found, then run the evaluation again; a passing run resolves this finding.",
+                "mitigation": told,
                 "score": _risk_score("high", "likely"),
                 "categories": json.dumps(["evaluation"]),
                 "metadata": json.dumps({"evaluationId": evaluation_id, "evidenceId": evidence_id}),

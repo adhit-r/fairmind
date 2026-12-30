@@ -14,7 +14,7 @@ description: Turn a finding into owned work and preserve the evidence from the f
 ## Record a new measurement
 
 1. Under **Retest**, choose **Prepare a retest** if the finding has a supported source check.
-2. Use the revised data or system. Keep the method and threshold consistent where possible. A pass using a threshold looser than the catalogue default leaves the finding open, even if the original run used that threshold. A partial read of live runs also leaves it open.
+2. Use the revised data or system. Keep the method and threshold consistent where possible. A pass using a threshold looser than the catalogue default leaves the finding open, even if the original run used that threshold. A partial read of live runs also leaves it open, and so does a pass of System prompt safety instructions or Tool least privilege that rests on your model's reading alone: that finding stays open for a person to close.
 3. Open the new result and return to the finding. Check **View original failed run**, **View recorded retest** and any earlier retests. A qualifying pass resolves the finding and links the passing evidence.
 4. Update the task status. On an open finding, completing the last linked task can resolve it even without a passing retest. **How this finding closed** tells you which action settled it.
 

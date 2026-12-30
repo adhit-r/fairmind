@@ -7,7 +7,7 @@ import { HASH_PANEL, STEP_LINK, arithmetic, attestationNote, bandRange, bestOpti
 const step = (check: GatePathStep['check'], action: GatePathStep['action'], evidenceClass: GatePathStep['evidenceClass'], counts: number, gain: number): GatePathStep => ({ check, action, evidenceClass, counts, gain, note: null })
 
 const CHECKS: ReleaseGate['checks'] = [
-  { key: 'fairness', label: 'Fairness measured', state: 'proven', confidence: 0.95, evidenceId: 'e1', detail: null },
+  { key: 'fairness', label: 'Fairness measured', state: 'proven', evidenceClass: 'measured', confidence: 0.95, evidenceId: 'e1', detail: null },
   { key: 'data_governance', label: 'Data governance', state: 'open', confidence: 0, evidenceId: null, detail: null },
   { key: 'human_oversight', label: 'Human oversight', state: 'open', confidence: 0, evidenceId: null, detail: null },
   { key: 'monitoring', label: 'Monitoring', state: 'open', confidence: 0, evidenceId: null, detail: null },
@@ -56,8 +56,8 @@ const medium: ReleaseGate = {
 }
 
 test('the arithmetic line reads the tier and counts the gate returned', () => {
-  assert.equal(arithmetic(medium), 'Medium tier. Confidence 0.19 is the average of five checks, each worth up to 0.20: 1 proven, 0 attested, 4 open.')
-  assert.equal(arithmetic({ ...medium, explain: undefined }), 'Confidence 0.19: 1 proven, 0 attested, 4 open.')
+  assert.equal(arithmetic(medium), 'Medium tier. Confidence 0.19 is the average of five checks, each worth up to 0.20: 1 measured · 4 open.')
+  assert.equal(arithmetic({ ...medium, explain: undefined }), 'Confidence 0.19: 1 measured · 4 open.')
 })
 
 test('matrix cells read as confidence ranges', () => {

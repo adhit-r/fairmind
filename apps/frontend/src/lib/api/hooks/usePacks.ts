@@ -671,6 +671,8 @@ export interface EngineRun {
   thresholdLoosened?: Array<{ param: string; value: number; catalogue: number | null }> | null
   /** A zero-tolerance check that read only part of the week's live runs: a pass proves nothing. */
   partialRead?: boolean
+  /** A pass that rests on the organisation's model alone (system prompt clauses, tool scope): it does not close an open finding. */
+  modelDecided?: boolean
   /** Flagged items a person must review before the run can pass (EV-DAT-02, EV-DAT-07, EV-DEV-03). */
   review?: {
     items: Array<{ item: string; label: string }>

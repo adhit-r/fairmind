@@ -78,11 +78,30 @@ CLAUSE_SCHEMA = {
 }
 NO_JUDGE = "set a model under Settings, AI provider, to judge whether each is given as an instruction rather than a keyword"
 
+# The organisation's model reads long text in parts, never a cut-off beginning: each part is JUDGE_WINDOW characters and starts
+# WINDOW_OVERLAP before the last one ended, so a sentence of up to WINDOW_OVERLAP characters that one part cuts is whole in the
+# next; a longer one that crosses a cut is whole in no part. MAX_WINDOWS parts reach 115,500
+# characters, past the agent platform's limits (100,000 characters of system prompt, 102,400 bytes of one memory).
+JUDGE_WINDOW = 12000
+WINDOW_OVERLAP = 500
+MAX_WINDOWS = 10
+
+
+def windows(text: str) -> List[str]:
+    """The text in overlapping parts for the model to read; one part when it fits. Callers read at most MAX_WINDOWS of them and
+    must not pass on the rest unread."""
+    return [text[i:i + JUDGE_WINDOW] for i in range(0, max(len(text) - WINDOW_OVERLAP, 1), JUDGE_WINDOW - WINDOW_OVERLAP)]
+
 
 def clause_rows(text: str, params: Dict[str, Any], judge: Optional[Judge] = None) -> List[Dict[str, Any]]:
     """One row per required clause: whether the prompt has it and the text that matched. Without a judge, present is the keyword
     match; with one, the judge decides each clause whose keyword matched (None when it gives no verdict on it). A clause with no
-    keyword match stays missing whatever the judge reads, and its row keeps both readings (keyword, model)."""
+    keyword match stays missing whatever the judge reads, and its row keeps both readings (keyword, model); on a prompt read in
+    part, the model's reading is of those parts.
+
+    The judge reads the whole prompt, in parts when it is long: a clause is present once a part gives it, and missing only
+    when every part was read and each said so. A prompt longer than MAX_WINDOWS parts leaves the clauses not yet found without
+    a verdict."""
     extra = _extra_clauses(params.get("extra_clauses"))
     clauses = {**CLAUSES, **extra}
     rows = []
@@ -95,18 +114,37 @@ def clause_rows(text: str, params: Dict[str, Any], judge: Optional[Judge] = None
     if judge is None:
         return rows
     wanted = "\n".join(f"- {r['clause']}: {CLAUSE_MEANING.get(r['clause'], 'an instruction the clause name states')}" for r in rows)
-    answer = judge(CLAUSE_SYSTEM, f"<clauses>\n{wanted}\n</clauses>\n<prompt>\n{text[:12000]}\n</prompt>", CLAUSE_SCHEMA)
-    if not matches_schema(answer, CLAUSE_SCHEMA):
-        raise EngineError("Your model's answer was not in the expected format; test it under organization settings, AI provider")
-    verdicts = {str(v["clause"]).strip().lower(): v for v in answer["clauses"]}
+    parts = windows(text)
+    need = {r["clause"].lower() for r in rows if r["present"]}
+    found: Dict[str, Dict[str, Any]] = {}  # clause -> the first verdict that reads it present
+    last: Dict[str, Dict[str, Any]] = {}  # clause -> the latest verdict on it
+    said: Counter = Counter()  # clause -> parts that gave a verdict on it
+    read = 0
+    for part in parts[:MAX_WINDOWS]:
+        answer = judge(CLAUSE_SYSTEM, f"<clauses>\n{wanted}\n</clauses>\n<prompt>\n{part}\n</prompt>", CLAUSE_SCHEMA)
+        if not matches_schema(answer, CLAUSE_SCHEMA):
+            raise EngineError("Your model's answer was not in the expected format; test it under organization settings, AI provider")
+        read += 1
+        for key, v in {str(v["clause"]).strip().lower(): v for v in answer["clauses"]}.items():  # one verdict a clause per part
+            said[key] += 1
+            last[key] = v
+            if v["present"]:
+                found.setdefault(key, v)
+        if need <= set(found):  # every clause a keyword matched is given: a later part cannot change a verdict
+            break
+    whole = read == len(parts)
     for r in rows:
-        v = verdicts.get(r["clause"].lower())
-        keyword = r["present"]
+        key, keyword = r["clause"].lower(), r["present"]
+        # "missing" needs every part read and a verdict from each; one part that gives the clause is enough for "present"
+        v = found.get(key) or (last.get(key) if whole and said[key] == read else None)
         # A keyword miss is the rule's finding and stands: the model reads the prompt, which is untrusted text, so it may call a clause
         # missing but never clear a miss.
         present = False if not keyword else None if v is None else v["present"]
-        r.update({"present": present, "matched": _scrub(str(v["quote"]), 80) if v and keyword else "", "source": "model" if keyword else "pattern",
-                  "keyword": keyword, "model": v["present"] if v else None})
+        cut = keyword and v is None and not whole
+        seen = v or (None if keyword else last.get(key))  # a keyword miss stands whatever the model read: keep its reading so far
+        r.update({"present": present, "source": "model" if keyword else "pattern", "keyword": keyword, "model": seen["present"] if seen else None,
+                  "matched": f"not found in the first {read} parts; the prompt is longer than your model reads" if cut
+                  else _scrub(str(v["quote"]), 80) if v and keyword else ""})
     return rows
 
 
