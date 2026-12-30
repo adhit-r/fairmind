@@ -3,9 +3,18 @@ import { useOrg } from '@/context/OrgContext'
 import { apiClient } from '@/lib/api/api-client'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { withOrg } from '@/lib/api/hooks/usePacks'
-import type { Briefing, Role, SealedReport } from './types'
+import type { Briefing, ReportModel, Role, SealedReport } from './types'
 
-export type Scope = { role: Role; system_id?: string; framework?: string; expected_gate_revision?: string }
+type Scope = { role: Role; system_id?: string; framework?: string; expected_gate_revision?: string }
+
+export function reportScope(model: ReportModel): Scope {
+  return {
+    role: model.role,
+    expected_gate_revision: model.gateRevision,
+    ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}),
+    ...(model.framework.key ? { framework: model.framework.key } : {}),
+  }
+}
 export type Format = 'PDF' | 'DOCX' | 'CSV'
 
 const reason = (status: number | undefined, text: string | undefined, fallback: string) =>

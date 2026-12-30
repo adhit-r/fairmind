@@ -1,6 +1,6 @@
 'use client'
 
-import { gateCheckSummary, gateReadiness } from '@/lib/assurance/releaseReadiness'
+import { gateCheckSummary, gateReadiness, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import { pollWhileVisible } from '@/lib/poll'
 import './board.css'
 import Link from 'next/link'
@@ -293,10 +293,11 @@ function EstateBoard() {
         <section className="fm-card fm-board-act" aria-labelledby="bd-needs">
           <Heading level={2} id="bd-needs">{pending.length === 1 ? `${pending[0].system.name} is waiting for a release decision` : `${pending.length} systems are waiting for a release decision`}</Heading>
           {pending.some((r) => noEvidence(r.gate)) && <p>Some release requests have no check evidence yet. Run a first evaluation before deciding.</p>}
-          <ul>{pending.map(({ system, requestId }) => <li key={system.id}>
+          <ul>{pending.map(({ system, requestId, gate }) => <li key={system.id}>
             {requestId
               ? <Link href={reviewHref({ systemId: system.id, requestId }, 'home')}>Review release for {system.name}</Link>
               : <p>{system.name}{!checkingRequests && ' · Could not verify a single pending request.'}</p>}
+            <span> · {releaseSummary(gate)}</span>
           </li>)}</ul>
           {pending.some(row => !row.requestId) && retryRequests}
           {others !== undefined && others > 0 && <Link href="/needs-you">{others} more {others === 1 ? 'item needs' : 'items need'} review</Link>}

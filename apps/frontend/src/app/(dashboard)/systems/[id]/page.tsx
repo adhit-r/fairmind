@@ -39,14 +39,14 @@ import { Button as Pill } from '@/components/ui/button'
 import { ApplicabilityForm } from '@/components/workflow/ApplicabilityForm'
 import { ProhibitedScreenPanel } from './ProhibitedScreenPanel'
 import { StoredAnalyses } from '@/components/workflow/StoredAnalyses'
-import { gateCheckSummary, releaseSummary } from '@/lib/assurance/releaseReadiness'
+import { gateCheckLabel, gateCheckSummary, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import { checkCell, classLabel } from '@/components/ui/matrix'
 import { needsSecondReview, shortFrameworkName, tierBasis, useApplicability } from '@/lib/api/hooks/useApplicability'
 import { snapshotNextStep, snapshotStatus } from '@/lib/monitoring'
 import { useAutopilot } from '@/lib/api/hooks/useAutopilot'
 import { isOpenRisk } from '@/lib/api/hooks/useRisks'
 import { useEnvironmentalImpact } from '@/lib/api/hooks/useAIGovernance'
-import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep } from '@/lib/api/hooks/useSystemFile'
+import { systemFileScopeKey, useSystemFile, type AttestableCheck, type GateCheck, type GatePathStep, type ReleaseGate } from '@/lib/api/hooks/useSystemFile'
 import {
   KIND_LABEL, RISK_TONE, SOURCE_LABEL, STAGE_LABEL, systemSource, VERDICT_META, approvalStatusOf, buildTrace, cap, stepWho, when,
 } from '@/astryx/data/system-file'
@@ -153,7 +153,9 @@ function SystemFileBody({ id }: { id: string }) {
   const reasons = file.liveRuns?.evaluations.find((e) => e.evaluationId === 'EV-OVS-04')?.metrics ?? null
   const { system, evidence, remediation, risks, reports, policyGate, fairnessRuns, evaluationRuns, monitoringRuns, monitoringPolicy, seals, clauseMap, loading, error, refresh } = file
   const approval = file.approval?.systemId === id && Array.isArray(file.approval.decisions) ? file.approval : null
-  const gate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
+  const rawGate = file.gate?.systemId && file.gate.systemId !== id ? null : file.gate
+  const status = approvalStatusOf(rawGate, approval) as keyof typeof REQUEST_TONE
+  const gate = rawGate && { ...rawGate, approvalStatus: status }
   const hasBaseline = gate?.monitoringBaselineId === undefined ? fairnessRuns.length > 0 : Boolean(gate.monitoringBaselineId)
   const latestSnapshot = gate?.monitoringSnapshot ?? monitoringRuns[0]
   const drift = latestSnapshot && snapshotStatus(latestSnapshot.driftStatus, latestSnapshot.allChecksPass, latestSnapshot.comparisonStatus)
@@ -252,8 +254,7 @@ function SystemFileBody({ id }: { id: string }) {
   const req = approval?.request
   const pendingId = req?.status === 'pending' ? req.id : null
   const staleLink = Boolean(linkedId && req !== undefined && linkedId !== pendingId)
-  const verified = req !== undefined && !!gateSystemId &&
-    (!gate?.approvalStatus || gate.approvalStatus === (req?.status ?? 'not_requested'))
+  const verified = req !== undefined && !!gateSystemId && status === (req?.status ?? 'not_requested')
   const writable = verified && canDecide && !retired && linkedId !== null && !staleLink
   const reviewId = writable ? pendingId : null
   const panel: Panel | null = reviewId && linkedId === reviewId && !inspecting ? { kind: 'decide', requestId: reviewId } : localPanel
@@ -303,7 +304,6 @@ function SystemFileBody({ id }: { id: string }) {
   const applicability = s.applicability ?? null
   const awaitingSecond = needsSecondReview(applicability)
   const frameworks = (applicability?.frameworks ?? clauseMap?.confirmed ?? []).map((f) => shortFrameworkName(f.name))
-  const status = approvalStatusOf(gate, approval) as keyof typeof REQUEST_TONE
   const verdict = gate ? VERDICT_META[gate.verdict] : null
   const option = gate?.path?.toGo ?? gate?.path?.options?.[0] ?? null
   const override = tierOverride(gate?.explain)
@@ -388,7 +388,7 @@ function SystemFileBody({ id }: { id: string }) {
         </div>
         {gate && (
           <p className="fm-sf-context">
-            <strong>{retired ? 'Retired · Historical checks' : releaseSummary({ ...gate, approvalStatus: status })}</strong>
+            <strong>{retired ? 'Retired · Historical checks' : releaseSummary(gate)}</strong>
             <br />{gateCheckSummary(gate.checks)}
           </p>
         )}
@@ -605,7 +605,7 @@ function SystemFileBody({ id }: { id: string }) {
         <DecidePanel
           key={panel.requestId}
           requestId={panel.requestId}
-          verdict={gate.reviewVerdict ?? gate.verdict}
+          gate={gate}
           blocker={gate.reasons[0]}
           note={[
             gate.reviewVerdict && gate.reviewVerdict !== gate.verdict &&
@@ -842,7 +842,7 @@ function SystemFileBody({ id }: { id: string }) {
               })}
             </VStack>
           ) : gate ? (
-            <Text type="body" color="secondary">{gate.verdict === 'go' ? releaseSummary({ ...gate, approvalStatus: status }) : 'No steps FairMind can record today move the verdict up.'}</Text>
+            <Text type="body" color="secondary">{gate.verdict === 'go' ? releaseSummary(gate) : 'No steps FairMind can record today move the verdict up.'}</Text>
           ) : null}
           {gate?.path && gate.path.approvalBlockers.length > 0 && (
             <VStack gap={1}>
@@ -1041,9 +1041,9 @@ function SystemFileBody({ id }: { id: string }) {
 }
 
 /** Record the release decision: approve or reject with notes. A conditional go needs the conditions in writing. */
-function DecidePanel({ requestId, verdict, blocker, note, onDecide, onCancel }: {
+function DecidePanel({ requestId, gate, blocker, note, onDecide, onCancel }: {
   requestId: string
-  verdict: 'go' | 'conditional_go' | 'no_go'
+  gate: ReleaseGate
   blocker?: string
   note?: string
   onDecide: (decision: 'approved' | 'rejected', notes: string) => Promise<void>
@@ -1052,6 +1052,7 @@ function DecidePanel({ requestId, verdict, blocker, note, onDecide, onCancel }: 
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState<'approved' | 'rejected' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const verdict = gate.reviewVerdict ?? gate.verdict
   const conditional = verdict === 'conditional_go'
   const send = async (d: 'approved' | 'rejected') => {
     setBusy(d)
@@ -1066,6 +1067,14 @@ function DecidePanel({ requestId, verdict, blocker, note, onDecide, onCancel }: 
   return (
     <VStack gap={4}>
       <Text type="supporting" color="secondary">Request {requestId} · {VERDICT_META[verdict].label}</Text>
+      <Text type="body">{releaseSummary(gate)}</Text>
+      {gate.checks.length > 0 && (
+        <MetadataList label={{ width: 140 }}>
+          {gate.checks.map(check => (
+            <MetadataListItem key={check.key} label={check.label}>{gateCheckLabel(check)}</MetadataListItem>
+          ))}
+        </MetadataList>
+      )}
       {error && <Banner status="error" title="Not recorded" description={error} />}
       {verdict === 'no_go' && <Banner status="warning" title="Approval is blocked" description={`${blocker?.replace(/\.$/, '') ?? 'The release gate says no go'}.`} />}
       {note && <Text type="supporting" color="secondary">{note}</Text>}

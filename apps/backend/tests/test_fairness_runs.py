@@ -625,6 +625,12 @@ def test_go_still_awaits_review_in_reports_and_frozen_auditor_packs(attested_rel
     [row] = report["systems"]
     assert (row["id"], row["verdict"], row["approvalStatus"]) == (sid, "go", "pending")
     assert [check["evidenceClass"] for check in row["checks"]] == [c["evidenceClass"] for c in gate["checks"]]
+    assert [c["evidenceId"] for c in row["checks"]] == [c["evidenceId"] for c in gate["checks"]]
+    executive = client.get(f"{api}/reports/overview", params={"role": "executive"}).raise_for_status().json()
+    [decision] = executive["decisions"]
+    assert (decision["id"], decision["systemId"], decision["verdict"], decision["approvalStatus"]) == (req["id"], sid, "go", "pending")
+    exec_draft = {"role": "executive", "expected_gate_revision": executive["gateRevision"]}
+    exec_saved = client.post(f"{api}/reports/snapshots", json=exec_draft).raise_for_status().json()
     assert {p.get("fact"): p.get("value") for p in report["briefing"]["parts"]}["systems.pending"] == "1"
     draft = {"role": "engineering", "narrative": "Pending independent review.", "expected_gate_revision": report["gateRevision"]}
     sealed = client.post(f"{api}/reports/snapshots", json=draft).raise_for_status().json()
@@ -639,7 +645,10 @@ def test_go_still_awaits_review_in_reports_and_frozen_auditor_packs(attested_rel
     assert current["gateRevision"] != report["gateRevision"]
     assert client.post(f"{api}/reports/snapshots", json=draft).status_code == 409
     assert client.post(f"{api}/reports/briefing", json=draft).status_code == 409
-    assert [item["id"] for item in client.get(f"{api}/reports/snapshots").json()] == [sealed["id"]]
+    assert client.post(f"{api}/reports/snapshots", json=exec_draft).status_code == 409
+    assert {item["id"] for item in client.get(f"{api}/reports/snapshots").json()} == {sealed["id"], exec_saved["id"]}
+    exec_csv = client.get(f"/api/v1/reports/snapshots/{exec_saved['id']}/csv").raise_for_status().content.decode("utf-8-sig")
+    assert "Evidence ready" in exec_csv and "Awaiting reviewer" in exec_csv and "Approval recorded" not in exec_csv
     assert client.post(f"{api}/reports/snapshots", json={
         "role": "engineering", "expected_gate_revision": current["gateRevision"],
     }).status_code == 200

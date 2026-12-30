@@ -78,7 +78,7 @@ export type GateSystem = {
   approvalStatus: string | null
   confidence: number | null
   monitoringSnapshot?: MonitoringSnapshot | null
-  checks: { key: string; label: string | null; state: string; evidenceClass?: string | null; fails: boolean; stale: boolean }[]
+  checks: { key: string; label: string | null; state: string; evidenceClass?: string | null; evidenceId?: string | null; failureEvidenceIds?: string[]; fails: boolean; stale: boolean }[]
 }
 
 export type Engineering = {
@@ -129,7 +129,7 @@ export type RiskModel = {
   }[]
 }
 
-export type Decision = { id: string; systemName: string; requestedBy: string | null; waitingDays: number | null }
+export type Decision = { id: string; systemId?: string; verdict?: string | null; approvalStatus?: string; systemName: string; requestedBy: string | null; waitingDays: number | null }
 
 export type BriefingPart = { text: string } | { fact: string; value: string; note: string; tone: '' | 'need' | 'bad' }
 export type Briefing = { source: 'template' | 'model'; parts: BriefingPart[] }

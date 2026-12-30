@@ -91,6 +91,9 @@ test.describe('Ask FairMind board', () => {
     const board = page.getByRole('region', { name: 'Release checks' })
     await expect(board).toBeVisible()
     await expect(board.getByRole('link', { name: 'Grid system A' })).toHaveAttribute('href', '/systems/sys-a')
+    const row = board.getByRole('row').filter({ hasText: 'Grid system B' })
+    await expect(row).toContainText('Release blocked · Approval not requested')
+    await expect(row).toContainText('Tool estimate')
     await expect(board.getByRole('link', { name: 'Grid system B' })).toBeVisible()
     await expect(board.getByRole('button')).toHaveCount(0) // links only: deciding happens on the system's own page
   })

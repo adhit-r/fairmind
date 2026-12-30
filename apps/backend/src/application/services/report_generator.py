@@ -559,7 +559,7 @@ def _gate_check_label(check: dict) -> str:
         return "Tool estimate"
     if source in ("measured", "measured_live", "computed_from_upload"):
         return "Measured" if check.get("state") == "proven" else "Measured (limited confidence)"
-    return "Attested" if check.get("state") == "attested" else "Source unavailable"
+    return "Source unavailable"
 
 
 def _snapshot_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
@@ -659,7 +659,9 @@ def _role_sections(report: Dict[str, Any], content_hash: str) -> List[tuple]:
         out.append(("Agents and people, last 30 days", None, [("Agent steps", s(o["agentSteps"])), ("Decisions by people", s(o["decisions"])),
                     ("Median wait at a gate (hours)", s(wait)), ("Approved without a named person", s(o["approvedWithoutPerson"]))]))
     if (d := m.get("decisions")) is not None:
-        out.append(("Waiting for a decision", ("System", "Requested by", "Days waiting"), [(x["systemName"], s(x["requestedBy"]), s(x["waitingDays"])) for x in d]))
+        out.append(("Waiting for a decision", ("System", "Readiness", "Release review", "Requested by", "Days waiting"), [
+            (x["systemName"], _gate_readiness(x), _gate_review(x), s(x["requestedBy"]), s(x["waitingDays"])) for x in d
+        ]))
     if c := m.get("crosswalk"):
         out.append(("Coverage through the clause map", ("Framework", "Followed", "Covered"), [(x["name"], "Yes" if x["followed"] else "No", f"{x['coverage']}%") for x in c["frameworks"]]))
     if t := m.get("tasks"):

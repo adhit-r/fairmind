@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { Heading } from '@astryxdesign/core/Text'
-import { LIBRARY, briefingText, downloadSealed, useReportCalls, type Format, type Scope } from './api'
+import { LIBRARY, briefingText, downloadSealed, reportScope, useReportCalls, type Format } from './api'
 import type { ReportModel, Role, SealedReport } from './types'
 import { Card, shortHash, when } from './parts'
 
@@ -139,14 +139,7 @@ export function ReportDrawer({
   const approve = async () => {
     setBusy(true)
     setError(null)
-    const body: Scope & { narrative: string } = {
-      role: model.role,
-      expected_gate_revision: model.gateRevision,
-      narrative: withSummary ? text.trim() : '',
-      ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}),
-      ...(model.framework.key ? { framework: model.framework.key } : {}),
-    }
-    const r = await seal(body)
+    const r = await seal({ ...reportScope(model), narrative: withSummary ? text.trim() : '' })
     setBusy(false)
     if (r.stale) setStale(true)
     if (r.error || !r.data) return setError(r.error ?? 'The report was not sealed')
@@ -199,6 +192,9 @@ export function ReportDrawer({
               </div>
             ) : null}
             {error ? <div className="rp-err" role="alert">{error}</div> : null}
+            {stale && text !== briefingText(model.briefing) && (
+              <p className="rp-hint">Copy any edits you want to keep before reloading. Reloading replaces this draft.</p>
+            )}
             <div className="rp-actions">
               <span className="rp-hint">Nothing is sealed until you approve</span>
               {stale ? (

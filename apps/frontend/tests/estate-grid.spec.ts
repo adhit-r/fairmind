@@ -259,6 +259,7 @@ test.describe('Home board', () => {
     ] }))
     await page.goto('/dashboard')
     const pending = page.getByRole('region', { name: '2 systems are waiting for a release decision' })
+    await expect(pending).toContainText('Awaiting reviewer')
     for (const [name, id] of [['Grid system A', 'sys-a'], ['Grid system B', 'sys-b']]) {
       const target = `/systems/${id}?decide=request-${id}&from=home`
       await expect(pending.getByRole('link', { name: `Review release for ${name}` })).toHaveAttribute('href', target)

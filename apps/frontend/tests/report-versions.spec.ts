@@ -244,7 +244,10 @@ test('mobile auditor separates pending, manual and retested violations alongside
 
 test('a standalone pack shows frozen release reviews and keeps missing historical decisions unknown', async ({ page }) => {
   const systems = [
-    { verdict: 'go', approvalStatus: 'pending', checks: [{ key: 'oversight', label: 'Oversight', state: 'attested', evidenceClass: 'manual' }] },
+    { verdict: 'go', approvalStatus: 'pending', checks: [
+      { key: 'oversight', label: 'Oversight', state: 'attested', evidenceClass: 'manual' },
+      { key: 'monitoring', label: 'Monitoring', state: 'attested' },
+    ] },
     { verdict: 'go', checks: [] },
     { verdict: 'no_go', approvalStatus: 'approved', retired: true, checks: [] },
   ].map((gate, i) => ({
@@ -257,7 +260,7 @@ test('a standalone pack shows frozen release reviews and keeps missing historica
   }))
   await page.goto('/verify/review?t=test')
   await page.getByText('Full record', { exact: true }).click()
-  for (const text of ['Evidence ready · Awaiting reviewer', 'Oversight · Attested', 'Evidence ready · Approval status unavailable', 'Retired · Release blocked · Historical approval']) {
+  for (const text of ['Evidence ready · Awaiting reviewer', 'Oversight · Attested', 'Monitoring · Source unavailable', 'Evidence ready · Approval status unavailable', 'Retired · Release blocked · Historical approval']) {
     await expect(page.getByText(text, { exact: true })).toBeVisible()
   }
   await expect(page.getByText(/Approval not requested/)).toHaveCount(0)

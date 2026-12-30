@@ -36,7 +36,7 @@ const executive = {
   proof: { measured: 24, estimated: 6, attested: 21, none: 9, bySystem: [{ systemId: 's1', name: 'Acme loan model', measured: 12, estimated: 3, attested: 9, none: 4 }], byGroup: [] },
   governed: { found: 9, registered: 6, checked: 4, approved: 2, unregistered: [{ name: 'Acme chat tool', kind: 'saas', source: 'okta' }], unregisteredCount: 1 },
   oversight: { days: [{ date: '2026-11-20', agentSteps: 30, decisions: 2 }, { date: '2026-11-21', agentSteps: 12, decisions: 0 }], agentSteps: 42, decisions: 2, medianWaitHours: null, approvedWithoutPerson: 0 },
-  decisions: [{ id: 'd1', systemName: 'Acme loan model', requestedBy: 'Acme Owner', waitingDays: 3 }],
+  decisions: [{ id: 'd1', systemId: 's1', verdict: 'go', approvalStatus: 'pending', systemName: 'Acme loan model', requestedBy: 'Acme Owner', waitingDays: 3 }],
   risk: { risks: [], heat: [], acceptanceWaiting: [] },
 }
 
@@ -120,6 +120,9 @@ test.describe('Reports hub', () => {
   test('executive shows the road to the audit and the briefing chips', async ({ page }) => {
     await page.goto('/reports')
     await expect(page.getByRole('heading', { name: 'Road to the audit' })).toBeVisible({ timeout: 30_000 })
+    const waiting = page.getByRole('region', { name: 'Waiting for a decision' })
+    await expect(waiting).toContainText('Evidence ready · Awaiting reviewer')
+    await expect(waiting.getByRole('link', { name: 'Acme loan model' })).toHaveAttribute('href', '/systems/s1')
     await expect(page.getByText('Run the oversight evaluation')).toBeVisible()
     await expect(page.getByText('Unassigned', { exact: false }).first()).toBeVisible()
     await expect(page.getByText('Written from the record')).toBeVisible()
@@ -173,11 +176,13 @@ test.describe('Reports hub', () => {
   test('a green gate keeps its human decision and the source of each check visible', async ({ page }) => {
     const systems = [
       { ...engineering.systems[0], verdict: 'go', approvalStatus: 'pending', checks: [
-        { key: 'fairness', label: 'Fairness', state: 'proven', evidenceClass: 'measured_live' },
+        { key: 'fairness', label: 'Fairness', state: 'proven', evidenceClass: 'measured_live', evidenceId: 'run-1' },
         { key: 'oversight', label: 'Oversight', state: 'attested', evidenceClass: 'manual' },
         { key: 'environment', label: 'Environment', state: 'proven', evidenceClass: 'tool_estimated' },
       ] },
-      { ...engineering.systems[1], verdict: 'no_go', approvalStatus: 'approved' },
+      { ...engineering.systems[1], verdict: 'no_go', approvalStatus: 'approved', checks: [
+        { ...engineering.systems[1].checks[0], evidenceId: 'later-pass', failureEvidenceIds: ['fail-1', 'fail-2'] },
+      ] },
     ]
     await page.route('**/ai-governance/reports/overview**', route => json(route, { ...engineering, systems }))
     await page.goto('/reports?role=engineering')
@@ -185,12 +190,17 @@ test.describe('Reports hub', () => {
     const pending = table.getByRole('row').filter({ hasText: 'Acme loan model' })
     await expect(pending).toContainText('Evidence ready', { timeout: 30_000 })
     await expect(pending).toContainText('Awaiting reviewer')
+    await expect(pending.getByRole('link', { name: 'Acme loan model' })).toHaveAttribute('href', '/systems/s1')
+    await expect(pending.getByRole('link', { name: 'Measured' })).toHaveAttribute('href', '/evidence?system=s1&evidence=run-1')
     await expect(pending).not.toContainText('Approval recorded')
     for (const text of ['Measured', 'Attested', 'Tool estimate']) await expect(pending.getByText(text, { exact: true })).toBeVisible()
     const blocked = table.getByRole('row').filter({ hasText: 'Acme claims agent' })
     await expect(blocked).toContainText('Release blocked')
     await expect(blocked).toContainText('Approval recorded')
-    await expect(blocked).toContainText('Fails')
+    for (const n of [1, 2]) {
+      await expect(blocked.getByRole('link', { name: `Fails ${n}` })).toHaveAttribute('href', `/evidence?system=s2&evidence=fail-${n}`)
+    }
+    await expect(blocked.locator('a[href*="later-pass"]')).toHaveCount(0)
   })
 
   test('a changed decision requires fresh review before sealing the engineering report', async ({ page }) => {
@@ -215,10 +225,12 @@ test.describe('Reports hub', () => {
     expect(await gate.locator('.rp-scroll').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0)
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     await button('Download report').click()
+    await page.getByLabel('Summary on page one').fill('My earlier summary')
     approved = true
     await button('Approve and seal').click()
     await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Release checks or decisions changed')
     await expect(button('Approve and seal')).toHaveCount(0)
+    await expect(page.getByText(/Copy any edits/)).toBeVisible()
     await button('Reload report').click()
     await expect(gate).toContainText('Approval recorded')
     await button('Download report').click()

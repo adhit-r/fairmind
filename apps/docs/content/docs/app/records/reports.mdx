@@ -25,13 +25,17 @@ The scheduler uses 00:00 UTC each day, each Monday or on the first day of each m
 
 Under **Compliance Automation → Reports**, use the system name and ID to find the right PDF. They reflect the register at the time the report was generated. Older entries may say **System not recorded**. Open the PDF to check which system was assessed. Use **Refresh** to see newly generated reports.
 
+## Check pending releases in Executive
+
+**Waiting for a decision** shows each current request alongside the release gate result. **Release blocked** can appear while a new request is open if a previous rejection still applies. Open the system name to inspect the checks. Only a reviewer can record a decision.
+
 ## Read the release checks in Engineering
 
 Read **Gate and review** together. **Evidence ready** means the gate returned Go. **Awaiting reviewer** means a person still needs to decide. A previous approval can remain on record while the current gate blocks release. Open the system file to see what changed.
 
 ![The Credit decisions example shows Evidence ready and Awaiting reviewer together, with two measured checks and two attestations.](/media/examples/release-readiness.png)
 
-Each check names its source. A measurement comes from a test, a tool estimate comes from a calculation, and an attestation records a statement. Failed or out-of-date checks show that outcome first.
+Open a system name for its file or follow a linked check to inspect the evidence behind it. When several records still cause a failure, each has its own link. A check with no recorded source shows **Source unavailable**. A measurement comes from a test, a tool estimate comes from a calculation, and an attestation records a statement. Failed or out-of-date checks show that outcome first.
 
 **Approve and seal** saves the report. Release decisions happen separately on the system file. If the gate rows change while the report is open, select **Reload report**, review the updated rows and reopen **Download report**. Copy any edits you want to keep before reloading.
 

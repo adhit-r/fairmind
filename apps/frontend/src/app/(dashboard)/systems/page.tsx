@@ -28,7 +28,7 @@ const SHOW = 4
 const COLUMNS = [
   { key: 'found', title: 'Found, not registered' },
   { key: 'registered', title: 'Registered, being checked' },
-  { key: 'approved', title: 'Approval recorded' },
+  { key: 'approved', title: 'Approved without a release block' },
 ] as const
 type Column = (typeof COLUMNS)[number]['key']
 
@@ -79,7 +79,7 @@ function Lanes() {
         const gate = byId.get(s.id)
         const src = systemSource(s.metadata)
         const kind = typeof s.metadata?.asset_kind === 'string' ? (s.metadata.asset_kind as string) : undefined
-        const column: Column = gate?.approvalStatus === 'approved' && gate.verdict !== 'no_go' ? 'approved' : 'registered'
+        const column: Column = gate?.approvalStatus === 'approved' && (gate.verdict === 'go' || gate.verdict === 'conditional_go') ? 'approved' : 'registered'
         return { type: 'system' as const, id: s.id, name: s.name, source: src, kind, system: s, gate, column }
       })
     const found = (Array.isArray(sightings.data) ? sightings.data : [])

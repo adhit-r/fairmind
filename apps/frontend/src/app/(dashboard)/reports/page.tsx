@@ -14,7 +14,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { useSystemContext } from '@/components/workflow/SystemContext'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { useOrgResource } from '@/lib/api/hooks/usePacks'
-import { LIBRARY, useReportCalls, type Format } from '@/astryx/reports/api'
+import { LIBRARY, reportScope, useReportCalls, type Format } from '@/astryx/reports/api'
 import { Briefing } from '@/astryx/reports/Briefing'
 import { CrosswalkCard, GridCard, TasksCard } from '@/astryx/reports/Compliance'
 import { FairnessHistoryCard, FixesCard, GateCard, MonitoringCard, ToolsCard } from '@/astryx/reports/Engineering'
@@ -122,7 +122,7 @@ function ReportsHub() {
   useEffect(() => {
     if (!model) return
     let live = true
-    void reword({ role: model.role, expected_gate_revision: model.gateRevision, ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}), ...(model.framework.key ? { framework: model.framework.key } : {}) }).then((b) => {
+    void reword(reportScope(model)).then((b) => {
       if (live && b && b.source === 'model') setReworded({ key, briefing: b })
     })
     return () => {

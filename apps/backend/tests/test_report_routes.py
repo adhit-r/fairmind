@@ -195,11 +195,12 @@ def test_legacy_report_never_infers_a_decision_or_measurement_from_a_passing_gat
     from src.application.services.report_generator import generate_snapshot_csv
 
     report = {"id": "earlier", "reportType": "governance", "data": {"gate": {
-        "verdict": "go", "checks": [{"label": "Oversight", "state": "proven"}],
+        "verdict": "go", "checks": [{"label": "Oversight", "state": "proven"}, {"label": "Monitoring", "state": "attested"}],
     }}}
     body = generate_snapshot_csv(report, "historical").decode("utf-8-sig")
     assert "Evidence ready" in body and "Approval status unavailable" in body
-    assert "Source unavailable" in body and "Approval recorded" not in body and "Measured" not in body
+    assert body.count("Source unavailable") == 2 and "Attested" not in body
+    assert "Approval recorded" not in body and "Measured" not in body
 
 
 def test_every_format_of_a_sealed_report_comes_from_the_same_snapshot():

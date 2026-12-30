@@ -16,6 +16,7 @@ import logging
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote, urlencode
@@ -3836,7 +3837,7 @@ def _role_report_model(db: Session, http: Request, current_user: TokenData, role
 
     if system_id:
         _require_system_access(db, system_id, current_user)
-    sources = Sources(gate_payload=_gate_payload, verify_run_chain=_verify_chain)
+    sources = Sources(gate_payload=partial(_gate_payload, for_report=True), verify_run_chain=_verify_chain)
     return build_overview(db, _caller_org(http), role, sources, system_id or None, framework or None)
 
 

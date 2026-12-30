@@ -38,7 +38,7 @@ export function gateCheckLabel(check: Check) {
   if (check.evidenceClass === 'manual') return 'Attested'
   if (check.evidenceClass === 'tool_estimated') return 'Tool estimate'
   if (isMeasurement(check.evidenceClass)) return check.state === 'proven' ? 'Measured' : 'Measured (limited confidence)'
-  return check.state === 'attested' ? 'Attested' : 'Source unavailable'
+  return 'Source unavailable'
 }
 
 export function gateCheckSummary(checks: Check[]) {

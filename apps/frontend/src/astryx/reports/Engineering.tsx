@@ -28,7 +28,7 @@ export function GateCard({ systems, framework, outOfScope }: { systems: GateSyst
             <tbody>
               {systems.map((s) => (
                 <tr key={s.id}>
-                  <th className="rl" scope="row">{s.name}</th>
+                  <th className="rl" scope="row"><Link href={`/systems/${encodeURIComponent(s.id)}`}>{s.name}</Link></th>
                   <td className="rp-gate-decision">
                     <Pill tone={s.verdict === 'go' ? 'ok' : s.verdict === 'no_go' ? 'fail' : s.verdict === 'conditional_go' ? 'cond' : 'none'}>
                       {gateReadiness(s)}
@@ -38,9 +38,16 @@ export function GateCard({ systems, framework, outOfScope }: { systems: GateSyst
                   {cols.map((c) => {
                     const check = s.checks.find((x) => x.key === c.key)
                     if (!check) return <td key={c.key} data-label={c.label} aria-label="Not applicable">—</td>
+                    // A newer passing run may coexist with an earlier failure. Link only the records behind this result.
+                    const ids = check.fails ? check.failureEvidenceIds ?? [] : check.evidenceId ? [check.evidenceId] : []
+                    const label = gateCheckLabel(check)
                     return (
                       <td key={c.key} data-label={c.label} className={check.fails || check.stale ? 'rp-gate-alert' : undefined}>
-                        {gateCheckLabel(check)}
+                        {ids.length === 0 ? label : ids.map((id, i) => (
+                          <Link key={id} href={evidenceRecordHref(s.id, id)}>
+                            {ids.length === 1 ? label : `${label} ${i + 1}`}
+                          </Link>
+                        ))}
                       </td>
                     )
                   })}

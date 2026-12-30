@@ -25,5 +25,7 @@ test('only passing measurements count as measured and missing provenance stays u
   ]), '2 measured · 2 attested · 1 tool estimate · 1 failing · 1 out of date · 1 open')
   assert.equal(gateCheckLabel({ ...measured, state: 'attested' }), 'Measured (limited confidence)')
   assert.equal(gateCheckLabel({ state: 'proven' }), 'Source unavailable')
+  assert.equal(gateCheckLabel({ state: 'attested' }), 'Source unavailable')
+  assert.equal(gateCheckLabel({ state: 'attested', evidenceClass: 'unknown' }), 'Source unavailable')
   assert.equal(gateCheckSummary([]), 'No checks recorded')
 })
