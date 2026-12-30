@@ -358,7 +358,7 @@ def _gate_monitoring_snapshot(inputs: _GateInputs, baseline: dict | None) -> dic
 
 def _gate_payload(
     db: Session, system_id: str, risk_tier: str, *, with_decision: bool = True,
-    summary: bool = False, inputs: _GateInputs | None = None,
+    summary: bool = False, inputs: _GateInputs | None = None, for_report: bool = False,
 ) -> Dict[str, Any]:
     """The release gate; ``with_decision=False`` reads the evidence alone, as the reviewer deciding a request needs it.
 
@@ -405,6 +405,9 @@ def _gate_payload(
     _apply_prohibited_screen(inputs.metadata, gate)
     if with_decision:
         apply_release_decision(gate, approval["status"] if approval else "not_requested", inputs.last_decision)
+    # Report rows must describe the same current request that produced the effective gate.
+    if for_report and approval and approval["status"] == "pending":
+        gate["pendingRequest"] = {k: approval[k] for k in ("id", "requested_by", "createdAt")}
     # Retirement closes release permanently. Preserve the recorded decision and evidence
     # for readers of the file, but never let them authorize another deployment.
     gate["retired"] = stage == "retired"

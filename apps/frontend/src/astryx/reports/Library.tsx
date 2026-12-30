@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { Drawer } from '@astryxdesign/core/Drawer'
 import { Heading } from '@astryxdesign/core/Text'
-import { LIBRARY, briefingText, downloadSealed, useReportCalls, type Format, type Scope } from './api'
+import { LIBRARY, briefingText, downloadSealed, reportScope, useReportCalls, type Format } from './api'
 import type { ReportModel, Role, SealedReport } from './types'
 import { Card, shortHash, when } from './parts'
 
@@ -117,6 +117,7 @@ export function ReportDrawer({
   scopeName,
   onClose,
   onSealed,
+  onReload,
 }: {
   item: Item
   format: Format
@@ -124,26 +125,23 @@ export function ReportDrawer({
   scopeName: string
   onClose: () => void
   onSealed: () => void
+  onReload: () => void
 }) {
   const { seal } = useReportCalls()
   const [format, setFormat] = useState<Format>(first)
   const [text, setText] = useState(briefingText(model.briefing))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const [sealed, setSealed] = useState<SealedReport | null>(null)
   const withSummary = format !== 'CSV'
 
   const approve = async () => {
     setBusy(true)
     setError(null)
-    const body: Scope & { narrative: string } = {
-      role: model.role,
-      narrative: withSummary ? text.trim() : '',
-      ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}),
-      ...(model.framework.key ? { framework: model.framework.key } : {}),
-    }
-    const r = await seal(body)
+    const r = await seal({ ...reportScope(model), narrative: withSummary ? text.trim() : '' })
     setBusy(false)
+    if (r.stale) setStale(true)
     if (r.error || !r.data) return setError(r.error ?? 'The report was not sealed')
     setSealed(r.data)
     onSealed()
@@ -194,9 +192,16 @@ export function ReportDrawer({
               </div>
             ) : null}
             {error ? <div className="rp-err" role="alert">{error}</div> : null}
+            {stale && text !== briefingText(model.briefing) && (
+              <p className="rp-hint">Copy any edits you want to keep before reloading. Reloading replaces this draft.</p>
+            )}
             <div className="rp-actions">
               <span className="rp-hint">Nothing is sealed until you approve</span>
-              <Button label={busy ? 'Sealing' : 'Approve and seal'} variant="primary" isDisabled={busy} onClick={() => void approve()} />
+              {stale ? (
+                <Button label="Reload report" variant="primary" onClick={() => { onClose(); onReload() }} />
+              ) : (
+                <Button label={busy ? 'Sealing' : 'Approve and seal'} variant="primary" isDisabled={busy} onClick={() => void approve()} />
+              )}
             </div>
           </>
         )}

@@ -234,6 +234,22 @@ test.describe('Home board', () => {
     await expect(page.getByRole('link', { name: 'Finish registering Support assistant' })).toHaveAttribute('href', '/systems/sys-a')
   })
 
+  test('the register distinguishes a pending Go from a blocked system with a prior approval', async ({ page }) => {
+    const gates = [
+      { ...gridGates[0], verdict: 'go', approvalStatus: 'pending', checks: [] },
+      { ...gridGates[1], verdict: 'no_go', approvalStatus: 'approved', checks: [] },
+    ]
+    await page.route('**/estate/gates**', route => route.fulfill({ json: gates }))
+    await page.goto('/systems')
+    const first = page.getByRole('button', { name: /Grid system A/ })
+    await expect(first).toContainText('Evidence ready · Awaiting reviewer')
+    const second = page.getByRole('button', { name: /Grid system B/ })
+    await expect(second).toContainText('Release blocked · Approval recorded')
+    await expect(page.locator('.sys-col.approved')).not.toContainText('Grid system B')
+    await first.click()
+    await expect(page.getByRole('dialog')).toContainText('Evidence ready · Awaiting reviewer')
+  })
+
   test('both Home release actions pin the same pending request for each system', async ({ page }) => {
     const gates = gridGates.map(gate => ({ ...gate, approvalStatus: 'pending' }))
     await page.route('**/api/v1/ai-governance/estate/gates?**', route => route.fulfill({ json: gates }))
@@ -243,6 +259,7 @@ test.describe('Home board', () => {
     ] }))
     await page.goto('/dashboard')
     const pending = page.getByRole('region', { name: '2 systems are waiting for a release decision' })
+    await expect(pending).toContainText('Awaiting reviewer')
     for (const [name, id] of [['Grid system A', 'sys-a'], ['Grid system B', 'sys-b']]) {
       const target = `/systems/${id}?decide=request-${id}&from=home`
       await expect(pending.getByRole('link', { name: `Review release for ${name}` })).toHaveAttribute('href', target)

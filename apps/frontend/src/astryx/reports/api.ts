@@ -3,9 +3,18 @@ import { useOrg } from '@/context/OrgContext'
 import { apiClient } from '@/lib/api/api-client'
 import { API_ENDPOINTS } from '@/lib/api/endpoints'
 import { withOrg } from '@/lib/api/hooks/usePacks'
-import type { Briefing, Role, SealedReport } from './types'
+import type { Briefing, ReportModel, Role, SealedReport } from './types'
 
-export type Scope = { role: Role; system_id?: string; framework?: string }
+type Scope = { role: Role; system_id?: string; framework?: string; expected_gate_revision?: string }
+
+export function reportScope(model: ReportModel): Scope {
+  return {
+    role: model.role,
+    expected_gate_revision: model.gateRevision,
+    ...(model.scope.systemId ? { system_id: model.scope.systemId } : {}),
+    ...(model.framework.key ? { framework: model.framework.key } : {}),
+  }
+}
 export type Format = 'PDF' | 'DOCX' | 'CSV'
 
 const reason = (status: number | undefined, text: string | undefined, fallback: string) =>
@@ -28,12 +37,15 @@ export function useReportCalls() {
           return null
         }
       },
-      seal: async (body: Scope & { narrative: string }): Promise<{ data: SealedReport | null; error: string | null }> => {
+      seal: async (body: Scope & { narrative: string }): Promise<{ data: SealedReport | null; error: string | null; stale?: boolean }> => {
         const path = scoped(API_ENDPOINTS.aiGovernance.roleReports)
         if (!path) return { data: null, error: 'Select an organisation first.' }
         try {
           const res = await apiClient.post<SealedReport>(path, body)
           if (res.success && res.data) return { data: res.data, error: null }
+          if (res.apiError?.status === 409 && body.expected_gate_revision) {
+            return { data: null, error: 'Release checks or decisions changed. Reload the report to review the latest rows before sealing.', stale: true }
+          }
           return { data: null, error: reason(res.apiError?.status, res.error || res.message, 'The report was not sealed') }
         } catch (e) {
           return { data: null, error: e instanceof Error ? e.message : 'The report was not sealed' }

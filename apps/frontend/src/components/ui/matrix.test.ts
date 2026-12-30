@@ -35,6 +35,8 @@ const check = (over: Partial<GateCheck>): C => ({ state: 'proven', evidenceClass
 
 test('checkCell maps a check the way the backend cell_state does', () => {
   assert.equal(checkCell(check({})), 'proven')
+  assert.equal(checkCell(check({ evidenceClass: 'measured_live' })), 'proven')
+  assert.equal(checkCell(check({ evidenceClass: 'computed_from_upload' })), 'proven')
   assert.equal(checkCell(check({ state: 'proven', evidenceClass: 'tool_estimated' })), 'estimated')
   assert.equal(checkCell(check({ state: 'attested', evidenceClass: 'measured' })), 'estimated')
   assert.equal(checkCell(check({ state: 'attested', evidenceClass: 'manual' })), 'attested')

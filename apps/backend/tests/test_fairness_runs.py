@@ -602,6 +602,68 @@ def attested_release_system():
     return client, api, sid, base
 
 
+def test_go_still_awaits_review_in_reports_and_frozen_auditor_packs(attested_release_system):
+    import csv
+    import io
+
+    client, api, sid, base = attested_release_system
+    scores = {"file": ("scores.csv", _csv(n=400, seed=11), "text/csv")}
+    columns = {"prediction": "prediction", "attributes": "gender"}
+    client.post(f"{base}/fairness-runs", files=scores, data={**columns, "outcome": "label"}).raise_for_status()
+    client.post(f"{base}/monitoring-runs", files=scores, data=columns).raise_for_status()
+    client.post(f"{base}/attestations", json={
+        "check": "data_governance", "statement": "The review covers all lending records from this period.",
+    }).raise_for_status()
+    req = client.post(f"{api}/approval/system/{sid}/request", json={}).raise_for_status().json()["request"]
+    gate = client.get(f"{base}/gate").raise_for_status().json()
+    assert (gate["verdict"], gate["approvalStatus"]) == ("go", "pending")
+
+    def overview():
+        return client.get(f"{api}/reports/overview", params={"role": "engineering"}).raise_for_status().json()
+
+    report = overview()
+    [row] = report["systems"]
+    assert (row["id"], row["verdict"], row["approvalStatus"]) == (sid, "go", "pending")
+    assert [check["evidenceClass"] for check in row["checks"]] == [c["evidenceClass"] for c in gate["checks"]]
+    assert [c["evidenceId"] for c in row["checks"]] == [c["evidenceId"] for c in gate["checks"]]
+    executive = client.get(f"{api}/reports/overview", params={"role": "executive"}).raise_for_status().json()
+    [decision] = executive["decisions"]
+    assert (decision["id"], decision["systemId"], decision["verdict"], decision["approvalStatus"]) == (req["id"], sid, "go", "pending")
+    exec_draft = {"role": "executive", "expected_gate_revision": executive["gateRevision"]}
+    exec_saved = client.post(f"{api}/reports/snapshots", json=exec_draft).raise_for_status().json()
+    assert {p.get("fact"): p.get("value") for p in report["briefing"]["parts"]}["systems.pending"] == "1"
+    draft = {"role": "engineering", "narrative": "Pending independent review.", "expected_gate_revision": report["gateRevision"]}
+    sealed = client.post(f"{api}/reports/snapshots", json=draft).raise_for_status().json()
+    audit = client.post(f"{api}/reports/generate", json={"system_id": sid, "report_type": "governance"}).raise_for_status().json()
+    pack = client.post(f"{api}/packs", json={"title": "Release review", "frameworks": ["ISO42001"], "system_ids": [sid]}).raise_for_status().json()
+
+    client.post(f"{api}/approval-requests/{req['id']}/decision", json={
+        "decision": "approved", "notes": "Review decisions monthly.",
+    }).raise_for_status()
+    current = overview()
+    assert current["systems"][0]["approvalStatus"] == "approved"
+    assert current["gateRevision"] != report["gateRevision"]
+    assert client.post(f"{api}/reports/snapshots", json=draft).status_code == 409
+    assert client.post(f"{api}/reports/briefing", json=draft).status_code == 409
+    assert client.post(f"{api}/reports/snapshots", json=exec_draft).status_code == 409
+    assert {item["id"] for item in client.get(f"{api}/reports/snapshots").json()} == {sealed["id"], exec_saved["id"]}
+    exec_csv = client.get(f"/api/v1/reports/snapshots/{exec_saved['id']}/csv").raise_for_status().content.decode("utf-8-sig")
+    assert "Evidence ready" in exec_csv and "Awaiting reviewer" in exec_csv and "Approval recorded" not in exec_csv
+    assert client.post(f"{api}/reports/snapshots", json={
+        "role": "engineering", "expected_gate_revision": current["gateRevision"],
+    }).status_code == 200
+    download = f"{api}/packs/{pack['id']}/download"
+    frozen = client.get(download).raise_for_status().json()["manifest"]["systems"][0]["gate"]
+    assert (frozen["verdict"], frozen["approvalStatus"]) == ("go", "pending")
+    content = client.get(download, params={"format": "csv"}).raise_for_status().content.decode("utf-8-sig")
+    [export] = [r for r in csv.DictReader(io.StringIO(content)) if r["section"] == "gate"]
+    assert (export["verdict"], export["approvalStatus"]) == ("go", "pending")
+    for saved in (sealed, audit):
+        export = client.get(f"/api/v1/reports/snapshots/{saved['id']}/csv").raise_for_status().content.decode("utf-8-sig")
+        assert "Evidence ready" in export and "Awaiting reviewer" in export
+        assert "Measured" in export and "Attested" in export and "Approval recorded" not in export
+
+
 @pytest.mark.parametrize("active_verdict", ["conditional_go", "go"])
 def test_retirement_blocks_release_even_after_approval(attested_release_system, active_verdict):
     client, api, sid, base = attested_release_system

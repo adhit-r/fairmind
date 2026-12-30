@@ -64,13 +64,18 @@ def _sentences(model: Dict[str, Any]) -> Tuple[List[str], Dict[str, Dict[str, An
     if systems is not None:
         # the same verdicts the release gate table shows, one per listed system
         no_go = sum(1 for s in systems if s.get("verdict") == "no_go")
-        scope = f"in scope for {fw}" if (model.get("framework") or {}).get("key") else "registered"
+        scoped = (model.get("framework") or {}).get("key")
         if systems:
-            out.append(f"{f.add('systems.nogo', str(no_go), 'Systems whose release gate verdict is No go', 'bad' if no_go else '')} of "
-                       f"{f.add('systems.listed', str(len(systems)), 'Systems listed in the release gate table')} systems {scope} "
-                       f"{_plural(no_go, 'is', 'are')} not cleared for release.")
+            label = _plural(len(systems), "system", "systems")
+            scope = f"{label} in scope for {fw}" if scoped else f"registered {label}"
+            out.append(f"The release gate blocks {f.add('systems.nogo', str(no_go), 'Systems whose release gate verdict is No go', 'bad' if no_go else '')} of "
+                       f"{f.add('systems.listed', str(len(systems)), 'Systems listed in the release gate table')} {scope}.")
+            pending = sum(1 for s in systems if s.get("approvalStatus") == "pending")
+            if pending:
+                out.append(f"{f.add('systems.pending', str(pending), 'Listed systems awaiting a release decision', 'need')} "
+                           f"{_plural(pending, 'system is', 'systems are')} awaiting a reviewer.")
         else:
-            out.append(f"No system is {scope} yet.")
+            out.append(f"No system is in scope for {fw} yet." if scoped else "No system is registered yet.")
     eng = model.get("engineering")
     if eng:
         failed_runs = sum(1 for x in eng.get("fixes") or [] if x.get("kind") == "evaluation")

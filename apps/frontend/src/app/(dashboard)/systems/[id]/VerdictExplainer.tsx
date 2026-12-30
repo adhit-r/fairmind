@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { Pill, cap } from '@/components/packs/parts'
 import type { GateCheck, GateExplain, GatePath, GatePathOption, GatePathStep, ReleaseGate, Verdict } from '@/lib/api/hooks/useSystemFile'
+import { gateCheckSummary, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import { cn } from '@/lib/utils'
 
 export const VERDICT_LABEL: Record<Verdict, string> = { go: 'Go', conditional_go: 'Conditional go', no_go: 'No go' }
@@ -29,7 +30,7 @@ export function bandRange({ from, to }: GateExplain['row'][number]) {
 const CHECK_WORDS: Record<number, string> = { 4: 'four', 5: 'five' }
 
 export function arithmetic(gate: ReleaseGate) {
-  const counts = `${gate.proven} proven, ${gate.attested} attested, ${gate.open} open.`
+  const counts = `${gateCheckSummary(gate.checks)}.`
   if (!gate.explain) return `Confidence ${two(gate.confidence)}: ${counts}`
   return `${cap(gate.explain.effectiveTier)} tier. Confidence ${two(gate.confidence)} is the average of ${CHECK_WORDS[gate.checks.length] ?? gate.checks.length} checks, each worth up to ${two(gate.explain.perCheck)}: ${counts}`
 }
@@ -183,16 +184,6 @@ function StepRow({ step, n, primary, gate, tag, onAttest, onOpen }: StepRowProps
       </div>
     </li>
   )
-}
-
-/** A passing gate and a human decision are recorded independently. */
-export function releaseSummary(gate: ReleaseGate, status = gate.approvalStatus) {
-  const evidence = gate.verdict === 'go' ? 'Evidence ready' : gate.verdict === 'conditional_go' ? 'Conditions apply' : 'Release blocked'
-  const review = status === 'pending' ? 'Awaiting reviewer'
-    : status === 'approved' ? 'Approval recorded'
-    : status === 'rejected' ? 'Request rejected'
-    : status === 'not_requested' ? 'Approval not requested' : 'Approval status unavailable'
-  return `${evidence} · ${review}`
 }
 
 /**
