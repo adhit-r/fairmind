@@ -444,7 +444,8 @@ PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 def fixes_section(e: Estate) -> List[Dict[str, Any]]:
     """What to fix on the systems the gate view lists: each failed catalogue evaluation (the open finding its run
-    opened, source fairmind.eval_engines) and each open remediation task. A passing rerun resolves the finding."""
+    opened, source fairmind.eval_engines) and each open remediation task. A passing rerun resolves the finding, unless it
+    is a pass of prompt clauses or tool scope that the organisation's model alone decided: that finding stays open for a person."""
     ids = [s["id"] for s in gate_systems(e)]
     if not ids:
         return []

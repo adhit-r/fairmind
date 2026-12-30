@@ -22,6 +22,7 @@ from api.routes import llm
 from api.routes.ai_governance import _utc_now_iso
 from api.routes.packs import _manager, _member
 from database.connection import get_db
+from src.application.services.eval_engines.platform import delegates
 from src.application.services.governance_assurance_service import OrgMembership
 
 router = APIRouter()
@@ -116,13 +117,17 @@ async def snapshot(api_key: str) -> Dict[str, Any]:
         raise _error(e)
     finally:
         await client.close()
-    # A session carries a copy of its agent, system prompt included; keep only what the audits read. A list the platform did
+    # A session carries a copy of its agent, system prompt included; keep only what the audits read: which agent, which version
+    # of it, its tools and MCP servers (the two a session can replace, so a pass can name a session that did), and whether it
+    # hands work to other agents (not to whom: that block may carry their prompts). A list the platform did
     # not send stays null, which the audits read as not read; an empty list would say the session attaches or mounts nothing.
     snap["sessions"] = [
-        {"id": s["id"], "agent": {"id": (s.get("agent") or {}).get("id")}, "environment_id": s.get("environment_id"),
+        {"id": s["id"], "agent": {"id": a.get("id"), "version": a.get("version"), "multiagent": delegates(a.get("multiagent")),
+                                  **{k: a[k] for k in ("tools", "mcp_servers") if k in a}},
+         "environment_id": s.get("environment_id"),
          "vault_ids": s.get("vault_ids"), "deployment_id": s.get("deployment_id"), "resources": s.get("resources"),
          "status": s.get("status"), "archived_at": s.get("archived_at")}
-        for s in sessions
+        for s in sessions for a in [s.get("agent") or {}]
     ]
     return snap
 

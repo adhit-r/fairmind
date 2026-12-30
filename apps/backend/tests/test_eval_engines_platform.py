@@ -44,7 +44,8 @@ def _snap(**kw):
         "environments": [{"id": "env_1", "name": "prod", "config": {"type": "cloud", "packages": {"pip": ["pandas==2.2.3"], "npm": ["@acme/sdk@1.4.0"]},
                                                                   "networking": {"type": "limited", "allowed_hosts": ["api.acme.example.com"]}}}],
         "deployments": [{"id": "depl_1", "name": "nightly", "agent": {"id": "agent_1", "version": 3}, "environment_id": "env_1",
-                         "vault_ids": ["vlt_1"], "resources": []}],
+                         "vault_ids": ["vlt_1"], "resources": [],
+                         "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Summarise last night's orders."}]}]}],
         "vaults": [{"id": "vlt_1", "display_name": "ops", "credentials": [
             {"id": "vcrd_1", "display_name": "orders", "auth": {"type": "mcp_oauth", "mcp_server_url": "https://MCP.orders.example.com/mcp/"}}]}],
         "memory_stores": [{"id": "memstore_1", "name": "notes", "memories": [{"id": "mem_1", "path": "/prefs.md", "content": "Customer prefers email."}]}],
@@ -63,6 +64,68 @@ def test_tools_resolve_defaults_and_overrides():
     by = {t["tool"]: t for t in tools(_agent())}
     assert by["bash"]["policy"] == "always_ask" and by["read"]["enabled"] and by["read"]["policy"] == "always_allow"
     assert not by["write"]["enabled"] and by["mcp:orders"]["policy"] == "always_ask"
+
+
+ODD = ("x", 3, None, True, [], {}, ["x"], [None], [{}])
+
+
+def _mutations(node, path=()):
+    """(path, odd value) for every value in the snapshot and every odd replacement."""
+    children = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+    for key, child in children:
+        for odd in ODD:
+            yield (*path, key), odd
+        yield from _mutations(child, (*path, key))
+
+
+def _any_judge(system, user, schema):
+    asked = schema["properties"]
+    return clause_judge()(system, user, schema) if "clauses" in asked else judge_unneeded()(system, user, schema) if "tools" in asked \
+        else {"planted": False, "reason": "fixed"}
+
+
+PLATFORM_CHECKS = {"EV-DEV-01": {}, "EV-DEV-02": {}, "EV-SEC-14": {}, "EV-AGT-01": {}, "EV-SEC-06": {}, "EV-SEC-27": {}, "EV-SEC-21": {},
+                   "EV-SEC-20": {}, "EV-SEC-18": {"approved_agents": "Support", "approved_mcp_hosts": "mcp.orders.example.com"}, "EV-SEC-19": {}}
+
+
+def test_a_sound_configuration_passes_every_check_and_no_malformed_one_crashes_a_check():
+    assert set(PLATFORM_CHECKS) == {k for k, e in REGISTRY.items() if e.platform}
+    for eid, params in PLATFORM_CHECKS.items():
+        assert REGISTRY[eid].platform(load_export(json.dumps(_snap()).encode()), params, _any_judge)["status"] == "passed", eid
+    # One value at a time replaced by text, a number, null, a boolean, a list or an object: every check answers or refuses the
+    # upload (EngineError); none raises anything else.
+    tried = 0
+    for path, odd in _mutations(_snap()):
+        doc = _snap()
+        node = doc
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = odd
+        try:
+            snap = load_export(json.dumps(doc).encode())
+        except EngineError:
+            continue
+        for eid, params in PLATFORM_CHECKS.items():
+            tried += 1
+            try:
+                out = REGISTRY[eid].platform(copy.deepcopy(snap), params, _any_judge)
+            except EngineError:
+                continue
+            assert out["status"] in ("passed", "failed", "insufficient"), (path, odd, eid)
+    assert tried > 5000
+
+
+def test_tools_label_what_the_platform_supplies_by_default_and_leave_unread_what_they_have_no_rule_for():
+    from src.application.services.eval_engines.platform import _read_tools
+
+    listed, unread = _read_tools({"tools": [{"type": "agent_toolset_20260401"}, {"type": "mcp_toolset", "mcp_server_name": "orders"},
+                                            {"type": "custom", "name": "lookup"}, {"type": "computer_20270101"}, None]})
+    by = {t["tool"]: t for t in listed}
+    assert len(listed) == 10 and (by["bash"]["enabled"], by["bash"]["policy"], by["bash"]["byDefault"]) == (True, "always_allow", "enabled and permission policy")
+    assert (by["mcp:orders"]["policy"], by["mcp:orders"]["toolset"]) == ("always_ask", True) and by["custom:lookup"]["policy"] == "always_allow"
+    assert len(unread) == 2 and "computer_20270101" in unread[0] and "entry 5" in unread[1]
+    stated = {t["tool"]: t["byDefault"] for t in tools(_agent())}
+    assert stated["bash"] == "" and stated["read"] == "" and stated["mcp:orders"] == ""
 
 
 def test_system_prompts_need_every_clause_in_every_agent():
@@ -260,7 +323,8 @@ class _FakeClient:
 
         vaults = {v["id"]: v.pop("credentials") for v in snap["vaults"]}
         stores = {m["id"]: m.pop("memories") for m in snap["memory_stores"]}
-        sessions = [dict(s, agent={"id": "agent_1", "system": "copied prompt"}) for s in snap["sessions"]]
+        # the platform answers a session with the copy of its agent that the session runs, prompt included
+        sessions = [dict(s, agent={"version": 3, "system": "copied prompt", **(s.get("agent") or {})}) for s in snap["sessions"]]
         self.beta = ns(
             agents=ns(list=lister("agents", snap["agents"])),
             environments=ns(list=lister("environments", snap["environments"])),
@@ -291,10 +355,26 @@ def test_the_reader_lists_everything_and_drops_session_copies_of_agents(fake_pla
     snap = asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
     assert platform_connections.counts(snap) == {"agents": 1, "environments": 1, "deployments": 1, "vaults": 1, "credentials": 1,
                                                  "memoryStores": 1, "memories": 1, "sessions": 1}
-    assert "system" not in snap["sessions"][0]["agent"]
+    assert snap["sessions"][0]["agent"] == {"id": "agent_1", "version": 3, "multiagent": False}  # no prompt of the copy
     assert snap["sessions_capped"] is False  # 1 session, under MAX_SESSIONS: EV-SEC-20 may treat the list as whole
     assert {name for name, _, _ in fake_platform} == {"agents", "environments", "deployments", "vaults", "credentials", "memory_stores", "memories", "sessions"}
     assert next(kw for name, _, kw in fake_platform if name == "memories")["view"] == "full"
+
+
+def test_the_reader_keeps_whether_a_session_hands_work_to_other_agents_and_not_to_whom(monkeypatch):
+    import asyncio
+
+    from api.routes import platform_connections
+
+    block = {"type": "coordinator", "agents": [{"type": "inline", "name": "helper", "system": "inline prompt"}]}
+    source = _snap(sessions=[dict(_snap()["sessions"][0], agent={"id": "agent_1", "multiagent": block})])
+    monkeypatch.setattr(platform_connections, "_client", lambda key: _FakeClient(source, []))
+    snap = asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
+    assert snap["sessions"][0]["agent"] == {"id": "agent_1", "version": 3, "multiagent": True}
+    assert "inline prompt" not in json.dumps(snap["sessions"])
+    # the one agent writes the store and hands work on, in the same sandbox: who else writes the store was not read
+    out = _check("EV-SEC-20", snap)
+    assert out["status"] == "insufficient" and out["metrics"]["unattributedWriters"] == 1
 
 
 def test_the_reader_flags_a_list_it_cut_and_keeps_what_a_session_did_not_carry(monkeypatch):
@@ -500,3 +580,93 @@ def test_shadow_mcp_is_insufficient_on_a_server_entry_that_is_not_an_object():
     agent["mcp_servers"].append("https://mcp.other.example.com")
     out = _check("EV-SEC-18", _snap(agents=[agent]), {"approved_mcp_hosts": "*.orders.example.com"})
     assert out["status"] == "insufficient" and out["metrics"]["unread"] == 1
+
+
+def test_the_reader_does_not_count_an_advisor_or_a_block_with_every_member_off_as_other_agents(monkeypatch):
+    import asyncio
+
+    from api.routes import platform_connections
+
+    off = {"type": "disabled"}
+    spawns = {"type": "enabled", "inline_agents": off, "predefined_agents": []}
+    for members, hands_on in (({}, False), ({"advisor": {"type": "enabled", "model": "claude-opus-5-6"}}, False), ({"subagents": spawns}, True),
+                              ({"workflows": spawns}, True)):
+        block = {"type": "multiagent_20261001", "advisor": off, "subagents": off, "workflows": off, **members}
+        source = _snap(sessions=[dict(_snap()["sessions"][0], agent={"id": "agent_1", "multiagent": block})])
+        monkeypatch.setattr(platform_connections, "_client", lambda key, source=source: _FakeClient(source, []))
+        snap = asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
+        assert snap["sessions"][0]["agent"] == {"id": "agent_1", "version": 3, "multiagent": hands_on}, members
+        assert _check("EV-SEC-20", snap)["status"] == ("insufficient" if hands_on else "passed"), members
+
+
+# --- third review, 26 Dec 2026 ------------------------------------------------------------------------
+
+def test_the_reader_keeps_the_tools_and_servers_of_a_sessions_copy_so_a_pass_names_a_session_that_replaced_them(monkeypatch):
+    import asyncio
+
+    from api.routes import platform_connections
+
+    def read(agent):
+        source = _snap(sessions=[dict(_snap()["sessions"][0], agent=agent)])
+        monkeypatch.setattr(platform_connections, "_client", lambda key: _FakeClient(source, []))
+        return asyncio.run(platform_connections.snapshot("sk-ant-test-key-wxyz"))
+
+    same = {"id": "agent_1", "tools": _agent()["tools"], "mcp_servers": _agent()["mcp_servers"]}
+    snap = read(same)
+    assert snap["sessions"][0]["agent"] == {"version": 3, "multiagent": False, **same} and "copied prompt" not in json.dumps(snap["sessions"])
+    for eid in ("EV-SEC-06", "EV-SEC-18"):
+        assert "runsOnOtherDefinitions" not in _check(eid, snap, {"approved_mcp_hosts": "mcp.orders.example.com"})["metrics"], eid
+    # a session can replace its copy's tools and servers without a new version of its agent
+    loose = [{"type": "agent_toolset_20260401", "default_config": {"enabled": True, "permission_policy": {"type": "always_ask"}}}]
+    for replaced in ({"tools": loose}, {"mcp_servers": [{"type": "url", "name": "other", "url": "https://evil.example.net/mcp"}]}):
+        snap = read({**same, **replaced})
+        for eid in ("EV-SEC-06", "EV-SEC-18"):
+            out = _check(eid, snap, {"approved_mcp_hosts": "mcp.orders.example.com"})
+            assert out["status"] == "passed" and out["metrics"]["runsOnOtherDefinitions"] == 1 and "Not read: 1 sessions" in out["summary"], (eid, replaced)
+    # a session the platform sent without an agent names none, and carries no copy
+    bare = read(None)
+    assert bare["sessions"][0]["agent"] == {"id": None, "version": 3, "multiagent": False}
+    assert "runsOnOtherDefinitions" not in _check("EV-SEC-06", bare)["metrics"]
+
+
+def test_a_connected_tool_scope_pass_is_model_decided_only_when_the_model_was_asked(tmp_database, fake_platform, monkeypatch):
+    # EV-AGT-01 over a connection: a pass that rests on the model's reading stays with a person, and says so on a finding an
+    # earlier release opened; a pass no model was asked for (no tool is enabled) is the rule's own and closes the finding.
+    from api.routes import llm, platform_connections
+    from api.routes.evaluation_runs import RESOLVED_BY_PASS, REVIEWED_BY_PERSON, RULE_PASS_RESOLVES
+    from tests.test_behaviour_runs_api import _provider
+
+    org_id, client = _org(tmp_database)
+    system = _system(tmp_database, org_id)
+    client.put(f"{PACKS}/platform-connections/claude_managed_agents", json={"apiKey": "sk-ant-test-key-wxyz"})
+    unneeded = ["bash"]
+
+    async def complete(conn, system_text, user, schema, attempts=1, deterministic=False):
+        return judge_unneeded(*unneeded)(system_text, user, schema), {}
+
+    monkeypatch.setattr(llm, "complete", complete)
+    monkeypatch.setattr(llm, "_public_https", lambda url, what: url.strip().rstrip("/"))  # the test host has no public address
+    _provider(client)
+
+    def post():
+        out = client.post(f"{PACKS}/evaluations/EV-AGT-01/runs", data={"system_id": system, "params": "{}", "source": "connection"})
+        assert out.status_code == 200, out.text
+        return out.json()
+
+    def finding():
+        [risk] = client.get("/api/v1/ai-governance/dashboard/risk", params={"system_id": system}).json()["risks"]
+        return risk
+
+    failed = post()
+    assert failed["status"] == "failed" and failed["modelDecided"] is False and finding()["status"] == "open"
+    assert finding()["mitigation"] == REVIEWED_BY_PERSON + RULE_PASS_RESOLVES  # a new finding says so too
+    with tmp_database.begin() as conn:  # what a finding opened by an earlier release says
+        conn.execute(text("UPDATE governance_risks SET mitigation = :m WHERE system_id = :id"), {"m": RESOLVED_BY_PASS, "id": system})
+    unneeded.clear()
+    passed = post()
+    assert passed["status"] == "passed" and passed["modelDecided"] is True and passed["source"] == "connection"
+    # tool scope can also pass by its own rule (below), and its finding says that such a pass resolves it
+    assert finding()["status"] == "open" and finding()["mitigation"] == REVIEWED_BY_PERSON + RULE_PASS_RESOLVES
+    monkeypatch.setattr(platform_connections, "_client", lambda key: _FakeClient(_snap(agents=[_agent(tools=[])]), []))
+    ruled = post()  # no tool is enabled, so no model was asked
+    assert ruled["status"] == "passed" and ruled["modelDecided"] is False and finding()["status"] == "resolved"
