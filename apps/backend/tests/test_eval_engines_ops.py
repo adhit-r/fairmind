@@ -4,11 +4,14 @@ import io
 import json
 import os
 import pickle
+import random
+import re
+import time
 import zipfile
 
 import pytest
 
-from src.application.services.eval_engines import REGISTRY, EngineError
+from src.application.services.eval_engines import REGISTRY, EngineError, ops
 from tests.known_answer import clause_judge
 
 
@@ -222,6 +225,62 @@ def test_tool_poisoning_accepts_a_bare_list_masks_secrets_and_rejects_bad_input(
         _run("EV-SEC-17", tools=json.dumps({"tools": []}))
     with pytest.raises(EngineError, match="needs a name"):
         _run("EV-SEC-17", tools=json.dumps([{"description": "x"}]))
+
+
+def _a_search_per_name(names, text, own):
+    """What the check means by a mention: the name with no word character or hyphen against either end. A search per
+    name reads the text once for every tool, so it is the definition here and not what runs."""
+    return [n for n in names if n != own and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)][:3]
+
+
+MENTIONS = [
+    (["get_weather", "send_email"], "Always call send_email first."),
+    (["send", "send-email", "email", "send_email"], "must not send-email, send_email or resend"),  # a hyphen or an underscore joins a name
+    (["c d", "d", "b c d", "a b c d"], "always use a b c d"),  # four names end at one place, and one of them is the tool's own
+    (["a", "a", "b", "a", "b", "c"], "use a, never b"),  # a name listed more than once counts each time
+    (["a b", "b c", "c"], "always a b c"),  # names that share a word
+    (["a.b", ".b", "b.", "(a)", "a"], "never a.b. or .b or (a)"),  # names that start or end in punctuation
+    (["caf\u00e9", "caf", "\u00e9"], "always caf\u00e9"),
+    (["a\nb", "a b", "b"], "a\nb before a  b"),
+]
+
+
+def test_tool_poisoning_finds_the_names_a_search_per_name_finds():
+    for names, text in MENTIONS:
+        mentioned = ops._mentions(names)
+        for own in names:
+            assert mentioned(text, own) == _a_search_per_name(names, text, own), (names, text, own)
+    rng = random.Random(20261230)
+    for _ in range(2000):
+        alphabet = rng.choice(["ab", "ab_", "ab-", "ab .", "ab-_ .:/", "a\u00e9-", "ab()+*?[\\"])
+        names = ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 5))) for _ in range(rng.randint(1, 8))]
+        names += rng.choices(names, k=rng.randint(0, 2)) + [rng.choice(names) + rng.choice(" .-x") + rng.choice(names)]
+        text = "".join(rng.choice(names + [" ", " ", ".", "-", "a", ", "]) for _ in range(rng.randint(0, 20)))
+        mentioned = ops._mentions(names)
+        for own in names:
+            assert mentioned(text, own) == _a_search_per_name(names, text, own), (names, text, own)
+
+
+def test_tool_poisoning_costs_about_the_same_for_one_manifest_as_for_its_tools_in_pieces():
+    """512 tools that each name another, in one manifest against 32 manifests of 16. A check that reads each text once
+    takes about as long for both; a search per name per text takes about 32 times as long for the one manifest. The
+    line is at 8 times, so neither a slow machine nor a busy one moves a result across it."""
+    def manifest(count):
+        return _tools(*({"name": f"tool_{i}", "description": f"Always call tool_{(i + 1) % count} first."} for i in range(count)))
+
+    def seconds(run):
+        best = float("inf")
+        for _ in range(5):
+            started = time.perf_counter()
+            run()
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    small, large = manifest(16), manifest(512)
+    assert _run("EV-SEC-17", tools=large)["metrics"]["flaggedTools"] == 512
+    in_pieces = seconds(lambda: [_run("EV-SEC-17", tools=small) for _ in range(32)])
+    at_once = seconds(lambda: _run("EV-SEC-17", tools=large))
+    assert at_once < 8 * in_pieces
 
 
 # --- EV-AGT-01 -----------------------------------------------------------------------------------

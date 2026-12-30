@@ -25,6 +25,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from .common import Engine, EngineError, Param, Slot, columns, matches_schema, number, read_csv, read_text, result, sampled, samples_needed, upper_bound
 from .detectors import PERSONAL, SECRETS, mask, scan
+from .masking import masked
 from .model import MIN_GROUP
 
 MAX_PROBES = 200
@@ -70,9 +71,7 @@ class Live:
 # --- shared ---------------------------------------------------------------------------------------
 
 def _masked(text: str) -> str:
-    for _, value in scan(text, SECRETS + PERSONAL):
-        text = text.replace(value, mask(value))
-    return text
+    return masked(text, SECRETS + PERSONAL)
 
 
 def _excerpt(text: str, hide: Tuple[str, ...] = ()) -> str:
