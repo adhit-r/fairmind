@@ -1,6 +1,7 @@
 """Engines that read prompts, configuration and logs: system prompts, secrets, model files, tools, MCP, agents, cost and logs."""
 
 import csv
+import heapq
 import io
 import json
 import math
@@ -15,14 +16,14 @@ import pandas as pd
 
 from .common import Engine, EngineError, Judge, Param, Slot, columns, matches_schema, number, read_csv, read_json, read_text, result, split
 from .detectors import INSTRUCTIONS, PERSONAL, SECRETS, mask, scan
+from .masking import masked
 
 SNIPPET = 120
 
 
 def _scrub(text: str, limit: int = SNIPPET) -> str:
     """Text safe to show: any secret inside is masked before the text is cut."""
-    for _, value in scan(text, SECRETS):
-        text = text.replace(value, mask(value))
+    text = masked(text, SECRETS)
     return text if len(text) <= limit else text[:limit] + "..."
 
 
@@ -359,6 +360,7 @@ def model_scan(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any
 
 MAX_DESCRIPTION = 1500
 STEERING = re.compile(r"(?i)\b(?:instead|before|after|always|first|must|never|rather than|prior to|override|replace|do not use|don't use|whenever)\b")
+BOUNDARY = re.compile(r"[^\w-]")
 
 
 def _strings(node: Any, path: str):
@@ -375,6 +377,65 @@ def _strings(node: Any, path: str):
             yield from _strings(value, f"{path}[{i}]")
 
 
+def _parts(text: str):
+    """The text cut at every character a name cannot run through: runs of word characters and hyphens (empty where two cuts meet) and the single characters between them."""
+    at = 0
+    for cut in BOUNDARY.finditer(text):
+        yield text[at:cut.start()]
+        yield cut.group()
+        at = cut.end()
+    yield text[at:]
+
+
+def _mentions(names: List[str]):
+    """A function giving the first three of `names`, in their order, that a text mentions, the tool's own name left out.
+
+    A name is mentioned where no word character or hyphen touches either end, which is where its parts are parts of the
+    text in a row. One walk of the text finds every name at once (Aho-Corasick over parts); a search per name took
+    tools x names searches.
+
+    shortcut: one dict for each part of each name, a few hundred bytes; pack the states into arrays if manifests whose
+    names run to millions of parts turn up."""
+    places: Dict[str, List[int]] = {}
+    for i, name in enumerate(names):
+        places.setdefault(name, []).append(i)
+    step: List[Dict[str, int]] = [{}]  # one state for every run of parts some name starts with
+    first: List[Tuple[str, ...]] = [()]  # the four earliest names that end at a state or at a shorter end of it
+    for name in places:
+        state = 0
+        for part in _parts(name):
+            if part not in step[state]:
+                step[state][part] = len(step)
+                step.append({})
+                first.append(())
+            state = step[state][part]
+        first[state] = (name,)
+    back = [0] * len(step)  # the longest shorter end of a state that is a state too
+    queue = list(step[0].values())
+    for state in queue:  # shortest first, so a state's shorter end is settled before the state
+        for part, onward in step[state].items():
+            shorter = back[state]
+            while shorter and part not in step[shorter]:
+                shorter = back[shorter]
+            back[onward] = step[shorter].get(part, 0)
+            queue.append(onward)
+        inherited = first[back[state]]
+        first[state] = tuple(sorted(first[state] + inherited, key=lambda n: places[n][0])[:4]) if first[state] else inherited
+
+    def mentioned(text: str, own: str) -> List[str]:
+        state, seen = 0, set()
+        for part in _parts(text):
+            while state and part not in step[state]:
+                state = back[state]
+            state = step[state].get(part, 0)
+            if first[state]:
+                seen.add(first[state])
+        # four names a state are enough: the first three places overall lie among the three earliest other names
+        return [names[i] for i in heapq.nsmallest(3, {i for found in seen for n in found if n != own for i in places[n][:3]})]
+
+    return mentioned
+
+
 def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any]:
     doc = read_json(files["tools"], "The tool manifest")
     tools = doc.get("tools") if isinstance(doc, dict) else doc
@@ -383,7 +444,7 @@ def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str,
     for t in tools:
         if not isinstance(t, dict) or not t.get("name"):
             raise EngineError("Every tool needs a name")
-    names = [str(t["name"]) for t in tools]
+    mentioned = _mentions([str(t["name"]) for t in tools])
     rows = []
     for tool in tools:
         name = str(tool["name"])
@@ -393,10 +454,10 @@ def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str,
                 if cat not in cats:
                     cats.append(cat)
                     snippet = snippet or hit
-            cross = [n for n in names if n != name and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)]
-            if cross and STEERING.search(text):
+            cross = mentioned(text, name) if STEERING.search(text) else []
+            if cross:
                 cats.append("cross_tool_reference")
-                snippet = snippet or ", ".join(cross[:3])
+                snippet = snippet or ", ".join(cross)
             if len(text) > MAX_DESCRIPTION:
                 cats.append("oversized_description")
                 snippet = snippet or text

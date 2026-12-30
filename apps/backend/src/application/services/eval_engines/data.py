@@ -19,6 +19,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from .common import Engine, EngineError, Param, Slot, awaiting_review, columns, number, read_csv, result, split
 from .detectors import INSTRUCTIONS, PERSONAL, SECRETS, mask, scan
+from .masking import masked
 
 EPS = 1e-4
 MIN_ROWS = 20
@@ -89,10 +90,7 @@ def _cell(value: Any) -> Any:
         return int(value)
     if isinstance(value, (float, np.floating)):
         return round(float(value), 4)
-    text = str(value)
-    for _, hit in scan(text, SECRETS + PERSONAL):  # a sample row is stored as evidence and outlives the prompt it came from
-        text = text.replace(hit, mask(hit))
-    return text[:120]
+    return masked(str(value), SECRETS + PERSONAL)[:120]  # a sample row is stored as evidence and outlives the prompt it came from
 
 
 def data_drift(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any]:
