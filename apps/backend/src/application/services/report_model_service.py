@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.application.services.clause_map_service import CHECK_CONTROLS, _catalogue, clause_map, evaluation_links
+from src.application.services.evidence_pack_service import manifest_digest
 from src.application.services.plan_assignment_service import plan_frameworks, scoped_out
 from src.application.services.risk_review import proposal_id
 
@@ -246,7 +247,12 @@ def systems_section(e: Estate) -> List[Dict[str, Any]]:
             "id": s["id"], "name": s["name"], "tier": s["tier"], "verdict": g.get("verdict"), "approvalStatus": g.get("approvalStatus"),
             "confidence": g.get("confidence"),
             "monitoringSnapshot": g.get("monitoringSnapshot"),
-            "checks": [{"key": c["key"], "label": c.get("label"), "state": c["state"], "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))} for c in g.get("checks", [])],
+            "checks": [
+                {"key": c["key"], "label": c.get("label"), "state": c["state"], "evidenceClass": c.get("evidenceClass"),
+                 "evidenceId": c.get("evidenceId"), "failureEvidenceIds": c.get("failureEvidenceIds") or [],
+                 "fails": bool(c.get("fails")), "stale": bool(c.get("stale"))}
+                for c in g.get("checks", [])
+            ],
         })
     return out
 
@@ -438,7 +444,8 @@ PRIORITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 def fixes_section(e: Estate) -> List[Dict[str, Any]]:
     """What to fix on the systems the gate view lists: each failed catalogue evaluation (the open finding its run
-    opened, source fairmind.eval_engines) and each open remediation task. A passing rerun resolves the finding."""
+    opened, source fairmind.eval_engines) and each open remediation task. A passing rerun resolves the finding, unless it
+    is a pass of prompt clauses or tool scope that the organisation's model alone decided: that finding stays open for a person."""
     ids = [s["id"] for s in gate_systems(e)]
     if not ids:
         return []
@@ -597,16 +604,20 @@ def risk_section(e: Estate, today: date) -> Dict[str, Any]:
 
 
 def decisions_section(e: Estate, today: date) -> List[Dict[str, Any]]:
-    ids = [s["id"] for s in e.systems]
-    if not ids:
-        return []
-    marks = ", ".join(f":s{i}" for i in range(len(ids)))
-    rows = e.db.execute(
-        text(f"SELECT a.id, s.name, a.created_at, a.requested_by FROM governance_approval_requests a JOIN governance_ai_systems s ON s.id = a.ai_system_id "
-             f"WHERE a.ai_system_id IN ({marks}) AND a.status = 'pending' ORDER BY a.created_at"),
-        {f"s{i}": sid for i, sid in enumerate(ids)},
-    ).fetchall()
-    return [{"id": r[0], "systemName": r[1], "requestedBy": r[3], "waitingDays": (today - _parse(r[2]).date()).days if _parse(r[2]) else None} for r in rows]
+    # Reuse each system's gate. A second query can pick up a replacement or an old pending request.
+    pending = []
+    for system in e.systems:
+        gate = e.gate(system)
+        request = gate.get("pendingRequest")
+        if not request or gate.get("retired"):
+            continue
+        created = _parse(request["createdAt"])
+        pending.append({
+            "id": request["id"], "systemId": system["id"], "systemName": system["name"],
+            "requestedBy": request["requested_by"], "waitingDays": (today - created.date()).days if created else None,
+            "verdict": gate["verdict"], "approvalStatus": gate["approvalStatus"],
+        })
+    return sorted(pending, key=lambda row: (-(row["waitingDays"] or 0), row["id"]))
 
 
 # --- the model ------------------------------------------------------------------------------------------------
@@ -656,5 +667,12 @@ def build_overview(db: Session, org_id: str, role: str, sources: Sources, system
         model[name] = builders[name]()
     from src.application.services.report_briefing_service import template_briefing
 
+    if "systems" in model or "decisions" in model:
+        # Bind the gate or release queue being reviewed, independent of the clock and database tie order.
+        table = "systems" if "systems" in model else "decisions"
+        model["gateRevision"] = manifest_digest({
+            "version": 2, "org": org_id, "scope": model["scope"], "framework": model["framework"]["key"],
+            table: sorted(model[table], key=lambda row: row["id"]),
+        })
     model["briefing"] = template_briefing(model)
     return model

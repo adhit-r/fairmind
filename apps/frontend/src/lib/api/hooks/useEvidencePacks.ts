@@ -125,7 +125,7 @@ export interface PackControlLink {
 /** Packs built before these sections existed leave them out. */
 export interface PackSystemEntry {
   system: { id: string; name: string; riskTier: string }
-  gate: { verdict: 'go' | 'conditional_go' | 'no_go' | null; confidence: number | null; checks: GateCheck[]; reasons: string[] }
+  gate: { verdict: 'go' | 'conditional_go' | 'no_go' | null; approvalStatus?: string | null; retired?: boolean | null; confidence: number | null; checks: GateCheck[]; reasons: string[] }
   clauseMap: { frameworks: ClauseMapFramework[] }
   evidence: PackEvidence[]
   chainHead: string

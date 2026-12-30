@@ -14,6 +14,7 @@ import { usePathname } from 'next/navigation'
 import { reviewHref } from '@/lib/assurance/reviewLinks'
 import { useNeedsYou } from '@/astryx/data/needsYou'
 import { checkCell, type CellState } from '@/components/ui/matrix'
+import { gateCheckLabel, releaseSummary } from '@/lib/assurance/releaseReadiness'
 import '@/astryx/pages/frameworks.css'
 import { ReadinessBar, readinessCounts } from '@/app/(dashboard)/frameworks/parts'
 import { useJourneys, type EngineRun, type ResultStatus } from '@/lib/api/hooks/usePacks'
@@ -30,22 +31,10 @@ function Link(props: ComponentProps<typeof NextLink>) {
 
 type Pill = { text: string; tone: 'fail' | 'ok' | 'part' | 'na' }
 
-const CHECK_TEXT: Partial<Record<CellState, Pill>> = {
-  fails: { text: 'Fails', tone: 'fail' },
-  proven: { text: 'Passes', tone: 'ok' },
-  estimated: { text: 'Estimated', tone: 'part' },
-  attested: { text: 'Attested', tone: 'part' },
-  partial: { text: 'Partly', tone: 'part' },
-  stale: { text: 'Stale', tone: 'part' },
-  open: { text: 'Not run', tone: 'na' },
-}
-const DECISION_TEXT: Record<string, Pill> = {
-  approved: { text: 'Approved', tone: 'ok' },
-  pending: { text: 'Waiting', tone: 'part' },
-  rejected: { text: 'Rejected', tone: 'fail' },
+const CHECK_TONE: Partial<Record<CellState, Pill['tone']>> = {
+  fails: 'fail', proven: 'ok', estimated: 'part', attested: 'part', stale: 'part',
 }
 
-const decisionPill = (status: string | null | undefined): Pill => DECISION_TEXT[status ?? ''] ?? { text: 'Not decided', tone: 'na' }
 const failing = (g: EstateGate) => g.checks.some((c) => checkCell(c) === 'fails') || g.approvalStatus === 'rejected'
 
 function PillCell({ pill }: { pill: Pill }) {
@@ -84,7 +73,7 @@ function ReleaseMatrix({ props }: { props: { filter: (typeof RELEASE_FILTERS)[nu
             <tr>
               <th scope="col">System</th>
               {cols.map(([key, label]) => <th scope="col" key={key}>{label}</th>)}
-              <th scope="col">Decision</th>
+              <th scope="col">Gate and review</th>
             </tr>
           </thead>
           <tbody>
@@ -93,9 +82,10 @@ function ReleaseMatrix({ props }: { props: { filter: (typeof RELEASE_FILTERS)[nu
                 <th scope="row"><Link href={`/systems/${encodeURIComponent(system.id)}`}>{system.name}</Link></th>
                 {cols.map(([key]) => {
                   const check = gate.checks.find((c) => c.key === key)
-                  return <td key={key}><PillCell pill={(check && CHECK_TEXT[checkCell(check)]) || { text: 'Not run', tone: 'na' }} /></td>
+                  if (!check) return <td key={key}>Not applicable</td>
+                  return <td key={key}><PillCell pill={{ text: gateCheckLabel(check), tone: CHECK_TONE[checkCell(check)] ?? 'na' }} /></td>
                 })}
-                <td><PillCell pill={decisionPill(gate.approvalStatus)} /></td>
+                <td>{releaseSummary(gate)}</td>
               </tr>
             ))}
           </tbody>

@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from src.application.services import ledger_service, run_events
 from src.application.services.clause_map_service import CATALOGUE_PATH, _csv_cell as _csv_text, clause_map
 from src.application.services.decision_seal_service import chain_head, entry_hash, evidence_records, list_seals
+from src.application.services.fairness_run_service import gate_snapshot
 from src.application.services.policy_export_service import published_policies
 from src.application.services.remediation_export_service import append_violation_remediation
 
@@ -170,7 +171,7 @@ def build_manifest(
         ]
         out.append({
             "system": {"id": system["id"], "name": system["name"], "riskTier": system["riskTier"]},
-            "gate": {k: gate.get(k) for k in ("verdict", "confidence", "checks", "reasons")},
+            "gate": gate_snapshot(gate),
             "clauseMap": clause_map(gate, frameworks=frameworks),
             "evidence": entries,
             "chainHead": chain_head(entries),
@@ -242,7 +243,7 @@ def manifest_csv(manifest: Dict[str, Any]) -> str:
         base = {"system_id": system.get("id"), "system_name": system.get("name")}
         gate = item.get("gate") or {}
         rows.append({"section": "gate", **base, "riskTier": system.get("riskTier"), "chainHead": item.get("chainHead"),
-                     **{k: gate.get(k) for k in ("verdict", "confidence", "reasons")}})
+                     **{k: gate.get(k) for k in ("verdict", "approvalStatus", "retired", "confidence", "reasons")}})
         rows += [{"section": "gate_checks", **base, **_flat(check)} for check in gate.get("checks") or []]
         for fw in (item.get("clauseMap") or {}).get("frameworks", []):
             rows += [{"section": "clauses", **base, "framework": fw.get("key"), **_flat(clause)} for clause in fw.get("clauses", [])]

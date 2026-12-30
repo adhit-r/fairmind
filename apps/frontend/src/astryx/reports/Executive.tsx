@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { releaseSummary } from '@/lib/assurance/releaseReadiness'
 import type { Decision, Governed, Oversight, ReportModel, Road, RiskModel } from './types'
 import { axisPct, heatZone, waterfall } from './geometry'
 import { Card, Empty, Hero, Legend, Pill, ZonePill, dayWord, num, word } from './parts'
@@ -154,8 +155,9 @@ export function DecisionsCard({ list }: { list: Decision[] }) {
           {list.map((d) => (
             <li key={d.id}>
               <div>
-                <div className="t">{d.systemName}</div>
-                <div className="s">Requested by {d.requestedBy ?? 'the agent'}</div>
+                <div className="t">{d.systemId ? <Link href={`/systems/${encodeURIComponent(d.systemId)}`}>{d.systemName}</Link> : d.systemName}</div>
+                <div className="s">{releaseSummary({ verdict: d.verdict ?? null, approvalStatus: d.approvalStatus })}</div>
+                <div className="s">{d.requestedBy ? `Requested by ${d.requestedBy}` : 'Requester not recorded'}</div>
               </div>
               <Pill tone="need">{dayWord(d.waitingDays)}</Pill>
             </li>

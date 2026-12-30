@@ -928,6 +928,11 @@ def _span(hours: float) -> str:
     return f"{n} hour{'s' if n != 1 else ''}"
 
 
+def gate_snapshot(gate: Dict[str, Any]) -> Dict[str, Any]:
+    """Freeze the effective gate and the decision together, never a pending request's proposed verdict."""
+    return {key: gate.get(key) for key in ("verdict", "approvalStatus", "retired", "confidence", "checks", "reasons")}
+
+
 def apply_release_decision(gate: Dict[str, Any], approval_status: str, last_decision: Optional[str]) -> None:
     """Keep the public rejection in force while a reviewer considers the current evidence."""
     gate["approvalStatus"] = approval_status

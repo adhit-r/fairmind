@@ -105,6 +105,7 @@ function RunVerdict({ run }: { run: EngineRun }) {
     <ResultPill status={run.status} />
     {Boolean(run.thresholdLoosened?.length) && <Pill tone="warn">Loosened thresholds · not counted as proof</Pill>}
     {run.partialRead && run.status === 'passed' && <Pill tone="warn">Partial live-run coverage · not counted as proof</Pill>}
+    {run.modelDecided && run.status === 'passed' && <Pill tone="warn">Decided by your model · does not close a finding</Pill>}
   </>
 }
 

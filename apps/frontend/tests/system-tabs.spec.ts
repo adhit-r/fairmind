@@ -363,7 +363,9 @@ test.describe('System page tabs', () => {
 
   test('a green gate still shows a pending decision and separates attestations from proof', async ({ page }) => {
     await page.route('**/api/v1/ai-governance/systems/sys-a/gate**', (route) => json(route, {
-      ...gate, verdict: 'go', checks: [passingFairness, { ...checks[1], state: 'attested' }], reasons: [],
+      ...gate, verdict: 'go', checks: [
+        passingFairness, { ...checks[1], state: 'attested', evidenceClass: 'manual', evidenceId: 'statement-1', confidence: 0.3 },
+      ], reasons: [],
       proven: 1, attested: 1, failing: 0, open: 0, approvalStatus: 'pending',
     }))
     await page.route('**/api/v1/ai-governance/approval/system/sys-a**', route => json(route, {
@@ -372,7 +374,7 @@ test.describe('System page tabs', () => {
     await page.goto('/systems/sys-a')
     const overview = page.getByRole('region', { name: 'Release overview' })
     await expect(overview.getByText('Evidence ready · Awaiting reviewer')).toBeVisible()
-    await expect(overview.getByText(/1 proven by evidence · 1 attested by people/)).toBeVisible()
+    await expect(overview.getByText(/1 measured · 1 attested/)).toBeVisible()
     await expect(overview.getByText('Approval recorded')).toHaveCount(0)
   })
 

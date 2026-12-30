@@ -31,9 +31,12 @@ export const when = (iso?: string | null) => {
   })
 }
 
-/** The request status, with "not requested" when there is no request. */
-export const approvalStatusOf = (gate: ReleaseGate | null, approval: ApprovalStatus | null) =>
-  approval?.request?.status ?? gate?.approvalStatus ?? 'not_requested'
+/** Separate reads can straddle a decision. Never combine a newer approval with an older gate. */
+export function approvalStatusOf(gate: ReleaseGate | null, approval: ApprovalStatus | null) {
+  const status = approval?.request === null ? 'not_requested' : approval?.request?.status
+  if (status && gate?.approvalStatus && status !== gate.approvalStatus) return 'unavailable'
+  return status ?? gate?.approvalStatus ?? 'unavailable'
+}
 
 /** Who does a path step. The autopilot's own plan wins; otherwise measured runs can be done by the agent, statements and uploads need a person. */
 export function stepWho(step: Pick<GatePathStep, 'check' | 'action' | 'evidenceClass'>, plan: AutopilotStep[] | undefined): 'agent' | 'person' {

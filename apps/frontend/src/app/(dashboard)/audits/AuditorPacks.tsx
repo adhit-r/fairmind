@@ -28,8 +28,19 @@ const day = (ts: string | null) => {
 
 /** The Auditor packs tab of Audits. */
 export function AuditorPacks() {
-  const { selectedOrg } = useOrg()
-  return <PackList key={selectedOrg?.id} />
+  const { selectedOrg, isLoading, error, refreshOrgs } = useOrg()
+  // The list remounts on organisation changes. Only accept a draft for a confirmed organisation.
+  if (!selectedOrg) {
+    if (isLoading) return <Skeleton height={170} />
+    return (
+      <EmptyState
+        title="Select an organisation to build a pack"
+        description={error ?? 'No organisation is selected.'}
+        actions={<Button label="Reload organisations" onClick={() => void refreshOrgs()} />}
+      />
+    )
+  }
+  return <PackList key={selectedOrg.id} />
 }
 
 function PackList() {

@@ -1427,6 +1427,7 @@ test('requires conditions for a resubmission while the previous rejection holds 
   await page.getByRole('button', { name: 'Decide', exact: true }).click()
   const form = page.getByRole('dialog', { name: 'Release decision' })
   await expect(form).toContainText('Request approval-1 · Conditional go')
+  await expect(form).toContainText('Release blocked · Awaiting reviewer')
   await expect(form).toContainText('The previous rejection keeps the release at no go')
   const approve = form.getByRole('button', { name: 'Approve release' })
   const conditions = form.getByRole('textbox', { name: /Conditions/ })
@@ -1547,11 +1548,16 @@ test('refreshes the selected request when the server reports a concurrent decisi
 test('withholds review when the gate and the current request disagree', async ({ page }) => {
   await mockWorkbench(page, { initialApprovalRequest: pending })
   await page.route('**/systems/system-1/gate**', (route) => fulfillJson(route, {
-    systemId: system.id, verdict: 'go', approvalStatus: 'rejected', reasons: [], checks: [],
+    systemId: system.id, verdict: 'go', approvalStatus: 'rejected', confidence: 0.72, reasons: [], checks: [],
   }))
   await page.goto(decisionUrl)
+  await expect(page.getByRole('region', { name: 'Release overview' })).toContainText('Approval status unavailable')
   await expect(page.getByText('Could not verify this request')).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Release decision' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'How the verdict was reached' }).click()
+  const explanation = page.getByRole('dialog', { name: 'How the verdict was reached' })
+  await expect(explanation).toContainText('Approval status unavailable')
+  await expect(explanation).not.toContainText('Request rejected')
 })
 
 for (const source of ['approval-requests', 'systems']) {

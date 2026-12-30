@@ -16,6 +16,7 @@ import logging
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote, urlencode
@@ -39,7 +40,7 @@ from src.application.services.governance_assurance_service import (
     OrgMembership,
     member_user_matches,
 )
-from src.application.services.fairness_run_service import ATTESTATION_CONFIDENCE, counted_runs, gate_check, gate_checks
+from src.application.services.fairness_run_service import ATTESTATION_CONFIDENCE, counted_runs, gate_check, gate_checks, gate_snapshot
 from src.application.services.system_kinds import SYSTEM_KINDS
 from src.application.services.system_lifecycle_service import (
     ACTIVE_REMEDIATION_STATUSES,
@@ -3307,7 +3308,7 @@ def generate_audit_report(
         "evidence": evidence_data,
         "remediation": remediation_data,
         "approvals": approvals_data,
-        "gate": {"verdict": gate.get("verdict"), "confidence": gate.get("confidence"), "checks": gate.get("checks", []), "reasons": gate.get("reasons", [])},
+        "gate": gate_snapshot(gate),
         "clauseMap": clause_map(gate, frameworks=report_frameworks),
         "generatedAt": _utc_now_iso(),
     }
@@ -3816,6 +3817,11 @@ class RoleReportSnapshotRequest(BaseModel):
     system_id: Optional[str] = None
     framework: Optional[str] = None
     narrative: Optional[str] = Field(default=None, max_length=4000)
+    expected_gate_revision: Optional[str] = Field(default=None, min_length=64, max_length=64)
+
+    def check_gate_revision(self, model: dict) -> None:
+        if self.expected_gate_revision is not None and self.expected_gate_revision != model.get("gateRevision"):
+            raise HTTPException(status_code=409, detail="Release checks or decisions changed. Reload the report and review the current rows.")
 
 
 ROLE_REPORT_TITLES = {
@@ -3831,7 +3837,7 @@ def _role_report_model(db: Session, http: Request, current_user: TokenData, role
 
     if system_id:
         _require_system_access(db, system_id, current_user)
-    sources = Sources(gate_payload=_gate_payload, verify_run_chain=_verify_chain)
+    sources = Sources(gate_payload=partial(_gate_payload, for_report=True), verify_run_chain=_verify_chain)
     return build_overview(db, _caller_org(http), role, sources, system_id or None, framework or None)
 
 
@@ -3861,6 +3867,7 @@ async def reword_report_briefing(
     from src.application.services.report_briefing_service import briefing_with_model
 
     model = await run_in_threadpool(_role_report_model, db, http, current_user, body.role, body.system_id, body.framework)
+    body.check_gate_revision(model)
     row = await run_in_threadpool(_ai_row, db, _caller_org(http))
     if not row or not row["enabled"]:
         return model["briefing"]
@@ -3881,6 +3888,7 @@ def seal_role_report(
     from src.application.services.evidence_pack_service import manifest_digest
 
     model = _role_report_model(db, http, current_user, body.role, body.system_id, body.framework)
+    body.check_gate_revision(model)
     narrative = (body.narrative or "").strip() or None
     actor, now = _authenticated_actor(current_user), _utc_now_iso()
     digest = manifest_digest({"version": 2, "model": model, "narrative": narrative})
