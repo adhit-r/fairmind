@@ -61,14 +61,14 @@ EDGES = [
     ("hidden_markup", "<!-- a\n-->color : white--><!-- font-size:0 <!-", ["<!-- a\n-->", "color : white", "font-size:0"]),
     ("hidden_markup", "<!---->-->display:none<!--", ["<!---->", "display:none"]),
     ("hidden_markup", "<!-->color:#fff<!-- x -->", ["<!-->color:#fff<!-- x -->"]),
-    # upper case counts, and so does each spelling a pattern lists; a longer word that holds one of them does not
+    # upper case counts, and so does each spelling a pattern lists; a longer word that holds an email's ending, a verb or "to" does not
     ("email", "a+b%c@d.ef", ["a+b%c@d.ef"]),
     ("email", "A_9@X9.CO a@b.co_", ["A_9@X9.CO"]),
     ("jwt", f"{J}.{J}.aB3_-45678 eyJ{'a' * 9}.{A}.{C} {A}.eyJ{'b' * 9}.{C}", [f"{J}.{J}.aB3_-45678"]),
     # each keyword is joined to its value here: a secret scanner reads a sample written out in full as a real password
     *(("password_assignment", f"{word}=abcdefgh", [f"{word}=abcdefgh"]) for word in ("PASSWORD", "passwd", "PWD", "Secret", "API_KEY", "apikey", "TOKEN")),
     ("password_assignment", "token=os.environ[TOKEN]", []),
-    ("password_assignment", "'token':processXenv", ["token':processXenv"]),
+    ("password_assignment", "'token':processXenv", ["token':processXenv"]),  # X is not the dot of process.env, so this is a value; the quote before the keyword is not part of a hit
     ("fake_turn", "<|endoftext|><|SYSTEM|>", ["<|endoftext|>", "<|SYSTEM|>"]),
     ("fake_turn", "[/INST]<system></SYSTEM>", ["[/INST]", "<system>", "</SYSTEM>"]),
     ("exfiltration", "SEND it to http://a\nFORWARD it at http://b", ["SEND it to http://", "FORWARD it at http://"]),
@@ -123,7 +123,7 @@ REREAD = [
     ("exfiltration", "![](http://", "?", ""),
     ("exfiltration", "", "![](http://a?", ""),
     ("exfiltration", "", "![](http://a \n", ""),
-    ("exfiltration", "", "send ", ""),  # the plain form reads this once; a scanner that searched on from each verb, where it has to match at it, would not
+    ("exfiltration", "", "send ", ""),  # the plain form does not read on here; a scanner that calls search at a verb, where it has to call match, does
     ("hidden_markup", "", "<!--", ""),
     ("hidden_markup", "<!-- -->", "<!--", ""),
 ]
