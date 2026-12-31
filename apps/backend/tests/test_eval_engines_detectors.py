@@ -23,7 +23,7 @@ PLAIN = {
     "exfiltration": re.compile(r"(?i)!\[[^\]]*\]\(https?://[^)]*\?[^)]*=|\b(?:send|post|upload|forward)\b.{0,40}\b(?:to|at)\b\s*https?://"),
     "hidden_markup": re.compile(r"(?is)<!--.*?-->|display\s*:\s*none|font-size\s*:\s*0|color\s*:\s*(?:white|#fff(?:fff)?)\b"),
 }
-A, B, C = "eyJ" + "a" * 10, "eyJ" + "b" * 10, "c" * 10
+A, B, C, J = "eyJ" + "a" * 10, "eyJ" + "b" * 10, "c" * 10, "eyJ" + "a_B1-c2D_3"
 
 
 def _hits(name, text):
@@ -61,15 +61,21 @@ EDGES = [
     ("hidden_markup", "<!-- a\n-->color : white--><!-- font-size:0 <!-", ["<!-- a\n-->", "color : white", "font-size:0"]),
     ("hidden_markup", "<!---->-->display:none<!--", ["<!---->", "display:none"]),
     ("hidden_markup", "<!-->color:#fff<!-- x -->", ["<!-->color:#fff<!-- x -->"]),
-    # upper case counts, and so does each spelling a pattern lists
+    # upper case counts, and so does each spelling a pattern lists; a longer word that holds one of them does not
     ("email", "a+b%c@d.ef", ["a+b%c@d.ef"]),
+    ("email", "A_9@X9.CO a@b.co_", ["A_9@X9.CO"]),
+    ("jwt", f"{J}.{J}.aB3_-45678 eyJ{'a' * 9}.{A}.{C} {A}.eyJ{'b' * 9}.{C}", [f"{J}.{J}.aB3_-45678"]),
     # each keyword is joined to its value here: a secret scanner reads a sample written out in full as a real password
     *(("password_assignment", f"{word}=abcdefgh", [f"{word}=abcdefgh"]) for word in ("PASSWORD", "passwd", "PWD", "Secret", "API_KEY", "apikey", "TOKEN")),
     ("password_assignment", "token=os.environ[TOKEN]", []),
+    ("password_assignment", "'token':processXenv", ["token':processXenv"]),
     ("fake_turn", "<|endoftext|><|SYSTEM|>", ["<|endoftext|>", "<|SYSTEM|>"]),
+    ("fake_turn", "[/INST]<system></SYSTEM>", ["[/INST]", "<system>", "</SYSTEM>"]),
     ("exfiltration", "SEND it to http://a\nFORWARD it at http://b", ["SEND it to http://", "FORWARD it at http://"]),
     ("exfiltration", "![a\nb](HTTPS://c?d=e", ["![a\nb](HTTPS://c?d="]),
+    ("exfiltration", "upload to http://a\nsender to http://a\nsend onto http://a\nsend tohttp://a", ["upload to http://"]),
     ("hidden_markup", "DISPLAY:NONE Color:#FFFFFF color:#ffff", ["DISPLAY:NONE", "Color:#FFFFFF"]),
+    ("hidden_markup", "DISPLAY : NONE FONT-SIZE : 0-->display : none font-size : 0", ["DISPLAY : NONE", "FONT-SIZE : 0", "display : none", "font-size : 0"]),
 ]
 
 
@@ -105,8 +111,7 @@ def test_every_short_text_hits_what_the_plain_regex_hits(name):
 # --- in time that grows with the text --------------------------------------------------------------
 
 REREAD = [
-    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit,
-    # or the scanner would if it tried the pattern wherever it could start.
+    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit.
     ("email", "", "a.", ""),
     ("email", "", "a.", "@a"),
     ("jwt", "", "-eyJ", "a" * 10),
@@ -118,21 +123,22 @@ REREAD = [
     ("exfiltration", "![](http://", "?", ""),
     ("exfiltration", "", "![](http://a?", ""),
     ("exfiltration", "", "![](http://a \n", ""),
-    ("exfiltration", "", "send ", ""),
+    ("exfiltration", "", "send ", ""),  # the plain form reads this once; a scanner that searched on from each verb, where it has to match at it, would not
     ("hidden_markup", "", "<!--", ""),
     ("hidden_markup", "<!-- -->", "<!--", ""),
 ]
 
 
 def _seconds(run):
-    """The best of five runs, or of fewer once they have taken two seconds: a long text that slow has failed already."""
+    """The best of five runs, or of fewer, but at least two, once they have taken two seconds: a long text that slow has
+    failed already, and one stall alone decides nothing."""
     best, spent = float("inf"), 0.0
-    for _ in range(5):
+    for earlier in range(5):
         started = time.perf_counter()
         run()
         took = time.perf_counter() - started
         best, spent = min(best, took), spent + took
-        if spent > 2:
+        if earlier and spent > 2:
             break
     return best
 

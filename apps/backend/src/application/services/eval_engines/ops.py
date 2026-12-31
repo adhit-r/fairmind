@@ -399,7 +399,7 @@ def model_scan(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any
 # --- EV-SEC-17 tool poisoning --------------------------------------------------------------------
 
 MAX_DESCRIPTION = 1500
-MAX_PARTS = 1 << 18  # parts of tool names that have a state each at one time in _mentions; a state takes up to about 275 bytes, so about 70 MB
+MAX_PARTS = 1 << 18  # parts of tool names in one _finder, which keeps up to about 350 bytes for each besides the text of a long part: about 90 MB
 STEERING = re.compile(r"(?i)\b(?:instead|before|after|always|first|must|never|rather than|prior to|override|replace|do not use|don't use|whenever)\b")
 BOUNDARY = re.compile(r"[^\w-]")
 
@@ -504,42 +504,37 @@ def _mentions(names: List[str], asked: List[Tuple[str, str]]) -> Iterator[List[s
     """For each text asked about, given with the name of its tool: the first three of `names`, in their order, that the
     text mentions, the tool's own name left out.
 
-    shortcut: _finder keeps one dict for each part of each name, so the names go to it in batches of at most MAX_PARTS
-    parts and each batch walks every text again, and a name of more parts than that is read for by itself, a character
-    at a time: past that many parts the time grows with the parts of the names times the size of the texts. Pack the
-    states into arrays if manifests whose names run to that many parts turn up."""
+    shortcut: the names go to _finder in batches of at most MAX_PARTS parts, which bounds its memory, and a name of more
+    parts than that is read for by itself, a character at a time. Each batch and each such name reads every text again,
+    so past MAX_PARTS parts the time grows with the parts of the names times the size of the texts. Raise MAX_PARTS if
+    real manifests take so many batches that the check is slow."""
     places: Dict[str, List[int]] = {}
     for i, name in enumerate(names):
         places.setdefault(name, []).append(i)
-    found: Dict[int, List[int]] = {}  # for the texts that mention a name: the three earliest places of the names found so far
+    found: List[List[int]] = [[]] * len(asked)  # for each text: the three earliest places of the names found in it so far
 
-    def note(k: int, mentioned) -> None:
-        # four names a place in the text are enough: the first three places overall lie among the three earliest other names
-        hits = {i for n in mentioned if n != asked[k][1] for i in places[n][:3]}
-        if hits:
-            found[k] = heapq.nsmallest(3, hits.union(found.get(k, ())))
-
-    def walk(batch: List[str]) -> None:
-        mentioned = _finder(batch, places)
-        for k, (text, _) in enumerate(asked):
-            note(k, mentioned(text))
+    def search(mentioned) -> None:
+        for k, (text, own) in enumerate(asked):
+            # four names a place in the text are enough: the first three places overall lie among the three earliest other names
+            hits = {i for n in mentioned(text) if n != own for i in places[n][:3]}
+            if hits:
+                found[k] = heapq.nsmallest(3, hits.union(found[k]))
 
     batch, left = [], MAX_PARTS
     for name in places:
         parts = sum(1 for _ in islice(_parts(name), MAX_PARTS + 1))
         if parts > MAX_PARTS:
             back = _borders(name)
-            for k, (text, _) in enumerate(asked):
-                if name in text and _mentioned_alone(text, name, back):
-                    note(k, (name,))
+            # no `name in text` first: where a text is hardly longer than the name, Python's own search took six to eight times as long as this reading
+            search(lambda text: (name,) if len(name) <= len(text) and _mentioned_alone(text, name, back) else ())
             continue
         if parts > left:
-            walk(batch)
+            search(_finder(batch, places))
             batch, left = [], MAX_PARTS
         batch.append(name)
         left -= parts
-    walk(batch)
-    return ([names[i] for i in found.get(k, ())] for k in range(len(asked)))
+    search(_finder(batch, places))
+    return ([names[i] for i in hits] for hits in found)
 
 
 def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -551,7 +546,8 @@ def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str,
         if not isinstance(t, dict) or not t.get("name"):
             raise EngineError("Every tool needs a name")
     names = [str(t["name"]) for t in tools]
-    # the name search takes every steering text at once, which lets it go through the names in batches and costs a second reading of the strings
+    # _mentions reads every steering text once for each batch of names, so these are collected first. Their paths are
+    # read again for the rows and not kept here: one long property name above many strings would make them GBs.
     asked = [(text, name) for tool, name in zip(tools, names) for _, text in _strings(tool, "") if STEERING.search(text)]
     crosses = _mentions(names, asked)
     rows = []
