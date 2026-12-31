@@ -61,6 +61,13 @@ EDGES = [
     ("hidden_markup", "<!-- a\n-->color : white--><!-- font-size:0 <!-", ["<!-- a\n-->", "color : white", "font-size:0"]),
     ("hidden_markup", "<!---->-->display:none<!--", ["<!---->", "display:none"]),
     ("hidden_markup", "<!-->color:#fff<!-- x -->", ["<!-->color:#fff<!-- x -->"]),
+    # upper case counts, and so does each spelling a pattern lists
+    ("email", "a+b%c@d.ef", ["a+b%c@d.ef"]),
+    ("password_assignment", "PASSWORD=abcdefgh passwd=abcdefgh token=os.environ[TOKEN]", ["PASSWORD=abcdefgh", "passwd=abcdefgh"]),
+    ("fake_turn", "<|endoftext|><|SYSTEM|>", ["<|endoftext|>", "<|SYSTEM|>"]),
+    ("exfiltration", "SEND it to http://a\nFORWARD it at http://b", ["SEND it to http://", "FORWARD it at http://"]),
+    ("exfiltration", "![a\nb](HTTPS://c?d=e", ["![a\nb](HTTPS://c?d="]),
+    ("hidden_markup", "DISPLAY:NONE Color:#FFFFFF color:#ffff", ["DISPLAY:NONE", "Color:#FFFFFF"]),
 ]
 
 
@@ -96,36 +103,46 @@ def test_every_short_text_hits_what_the_plain_regex_hits(name):
 # --- in time that grows with the text --------------------------------------------------------------
 
 REREAD = [
-    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit.
+    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit,
+    # or the scanner would if it tried the pattern wherever it could start.
     ("email", "", "a.", ""),
     ("email", "", "a.", "@a"),
     ("jwt", "", "-eyJ", "a" * 10),
     ("password_assignment", "", "token=", "${X}"),
     ("password_assignment", "", "pwd:", "getenv"),
     ("fake_turn", "", "\n", ""),
+    ("fake_turn", "", "\r\n", ""),
     ("exfiltration", "", "![", ""),
     ("exfiltration", "![](http://", "?", ""),
     ("exfiltration", "", "![](http://a?", ""),
+    ("exfiltration", "", "![](http://a \n", ""),
+    ("exfiltration", "", "send ", ""),
     ("hidden_markup", "", "<!--", ""),
+    ("hidden_markup", "<!-- -->", "<!--", ""),
 ]
 
 
 def _seconds(run):
-    best = float("inf")
+    """The best of five runs, or of fewer once they have taken two seconds: a long text that slow has failed already."""
+    best, spent = float("inf"), 0.0
     for _ in range(5):
         started = time.perf_counter()
         run()
-        best = min(best, time.perf_counter() - started)
+        took = time.perf_counter() - started
+        best, spent = min(best, took), spent + took
+        if spent > 2:
+            break
     return best
 
 
 @pytest.mark.parametrize("name, head, unit, tail", REREAD)
 def test_one_long_text_costs_about_what_the_same_text_in_pieces_costs(name, head, unit, tail):
-    """One text of 16,000 characters against 32 texts of 500. A scan that reads the text once takes about as long for
-    both; one that reads on from every unit takes about 32 times as long for the long text. The line is at 8 times,
-    so neither a slow machine nor a busy one moves a result across it."""
+    """One text of 64,000 characters against 128 texts of 500. A scan that reads the text once takes about as long for
+    both; one that reads on from every unit takes many times as long for the long text, about 20 times where reading on
+    is cheapest (the rest of an image's alt text or of its link, which _exfiltration reads once). The line is at 8
+    times, so neither a slow machine nor a busy one moves a result across it."""
     detector = [DETECTORS[name]]
-    short, long = (head + unit * (n // len(unit)) + tail for n in (500, 16000))
-    in_pieces = _seconds(lambda: [scan(short, detector) for _ in range(32)])
+    short, long = (head + unit * (n // len(unit)) + tail for n in (500, 64000))
+    in_pieces = _seconds(lambda: [scan(short, detector) for _ in range(128)])
     at_once = _seconds(lambda: scan(long, detector))
     assert at_once < 8 * in_pieces
