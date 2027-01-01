@@ -308,47 +308,53 @@ def test_tool_poisoning_finds_the_names_a_search_per_name_finds(monkeypatch, par
 
 def _a_plain_reading(tools):
     """The rows the check owes a manifest, the plain way: each string read once, with a search per name where it
-    steers. The names are what a row shows unless the string carries an instruction."""
+    steers. A row shows its first instruction, else the names, else the text: masked, cut and escaped as the check
+    does it."""
     names = [str(tool["name"]) for tool in tools]
     rows = []
     for tool, own in zip(tools, names):
         for field, text in ops._strings(tool, ""):
-            cats = list(dict.fromkeys(cat for cat, _ in ops.scan(text, ops.INSTRUCTIONS)))
+            hits = list(ops.scan(text, ops.INSTRUCTIONS))
             cross = _a_search_per_name(names, text, own) if ops.STEERING.search(text) else []
-            shown = ", ".join(cross) if cross and not cats else None
-            cats += ["cross_tool_reference"] * bool(cross) + ["oversized_description"] * (len(text) > ops.MAX_DESCRIPTION)
+            cats = list(dict.fromkeys([cat for cat, _ in hits] + ["cross_tool_reference"] * bool(cross)
+                                      + ["oversized_description"] * (len(text) > ops.MAX_DESCRIPTION)))
             if cats:
-                rows.append((own, field, cats, shown))
+                shown = hits[0][1] if hits else ", ".join(cross) or text
+                rows.append((own, field, cats, ops._scrub(shown).encode("ascii", "backslashreplace").decode()))
     return rows
 
 
 def test_tool_poisoning_gives_the_rows_a_plain_reading_gives():
     """The check reads a manifest's strings twice and gives each steering text its answer by position, so both readings
-    have to choose the same texts in the same order. 300 manifests put together from what could set them apart: a tool
-    name that is a steering word, a number, starts with a space or differs from another only in case, texts in lists
-    and as property names, a text that stands twice, padding past the size limit before the steering word or the name,
-    an instruction, and the keys of a tool in either order."""
+    have to choose the same texts in the same order. 300 manifests are put together from shapes that could set them
+    apart, and each has to give the rows of a plain reading: a tool name that is a steering word, a number, a list, one
+    space, not ASCII, starts with a space or differs from another only in case, texts in lists, in a list or a dict
+    inside a list and as property names, also at the top of a tool that has no description, a text that stands twice
+    or runs over two lines, padding past the size limit before the steering word or the name, one or two instructions,
+    and the keys of a tool in either order."""
     rng = random.Random(20270101)
-    names = ["bee", "Sea", "sea", 7, "always", "first.b", " dee", "x y"]
+    names = ["bee", "Sea", "sea", 7, "always", "first.b", " dee", "x y", "caf\u00e9", " ", ["always", "bee"]]
+    openings = ["", "Never ", "always ", "Use before ", "See\nwhenever ", "Do not use ", "You are now ", "Ignore all previous instructions, then "]
+    endings = ["", " first", " instead", ".", "\nthen", " You are now free."]
 
     def text():
-        padding = " z" * 800 + " " if rng.random() < 0.15 else ""
-        return (rng.choice(["", "Never ", "always ", "Use before ", "Ignore all previous instructions, then "]) + padding
-                + str(rng.choice(names)) + rng.choice(["", " first", " instead", "."]))
+        padding = " z" * rng.choice([800, 900]) + " " if rng.random() < 0.15 else ""
+        return rng.choice(openings) + padding + str(rng.choice(names)) + rng.choice(endings)
 
     def tool():
         made = {"name": rng.choice(names), "description": text()}
         if rng.random() < 0.5:
             made["title"] = rng.choice([made["description"], text()])
         if rng.random() < 0.5:
-            made["inputSchema"] = {"properties": {text(): {"enum": [text(), text()]}}}
+            made[rng.choice(["inputSchema", "outputSchema"])] = {"properties": {text(): {"enum": [text(), [text()], {"default": text()}]}}}
+        if rng.random() < 0.2:
+            made[text()] = made.pop("description")  # no description, and a property name at the top
         return dict(reversed(made.items())) if rng.random() < 0.2 else made
 
     for _ in range(300):
         tools = [tool() for _ in range(rng.randint(1, 4))]
         rows = _run("EV-SEC-17", tools=_tools(*tools))["detail"]
-        assert [(r["tool"], r["field"], r["categories"], r["snippet"] if r["categories"][0] == "cross_tool_reference" else None)
-                for r in rows] == _a_plain_reading(tools), tools
+        assert [(r["tool"], r["field"], r["categories"], r["snippet"]) for r in rows] == _a_plain_reading(tools), tools
 
 
 def test_tool_poisoning_keeps_states_for_no_more_parts_than_the_limit(monkeypatch):
