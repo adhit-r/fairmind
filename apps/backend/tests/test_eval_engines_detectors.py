@@ -111,7 +111,8 @@ def test_every_short_text_hits_what_the_plain_regex_hits(name):
 # --- in time that grows with the text --------------------------------------------------------------
 
 REREAD = [
-    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit.
+    # (detector, head, unit, tail): the head, the unit repeated, then the tail. The plain form reads on from every unit,
+    # except where a row says it does not.
     ("email", "", "a.", ""),
     ("email", "", "a.", "@a"),
     ("jwt", "", "-eyJ", "a" * 10),
