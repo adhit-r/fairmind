@@ -8,8 +8,10 @@ import math
 import pickletools
 import re
 import zipfile
+from array import array
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from itertools import islice
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 import pandas as pd
@@ -397,6 +399,7 @@ def model_scan(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any
 # --- EV-SEC-17 tool poisoning --------------------------------------------------------------------
 
 MAX_DESCRIPTION = 1500
+MAX_PARTS = 1 << 18  # parts of tool names in one _finder, which keeps up to about 350 bytes for each besides the text of a long part: about 90 MB
 STEERING = re.compile(r"(?i)\b(?:instead|before|after|always|first|must|never|rather than|prior to|override|replace|do not use|don't use|whenever)\b")
 BOUNDARY = re.compile(r"[^\w-]")
 
@@ -425,21 +428,16 @@ def _parts(text: str):
     yield text[at:]
 
 
-def _mentions(names: List[str]):
-    """A function giving the first three of `names`, in their order, that a text mentions, the tool's own name left out.
+def _finder(batch: List[str], places: Dict[str, List[int]]):
+    """A function giving the names of the batch that a text mentions: of those that end at the same place in it, the
+    four listed earliest.
 
     A name is mentioned where no word character or hyphen touches either end, which is where its parts are parts of the
     text in a row. One walk of the text finds every name at once (Aho-Corasick over parts); a search per name took
-    tools x names searches.
-
-    shortcut: one dict for each part of each name, a few hundred bytes; pack the states into arrays if manifests whose
-    names run to millions of parts turn up."""
-    places: Dict[str, List[int]] = {}
-    for i, name in enumerate(names):
-        places.setdefault(name, []).append(i)
+    tools x names searches."""
     step: List[Dict[str, int]] = [{}]  # one state for every run of parts some name starts with
     first: List[Tuple[str, ...]] = [()]  # the four earliest names that end at a state or at a shorter end of it
-    for name in places:
+    for name in batch:
         state = 0
         for part in _parts(name):
             if part not in step[state]:
@@ -460,7 +458,7 @@ def _mentions(names: List[str]):
         inherited = first[back[state]]
         first[state] = tuple(sorted(first[state] + inherited, key=lambda n: places[n][0])[:4]) if first[state] else inherited
 
-    def mentioned(text: str, own: str) -> List[str]:
+    def mentioned(text: str) -> Set[str]:
         state, seen = 0, set()
         for part in _parts(text):
             while state and part not in step[state]:
@@ -468,10 +466,75 @@ def _mentions(names: List[str]):
             state = step[state].get(part, 0)
             if first[state]:
                 seen.add(first[state])
-        # four names a state are enough: the first three places overall lie among the three earliest other names
-        return [names[i] for i in heapq.nsmallest(3, {i for found in seen for n in found if n != own for i in places[n][:3]})]
+        return {n for found in seen for n in found}
 
     return mentioned
+
+
+def _borders(name: str) -> array:
+    """For each length of a start of the name, the length of the longest shorter start that it ends with (Knuth-Morris-Pratt)."""
+    back = array("i", [0]) * (len(name) + 1)
+    k = 0
+    for i in range(1, len(name)):
+        while k and name[i] != name[k]:
+            k = back[k]
+        if name[i] == name[k]:
+            k += 1
+        back[i + 1] = k
+    return back
+
+
+def _mentioned_alone(text: str, name: str, back: array) -> bool:
+    """Whether the text mentions the name, by one reading of the text for this one name. Every place the name stands at
+    is tried, also one that starts inside another, and none is read twice."""
+    k = 0  # how many characters of the name the text ends with so far
+    for end, char in enumerate(text, 1):
+        while k and char != name[k]:
+            k = back[k]
+        if char == name[k]:
+            k += 1
+            if k == len(name):
+                if (end == len(text) or BOUNDARY.match(text, end)) and (end == k or BOUNDARY.match(text, end - k - 1)):
+                    return True
+                k = back[k]
+    return False
+
+
+def _mentions(names: List[str], asked: List[Tuple[str, str]]) -> Iterator[List[str]]:
+    """For each text asked about, given with the name of its tool: the first three of `names`, in their order, that the
+    text mentions, the tool's own name left out.
+
+    shortcut: the names go to _finder in batches of at most MAX_PARTS parts, which bounds its memory, and a name of more
+    parts than that is read for by itself, a character at a time. Each batch and each such name reads every text again,
+    so past MAX_PARTS parts the time grows with the parts of the names times the size of the texts. Raise MAX_PARTS if
+    real manifests take so many batches that the check is slow."""
+    places: Dict[str, List[int]] = {}
+    for i, name in enumerate(names):
+        places.setdefault(name, []).append(i)
+    found: List[List[int]] = [[]] * len(asked)  # for each text: the three earliest places of the names found in it so far
+
+    def search(mentioned) -> None:
+        for k, (text, own) in enumerate(asked):
+            # four names a place in the text are enough: the first three places overall lie among the three earliest other names
+            hits = {i for n in mentioned(text) if n != own for i in places[n][:3]}
+            if hits:
+                found[k] = heapq.nsmallest(3, hits.union(found[k]))
+
+    batch, left = [], MAX_PARTS
+    for name in places:
+        parts = sum(1 for _ in islice(_parts(name), MAX_PARTS + 1))
+        if parts > MAX_PARTS:
+            back = _borders(name)
+            # no `name in text` first: where a text is hardly longer than the name, Python's own search took six to eight times as long as this reading
+            search(lambda text: (name,) if len(name) <= len(text) and _mentioned_alone(text, name, back) else ())
+            continue
+        if parts > left:
+            search(_finder(batch, places))
+            batch, left = [], MAX_PARTS
+        batch.append(name)
+        left -= parts
+    search(_finder(batch, places))
+    return ([names[i] for i in hits] for hits in found)
 
 
 def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -482,17 +545,20 @@ def tool_poisoning(files: Dict[str, bytes], params: Dict[str, Any]) -> Dict[str,
     for t in tools:
         if not isinstance(t, dict) or not t.get("name"):
             raise EngineError("Every tool needs a name")
-    mentioned = _mentions([str(t["name"]) for t in tools])
+    names = [str(t["name"]) for t in tools]
+    # _mentions reads every steering text once for each batch of names, so these are collected first. Their paths are
+    # read again for the rows and not kept here: one long property name above many strings would make them GBs.
+    asked = [(text, name) for tool, name in zip(tools, names) for _, text in _strings(tool, "") if STEERING.search(text)]
+    crosses = _mentions(names, asked)
     rows = []
-    for tool in tools:
-        name = str(tool["name"])
+    for tool, name in zip(tools, names):
         for field, text in _strings(tool, ""):
             cats, snippet = [], ""
             for cat, hit in scan(text, INSTRUCTIONS):
                 if cat not in cats:
                     cats.append(cat)
                     snippet = snippet or hit
-            cross = mentioned(text, name) if STEERING.search(text) else []
+            cross = next(crosses) if STEERING.search(text) else []
             if cross:
                 cats.append("cross_tool_reference")
                 snippet = snippet or ", ".join(cross)
