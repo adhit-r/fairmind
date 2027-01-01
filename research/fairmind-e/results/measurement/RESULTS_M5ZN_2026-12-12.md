@@ -36,6 +36,9 @@ comparison `../../measurement/rapl_reference.py`.
 | manual FLOP | 20 | `manual` | 0.20 | medium | conditional go |
 | cloud billing | 20 | unknown (no invoice) | - | - | - |
 
+Risk tier is the harness's `risk_tier` field. The impact level is low for both
+methods; the FLOP rows' medium risk tier comes from their low confidence.
+
 All 20 codecarbon rows are `tool_estimated`. This is the first host in the
 study where the gate's decision differs by provenance for the same physical
 runs: the tracker rows go, the FLOP rows of the same runs get conditional go.
